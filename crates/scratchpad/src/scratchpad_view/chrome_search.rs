@@ -2,8 +2,8 @@
 //
 //! 由 `chrome.rs` 拆分而来（W5）：纯搬迁，行为与职责边界未变。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 use gpui_kit::component::Sizable;
 
@@ -14,7 +14,11 @@ impl<'a> ScratchpadChrome<'a> {
     /// 搜索态完整面板（2026-10-11 VSCode 对齐；由草稿图工具栏 ⌕ 进入，← 返回退出）。
     /// 顶部工具栏（返回 / 刷新 / 清除 / 新建编辑器查询 / 展开折叠明细）→ 垂直表单
     /// （搜索 / 替换 / 包含 / 排除）→ 统一搜索结果树。
-    pub(super) fn render_scratchpad_search_pane(&self, window: &mut Window, cx: &mut Context<ScratchpadView>) -> Div {
+    pub(super) fn render_scratchpad_search_pane(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<ScratchpadView>,
+    ) -> Div {
         let theme = cx.theme();
         let _hover_bg = theme.colors.list_hover;
         let _selected_bg = theme.colors.list_active;
@@ -540,9 +544,10 @@ impl<'a> ScratchpadChrome<'a> {
         // 侧栏搜索结果树（2026-10-11 用户点名：结构与草稿箱树一致，目录用 folder 图标、
         // 文件类型图标、层级缩进，命中明细缩进对齐文件节点名）。
         if let Some(search) = self.scratchpad.borrow().search_view.clone()
-            && !search.hits.is_empty() {
-                search_block = search_block.child(self.render_search_results_tree(&search, cx));
-            }
+            && !search.hits.is_empty()
+        {
+            search_block = search_block.child(self.render_search_results_tree(&search, cx));
+        }
 
         search_block
     }

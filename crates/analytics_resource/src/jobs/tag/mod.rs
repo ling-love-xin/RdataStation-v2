@@ -6,7 +6,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-
 use crate::dialogs::tag::{TagChoice, TagDialogSeed};
 use crate::{AnalyticsResourceStore, TagTarget};
 
@@ -117,7 +116,6 @@ pub fn enqueue_group_action(project_root: PathBuf, read_only: bool, action: Grou
     }));
 }
 
-
 mod action;
 mod group;
 mod list;
@@ -125,4 +123,3 @@ mod list;
 pub(crate) use action::{reload_tag_rows_after, run_tag_action};
 pub(crate) use group::run_group_action;
 pub(crate) use list::load_tag_rows;
-

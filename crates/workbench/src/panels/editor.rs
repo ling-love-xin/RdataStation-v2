@@ -294,7 +294,8 @@ impl Render for EditorPanel {
                     match engine::persistence::analysis_sources::alias_for_connection(&item.id) {
                         Some(alias) => format!("已写入分析源：{alias}"),
                         None => {
-                            if engine::duckdb::accel::AccelKind::from_db_type(&item.driver).is_ok() {
+                            if engine::duckdb::accel::AccelKind::from_db_type(&item.driver).is_ok()
+                            {
                                 "未登记（在数据面板里挂上即可）".to_string()
                             } else {
                                 "不支持（这个驱动挂不进 DuckDB）".to_string()
@@ -480,12 +481,7 @@ impl Render for EditorPanel {
         );
 
         if let Some(notice) = notice {
-            content = content.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.colors.info)
-                    .child(notice),
-            );
+            content = content.child(div().text_xs().text_color(theme.colors.info).child(notice));
         }
 
         // 兜底落点：拖到本面板任意位置都变成「把限定名送进编辑器」的请求。

@@ -79,7 +79,10 @@ pub fn duckdb_decl(driver_type: &str) -> String {
         return "DOUBLE".to_string();
     }
     // 定点小数：没带参数时**不许编一个精度**（编错就是静默舍入）。
-    if words.iter().any(|word| matches!(*word, "decimal" | "numeric")) {
+    if words
+        .iter()
+        .any(|word| matches!(*word, "decimal" | "numeric"))
+    {
         // `money` 除外（见下），这里只可能是裸 `numeric` / `decimal`。
         return "VARCHAR".to_string();
     }
@@ -527,7 +530,10 @@ mod tests {
             "boolean",
             "",
         ] {
-            assert!(!needs_value_probe(driver), "`{driver}` 不该预检（声明与文本一一对应）");
+            assert!(
+                !needs_value_probe(driver),
+                "`{driver}` 不该预检（声明与文本一一对应）"
+            );
         }
     }
 
@@ -553,7 +559,11 @@ mod tests {
             decimal_decl_from_values(3, 4),
             Some("DECIMAL(7,4)".to_string())
         );
-        assert_eq!(decimal_decl_from_values(30, 10), None, "总宽 40 位，DuckDB 装不下");
+        assert_eq!(
+            decimal_decl_from_values(30, 10),
+            None,
+            "总宽 40 位，DuckDB 装不下"
+        );
         assert_eq!(decimal_decl_from_values(0, 0), None, "没有值可量，不编精度");
     }
 
@@ -584,7 +594,10 @@ mod tests {
             text_column_decl("date", ["2026-12-22"].iter().copied()),
             Some("DATE".to_string())
         );
-        assert_eq!(text_column_decl("date", ["2026-13-01"].iter().copied()), None);
+        assert_eq!(
+            text_column_decl("date", ["2026-13-01"].iter().copied()),
+            None
+        );
         assert_eq!(
             text_column_decl("timestamptz", ["2026-12-22 10:00:00+08"].iter().copied()),
             Some("TIMESTAMP WITH TIME ZONE".to_string())

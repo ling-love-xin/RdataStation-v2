@@ -143,7 +143,7 @@ pub fn open_rename_dialog(
                 if !matches!(rename_gate(field, &current, &name), RenameGate::Ready) {
                     return;
                 }
-                
+
                 on_confirm(
                     RenameEvent {
                         id: id.clone(),

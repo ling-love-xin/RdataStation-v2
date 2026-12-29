@@ -1,7 +1,7 @@
 //! 关联性域渲染：数值相关 / 分类关联 / 值重叠 + 多列规则触发。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl super::InsightWorkspacePanel {
     /// 关联性区（原型 .rel-section）：子 Tab 三段——

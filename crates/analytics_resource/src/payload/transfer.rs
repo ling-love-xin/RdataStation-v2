@@ -227,14 +227,15 @@ impl PayloadStore {
                 if file_type.is_dir() {
                     stack.push(path);
                 } else if file_type.is_file()
-                    && let Ok(rel) = path.strip_prefix(&root) {
-                        let normalized = rel
-                            .components()
-                            .map(|c| c.as_os_str().to_string_lossy().to_string())
-                            .collect::<Vec<_>>()
-                            .join("/");
-                        files.push(normalized);
-                    }
+                    && let Ok(rel) = path.strip_prefix(&root)
+                {
+                    let normalized = rel
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().to_string())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    files.push(normalized);
+                }
             }
         }
 
@@ -299,7 +300,11 @@ impl PayloadStore {
     /// 暂存目录用点前缀：与 `list_files` 跳过隐藏项的口径一致，不会被误报成未登记本体。
     pub async fn stage_payload(&self, source: &Path, rel: &str) -> Result<PathBuf, CoreError> {
         if !source.is_file() {
-            return Err(io_err(source, "stage", "新内容不存在或不是普通文件（副本可能已消失）"));
+            return Err(io_err(
+                source,
+                "stage",
+                "新内容不存在或不是普通文件（副本可能已消失）",
+            ));
         }
         let dest = self.resolve(rel)?;
         let parent = dest
@@ -363,13 +368,14 @@ impl PayloadStore {
     pub async fn commit_staged(&self, staged: &Path, rel: &str) -> Result<PathBuf, CoreError> {
         let dest = self.resolve(rel)?;
         if dest.exists()
-            && let Err(e) = self.set_readonly(&dest, false).await {
-                tracing::warn!(error = %e, path = %dest.display(), "替换前清除本体只读属性失败");
-            }
+            && let Err(e) = self.set_readonly(&dest, false).await
+        {
+            tracing::warn!(error = %e, path = %dest.display(), "替换前清除本体只读属性失败");
+        }
         if let Err(rename_error) = fs::rename(staged, &dest).await {
-            fs::copy(staged, &dest)
-                .await
-                .map_err(|e| io_err(staged, "commit_staged_copy", format!("{rename_error}; {e}")))?;
+            fs::copy(staged, &dest).await.map_err(|e| {
+                io_err(staged, "commit_staged_copy", format!("{rename_error}; {e}"))
+            })?;
             // rename 没搬走 staged：copy 成功后清掉，别留下「已提交但暂存还在」的假象，
             // 否则下次刷新会把它当成待重放内容又覆盖一次本体。
             if let Err(error) = fs::remove_file(staged).await {
@@ -377,9 +383,10 @@ impl PayloadStore {
             }
         }
         if let Err(error) = fs::remove_file(sidecar(staged)).await
-            && error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(error = %error, path = %staged.display(), "清理暂存元数据失败");
-            }
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(error = %error, path = %staged.display(), "清理暂存元数据失败");
+        }
         if let Err(e) = self.set_readonly(&dest, true).await {
             tracing::warn!(error = %e, path = %dest.display(), "替换后设置只读属性失败（应用层守卫仍生效）");
         }
@@ -389,12 +396,14 @@ impl PayloadStore {
     /// 丢弃暂存文件（含 sidecar）。`rename` 成功后它已经不在了，不存在不算错；其它失败只记日志。
     pub async fn discard_staged(&self, staged: &Path) {
         if let Err(error) = fs::remove_file(staged).await
-            && error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(error = %error, path = %staged.display(), "清理暂存文件失败");
-            }
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(error = %error, path = %staged.display(), "清理暂存文件失败");
+        }
         if let Err(error) = fs::remove_file(sidecar(staged)).await
-            && error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(error = %error, path = %staged.display(), "清理暂存元数据失败");
-            }
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(error = %error, path = %staged.display(), "清理暂存元数据失败");
+        }
     }
 }

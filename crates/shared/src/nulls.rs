@@ -313,17 +313,29 @@ mod tests {
             !permuted.is_null(0, 1, NULL_TEXT),
             "旧的第 2 列（文本 b）搬到新第 2 列，不是 NULL"
         );
-        assert!(permuted.is_null(0, 2, NULL_TEXT), "旧的第 1 列（真 NULL）搬到新第 3 列");
+        assert!(
+            permuted.is_null(0, 2, NULL_TEXT),
+            "旧的第 1 列（真 NULL）搬到新第 3 列"
+        );
         // perm = [1,2,0]：新 0 ← 旧 1、新 1 ← 旧 2、新 2 ← 旧 0，所以第 2 行的 NULL 在新第 2 列
-        assert!(permuted.is_null(1, 1, NULL_TEXT), "第 2 行的真 NULL 搬到新第 2 列");
+        assert!(
+            permuted.is_null(1, 1, NULL_TEXT),
+            "第 2 行的真 NULL 搬到新第 2 列"
+        );
     }
 
     #[test]
     fn permute_refuses_bad_shapes_and_keeps_unknown_unknown() {
         let bits = NullBits::from_values(&[vec![Value::Null, text("a")]]);
         // 长度不符（少一列）/ 下标越界：一律 Unknown，不给错位的位图
-        assert!(!bits.permute_columns(&[0]).is_exact(), "置换长度必须等于列数");
-        assert!(!bits.permute_columns(&[0, 5]).is_exact(), "下标越界就是坏置换");
+        assert!(
+            !bits.permute_columns(&[0]).is_exact(),
+            "置换长度必须等于列数"
+        );
+        assert!(
+            !bits.permute_columns(&[0, 5]).is_exact(),
+            "下标越界就是坏置换"
+        );
         // 退化档不会凭空变出真值
         assert!(!NullBits::Unknown.permute_columns(&[0, 1]).is_exact());
         // 恒等置换：真值原样
@@ -345,7 +357,10 @@ mod tests {
         // 导出序列只取第 3、1 行（筛选 / 排序后的子集，位序≠原行号）
         let picked = bits.gather_rows(&[2, 0]);
         assert_eq!(picked.shape(), Some((2, 2)));
-        assert!(picked.is_null(0, 0, NULL_TEXT), "新第 1 行 = 旧第 3 行，第 1 列是 NULL");
+        assert!(
+            picked.is_null(0, 0, NULL_TEXT),
+            "新第 1 行 = 旧第 3 行，第 1 列是 NULL"
+        );
         assert!(!picked.is_null(0, 1, NULL_TEXT), "旧第 3 行第 2 列是文本 d");
         assert!(!picked.is_null(1, 0, NULL_TEXT), "旧第 1 行第 1 列是文本 a");
         assert!(picked.is_null(1, 1, NULL_TEXT), "旧第 1 行第 2 列是真 NULL");

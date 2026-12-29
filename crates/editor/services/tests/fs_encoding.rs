@@ -31,12 +31,20 @@ fn utf16_always_writes_a_bom_and_real_utf16_bytes() {
     // 顺带守住历史 bug：`encoding_rs::UTF_16LE.encode()` 返回的是 **UTF-8** 字节（WHATWG 的输出编码），
     // 用它写出来的是"标称 UTF-16 的 UTF-8"——这里断言真实字节布局。
     let le = encoding::encode("ab", FileFormat::new(Encoding::Utf16Le, Newline::Lf)).unwrap();
-    assert_eq!(le, vec![0xFF, 0xFE, b'a', 0x00, b'b', 0x00], "UTF-16 LE 必须是双字节");
+    assert_eq!(
+        le,
+        vec![0xFF, 0xFE, b'a', 0x00, b'b', 0x00],
+        "UTF-16 LE 必须是双字节"
+    );
     let (text, detected) = encoding::decode_bytes(&le);
     assert_eq!((text.as_str(), detected), ("ab", Encoding::Utf16Le));
 
     let be = encoding::encode("ab", FileFormat::new(Encoding::Utf16Be, Newline::Lf)).unwrap();
-    assert_eq!(be, vec![0xFE, 0xFF, 0x00, b'a', 0x00, b'b'], "UTF-16 BE 必须是双字节");
+    assert_eq!(
+        be,
+        vec![0xFE, 0xFF, 0x00, b'a', 0x00, b'b'],
+        "UTF-16 BE 必须是双字节"
+    );
     let (text, detected) = encoding::decode_bytes(&be);
     assert_eq!((text.as_str(), detected), ("ab", Encoding::Utf16Be));
 }
@@ -155,15 +163,31 @@ fn newline_detection_uses_first_break() {
     assert_eq!(encoding::detect_newline("a\r\nb\nc"), Newline::Crlf);
     assert_eq!(encoding::detect_newline("a\nb\r\nc"), Newline::Lf);
     assert_eq!(encoding::detect_newline("no newline"), Newline::Lf);
-    assert_eq!(encoding::detect_newline("a\rb"), Newline::Lf, "lone CR 不算 CRLF");
+    assert_eq!(
+        encoding::detect_newline("a\rb"),
+        Newline::Lf,
+        "lone CR 不算 CRLF"
+    );
 }
 
 #[test]
 fn newline_normalize_is_idempotent_and_handles_mixed() {
-    assert_eq!(encoding::normalize_newlines("a\r\nb\rc\n", Newline::Lf), "a\nb\nc\n");
-    assert_eq!(encoding::normalize_newlines("a\nb\n", Newline::Lf), "a\nb\n");
-    assert_eq!(encoding::normalize_newlines("a\r\nb\nc", Newline::Crlf), "a\r\nb\r\nc");
-    assert_eq!(encoding::normalize_newlines("a\r\nb\r\n", Newline::Crlf), "a\r\nb\r\n");
+    assert_eq!(
+        encoding::normalize_newlines("a\r\nb\rc\n", Newline::Lf),
+        "a\nb\nc\n"
+    );
+    assert_eq!(
+        encoding::normalize_newlines("a\nb\n", Newline::Lf),
+        "a\nb\n"
+    );
+    assert_eq!(
+        encoding::normalize_newlines("a\r\nb\nc", Newline::Crlf),
+        "a\r\nb\r\nc"
+    );
+    assert_eq!(
+        encoding::normalize_newlines("a\r\nb\r\n", Newline::Crlf),
+        "a\r\nb\r\n"
+    );
 }
 
 #[test]

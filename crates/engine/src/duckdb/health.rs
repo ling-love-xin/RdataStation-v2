@@ -16,7 +16,7 @@ use duckdb::Connection;
 use shared::error::{CommonError, CoreError};
 
 use super::instance::{AnalysisInstance, SessionInfo};
-use super::manager::{parse_human_size, DuckDBManager, MemoryStats};
+use super::manager::{DuckDBManager, MemoryStats, parse_human_size};
 
 /// `duckdb_memory()` 一行：某类内存（tag）现在占多少、其中多少已溢写到磁盘。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -91,7 +91,10 @@ impl EngineSnapshot {
 
     /// 正在跑语句的会话数。
     pub fn running_sessions(&self) -> usize {
-        self.sessions.iter().filter(|session| session.running).count()
+        self.sessions
+            .iter()
+            .filter(|session| session.running)
+            .count()
     }
 
     /// 内存占用率（`0.0..`；上限为 0 时返回 `None`，界面显示「—」而不是 Infinity）。
@@ -215,7 +218,12 @@ fn read_tags(conn: &Connection) -> Result<Vec<TagUsage>, CoreError> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| failure("读内存去向", error))?;
     // 排序放引擎侧：界面按「谁占得多」列，稳定且不用每次自己排。
-    tags.sort_by(|left, right| right.bytes.cmp(&left.bytes).then_with(|| left.tag.cmp(&right.tag)));
+    tags.sort_by(|left, right| {
+        right
+            .bytes
+            .cmp(&left.bytes)
+            .then_with(|| left.tag.cmp(&right.tag))
+    });
     Ok(tags)
 }
 
@@ -243,9 +251,7 @@ fn read_databases(conn: &Connection) -> Result<Vec<DatabaseSize>, CoreError> {
             } else {
                 parse_human_size(&database_size)
                     .filter(|bytes| *bytes > 0)
-                    .unwrap_or_else(|| {
-                        used_blocks.max(0) as u64 * block_size.max(0) as u64
-                    })
+                    .unwrap_or_else(|| used_blocks.max(0) as u64 * block_size.max(0) as u64)
             };
             Ok(DatabaseSize {
                 name,
@@ -361,19 +367,20 @@ mod tests {
             snapshot.settings
         );
         assert!(
-            snapshot.sessions.iter().any(|info| info.owner == "doc-a"
-                && info.role == SessionRole::User),
+            snapshot
+                .sessions
+                .iter()
+                .any(|info| info.owner == "doc-a" && info.role == SessionRole::User),
             "会话清单要带角色：{:?}",
             snapshot.sessions
         );
         assert!(!snapshot.version.is_empty(), "版本自报不能为空");
         assert!(snapshot.taken_at_ms > 0);
-        assert_eq!(
-            snapshot.running_sessions(),
-            0,
-            "刚跑完的语句必须已经清位"
+        assert_eq!(snapshot.running_sessions(), 0, "刚跑完的语句必须已经清位");
+        assert!(
+            snapshot.memory_ratio().is_some(),
+            "上限非零时必须算得出占用率"
         );
-        assert!(snapshot.memory_ratio().is_some(), "上限非零时必须算得出占用率");
     }
 
     /// 上限为 0（读数失败 / 未初始化）时占用率是 `None`，别算成 Infinity 让界面画出怪条。

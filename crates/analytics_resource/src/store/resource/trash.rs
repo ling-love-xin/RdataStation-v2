@@ -47,7 +47,8 @@ fn delete_links_for(conn: &rusqlite::Connection, id: &str) -> Result<(), CoreErr
 }
 
 fn delete_links_for_deleted(conn: &rusqlite::Connection) -> Result<(), CoreError> {
-    let deleted = "resource_id IN (SELECT id FROM analytics_resources WHERE deleted_at IS NOT NULL)";
+    let deleted =
+        "resource_id IN (SELECT id FROM analytics_resources WHERE deleted_at IS NOT NULL)";
     for table in LINKED_TABLES {
         if !table_exists(conn, table)? {
             continue;

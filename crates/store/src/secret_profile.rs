@@ -158,7 +158,9 @@ const PROFILES: &[SecretProfile] = &[
 /// 按类型取档案；未知类型返回 `None`（调用方退化成自由键值对）。
 pub fn profile(secret_type: &str) -> Option<&'static SecretProfile> {
     let trimmed = secret_type.trim();
-    PROFILES.iter().find(|p| p.kind.eq_ignore_ascii_case(trimmed))
+    PROFILES
+        .iter()
+        .find(|p| p.kind.eq_ignore_ascii_case(trimmed))
 }
 
 /// 已知类型清单（表单下拉用；**不是**白名单，库里允许其它值）。
@@ -187,16 +189,9 @@ pub fn mask_key(key: &str) -> bool {
 /// 校验字段：已知类型按 profile 判必填，未知类型只要求非空。
 ///
 /// 不做"自动补默认值"——缺就是缺，界面据此把该行标成"缺 host"，而不是悄悄猜一个。
-pub fn validate_fields(
-    secret_type: &str,
-    fields: &BTreeMap<String, String>,
-) -> Result<(), String> {
-    let non_empty = |k: &str| -> bool {
-        fields
-            .get(k)
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false)
-    };
+pub fn validate_fields(secret_type: &str, fields: &BTreeMap<String, String>) -> Result<(), String> {
+    let non_empty =
+        |k: &str| -> bool { fields.get(k).map(|v| !v.trim().is_empty()).unwrap_or(false) };
 
     let Some(p) = profile(secret_type) else {
         if fields.values().all(|v| v.trim().is_empty()) {
@@ -227,17 +222,15 @@ pub fn validate_fields(
 }
 
 /// 必填项是不是齐（界面做"状态点"用；`None` = 未知类型，无从判断）。
-pub fn missing_required(secret_type: &str, fields: &BTreeMap<String, String>) -> Option<Vec<String>> {
+pub fn missing_required(
+    secret_type: &str,
+    fields: &BTreeMap<String, String>,
+) -> Option<Vec<String>> {
     let p = profile(secret_type)?;
     let missing: Vec<String> = p
         .required
         .iter()
-        .filter(|k| {
-            fields
-                .get(**k)
-                .map(|v| v.trim().is_empty())
-                .unwrap_or(true)
-        })
+        .filter(|k| fields.get(**k).map(|v| v.trim().is_empty()).unwrap_or(true))
         .map(|k| (*k).to_string())
         .collect();
     Some(missing)
@@ -282,11 +275,7 @@ mod tests {
     #[test]
     fn http_accepts_bearer_or_basic() {
         assert!(validate_fields("http", &fields(&[("bearer_token", "t")])).is_ok());
-        assert!(validate_fields(
-            "http",
-            &fields(&[("user", "u"), ("password", "p")])
-        )
-        .is_ok());
+        assert!(validate_fields("http", &fields(&[("user", "u"), ("password", "p")])).is_ok());
         assert!(validate_fields("http", &fields(&[("user", "u")])).is_err());
     }
 

@@ -16,7 +16,6 @@
 //! （`probe_set_*`），输入框本身用 `use_keyed_state` 惰性创建（同 sample.rs 模式：
 //! 输入权威在 InputState，Change 订阅回写 dialog）。
 
-use shared::i18n::tr;
 use super::*;
 use crate::insight_view::{ProbeAmountMode, ProbeDialogState};
 use gpui_kit::component::button::Button;
@@ -24,6 +23,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::separator::Separator;
+use shared::i18n::tr;
 use std::cell::RefCell;
 
 /// 探查确认弹窗的表单体（对话框架构下逐帧重渲；状态权威在 [`InsightView`]）。

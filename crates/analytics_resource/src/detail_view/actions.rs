@@ -73,8 +73,8 @@ pub(super) fn render_actions(
             let is_file_global = detail.payload_rel_path.is_some();
             let can_reference = can_distribute && !is_file_global;
             let is_table_global = !is_file_global
-                    && detail.kind == crate::ArchiveKind::AnalyticsTable
-                    && !detail.analytics_table.as_deref().unwrap_or("").is_empty();
+                && detail.kind == crate::ArchiveKind::AnalyticsTable
+                && !detail.analytics_table.as_deref().unwrap_or("").is_empty();
             // 时间线选中了某版就恢复那版；没选过仍按「上一版」兜底。
             let restore_from = ctx
                 .selected_version

@@ -139,11 +139,21 @@ pub struct ParamSpec {
 
 impl ParamSpec {
     const fn free(key: &'static str, label: &'static str) -> Self {
-        Self { key, label, default: "", options: &[] }
+        Self {
+            key,
+            label,
+            default: "",
+            options: &[],
+        }
     }
 
     const fn toggle(key: &'static str, label: &'static str) -> Self {
-        Self { key, label, default: "false", options: &["false", "true"] }
+        Self {
+            key,
+            label,
+            default: "false",
+            options: &["false", "true"],
+        }
     }
 
     const fn choice(
@@ -152,7 +162,12 @@ impl ParamSpec {
         default: &'static str,
         options: &'static [&'static str],
     ) -> Self {
-        Self { key, label, default, options }
+        Self {
+            key,
+            label,
+            default,
+            options,
+        }
     }
 
     pub fn is_select(&self) -> bool {
@@ -282,7 +297,11 @@ impl Shape {
     pub fn object_count(self, group: &GroupDraft) -> usize {
         match self {
             Self::Union => {
-                if group.selected_count() == 0 { 0 } else { 1 }
+                if group.selected_count() == 0 {
+                    0
+                } else {
+                    1
+                }
             }
             Self::PerFile | Self::Lines | Self::Whole => group.selected_count(),
             // 编排 = 单元（一单元一张）+ 「其他」池（每文件一张，或全并一张）
@@ -593,7 +612,11 @@ impl Draft {
             schema: String::new(),
             roots: Vec::new(),
             recurse: true,
-            excludes: vec![".git".to_string(), "node_modules".to_string(), "target".to_string()],
+            excludes: vec![
+                ".git".to_string(),
+                "node_modules".to_string(),
+                "target".to_string(),
+            ],
             read_non_data: false,
             groups: Vec::new(),
         }
@@ -675,15 +698,24 @@ pub struct Issue {
 
 impl Issue {
     pub fn info(message: impl Into<String>) -> Self {
-        Self { level: IssueLevel::Info, message: message.into() }
+        Self {
+            level: IssueLevel::Info,
+            message: message.into(),
+        }
     }
 
     pub fn warn(message: impl Into<String>) -> Self {
-        Self { level: IssueLevel::Warn, message: message.into() }
+        Self {
+            level: IssueLevel::Warn,
+            message: message.into(),
+        }
     }
 
     pub fn error(message: impl Into<String>) -> Self {
-        Self { level: IssueLevel::Error, message: message.into() }
+        Self {
+            level: IssueLevel::Error,
+            message: message.into(),
+        }
     }
 }
 
@@ -717,15 +749,14 @@ impl ScanReport {
 
     /// 真正要读的文件数（"已选 N"用这个）。
     pub fn selected_file_count(&self) -> usize {
-        self.groups
-            .iter()
-            .map(|group| group.selected_count())
-            .sum()
+        self.groups.iter().map(|group| group.selected_count()).sum()
     }
 
     /// 有没有阻断级问题（"下一步"按钮据此置灰）。
     pub fn has_error(&self) -> bool {
-        self.issues.iter().any(|issue| issue.level == IssueLevel::Error)
+        self.issues
+            .iter()
+            .any(|issue| issue.level == IssueLevel::Error)
     }
 }
 

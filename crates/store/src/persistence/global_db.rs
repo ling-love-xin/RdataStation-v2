@@ -497,17 +497,18 @@ impl GlobalDatabaseManager {
                 })?;
 
             if let Ok(cols) = existing_columns
-                && !cols.iter().any(|c| c == column) {
-                    let alter_sql = format!(
-                        "ALTER TABLE {} ADD COLUMN {} {}",
-                        table, column, column_type
-                    );
-                    if let Err(e) = conn.inner()?.execute(&alter_sql, []) {
-                        tracing::warn!("Failed to add column {}.{}: {}", table, column, e);
-                    } else {
-                        tracing::info!("Added missing column {}.{}", table, column);
-                    }
+                && !cols.iter().any(|c| c == column)
+            {
+                let alter_sql = format!(
+                    "ALTER TABLE {} ADD COLUMN {} {}",
+                    table, column, column_type
+                );
+                if let Err(e) = conn.inner()?.execute(&alter_sql, []) {
+                    tracing::warn!("Failed to add column {}.{}: {}", table, column, e);
+                } else {
+                    tracing::info!("Added missing column {}.{}", table, column);
                 }
+            }
         }
 
         Ok(())
@@ -2066,11 +2067,7 @@ mod tests {
         drop(guard); // 放锁后，spawn 出去的归还应完成
         tokio::time::sleep(std::time::Duration::from_millis(60)).await;
 
-        assert_eq!(
-            pool.pool.lock().await.len(),
-            1,
-            "池锁竞争下也不能丢连接"
-        );
+        assert_eq!(pool.pool.lock().await.len(), 1, "池锁竞争下也不能丢连接");
     }
 
     #[tokio::test]
@@ -2120,14 +2117,26 @@ mod tests {
             )
             .await
             .unwrap();
-        let record = manager.get_project_by_id("p1").await.unwrap().expect("名册里应有 p1");
-        assert_eq!(record.display_name.as_deref(), Some("Alpha"), "新建时显示名 = 名字");
+        let record = manager
+            .get_project_by_id("p1")
+            .await
+            .unwrap()
+            .expect("名册里应有 p1");
+        assert_eq!(
+            record.display_name.as_deref(),
+            Some("Alpha"),
+            "新建时显示名 = 名字"
+        );
 
         manager
             .update_project_info("p1", "Alpha2", Some("改过名"))
             .await
             .unwrap();
-        let record = manager.get_project_by_id("p1").await.unwrap().expect("名册里应有 p1");
+        let record = manager
+            .get_project_by_id("p1")
+            .await
+            .unwrap()
+            .expect("名册里应有 p1");
         assert_eq!(record.name, "Alpha2");
         assert_eq!(
             record.display_name.as_deref(),

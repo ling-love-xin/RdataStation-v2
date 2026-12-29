@@ -58,7 +58,9 @@ pub fn missing_labels(caps: ServerCaps) -> Vec<&'static str> {
 pub fn degraded_reason(caps: ServerCaps) -> Option<String> {
     let missing = missing_labels(caps);
     if missing.len() == 5 {
-        return Some("服务未声明任何能力（补全 / 悬停 / 签名 / 跳定义 / 重命名都没有）".to_string());
+        return Some(
+            "服务未声明任何能力（补全 / 悬停 / 签名 / 跳定义 / 重命名都没有）".to_string(),
+        );
     }
     if missing.is_empty() {
         return None;

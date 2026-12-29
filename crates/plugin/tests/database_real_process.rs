@@ -100,7 +100,9 @@ async fn an_inline_result_also_arrives_as_batches() {
 
     let result = database.query("select rows=5").await.expect("查询应当成功");
     assert_eq!(result.total_rows(), 5);
-    assert!(matches!(&result.payload, shared::models::QueryPayload::Batches(batches) if batches.len() == 1));
+    assert!(
+        matches!(&result.payload, shared::models::QueryPayload::Batches(batches) if batches.len() == 1)
+    );
     assert_eq!(result.columns[0], "id");
 
     let rows = result.to_rows();
@@ -315,7 +317,11 @@ async fn paged_fetch_asks_for_a_page_and_reports_has_more() {
         .await
         .expect("越界页应当成功（空页不是错）");
     assert_eq!(sink.pages[0].0, 0);
-    assert_eq!(applied.exhausted, Exhausted::Yes, "对端把全部 3000 行都给完了");
+    assert_eq!(
+        applied.exhausted,
+        Exhausted::Yes,
+        "对端把全部 3000 行都给完了"
+    );
     assert!(!applied.truncated);
 
     // 小于一页的结果：一次就到底，不许谎报 truncated
@@ -357,4 +363,3 @@ async fn paged_fetch_asks_for_a_page_and_reports_has_more() {
         "这个原因必须跟着 Page 一起推给上层，不能只留在返回值里"
     );
 }
-

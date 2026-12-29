@@ -18,8 +18,8 @@
 //! 由索引修复对话框呈现（本模块只把带 id 的两类差异折进行状态）。
 
 mod archive;
-pub(crate) mod global;
 mod file_gc;
+pub(crate) mod global;
 mod index;
 mod refresh;
 mod rename;
@@ -154,7 +154,7 @@ pub enum OpOutcome {
     TagDone { note: String },
     /// 分组动作完成（建 / 改名 / 删 / 移动，`note` 已是一句有信息量的话）。
     GroupDone { note: String },
-    /// 已升级到全局：显示名 / 版本（§13，表 + 版本信息进全局 DuckDB）。
+    /// 已升级到全局：显示名 / 版本（§13；2026-12-10 起本体是 CAS parquet 快照，全局 DuckDB 已退役）。
     Promoted { name: String, version: i32 },
     /// 已从全局分发到当前项目：显示名 / 版本 / 形态（表 or 文件）。
     Distributed {
@@ -339,163 +339,163 @@ fn worker(rx: mpsc::Receiver<Job>) {
 /// 单个作业的分发（被 `worker` 的 `catch_unwind` 包住）。
 fn handle_job(rt: &tokio::runtime::Runtime, job: Job) {
     match job {
-            Job::Refresh(job) => {
-                let result = rt.block_on(run_refresh(&job));
-                *lock(&jobs().result) = Some(result);
+        Job::Refresh(job) => {
+            let result = rt.block_on(run_refresh(&job));
+            *lock(&jobs().result) = Some(result);
             let root = if job.read_only {
                 None
             } else {
                 Some(job.project_root.clone())
             };
             maybe_run_table_gc(rt, root);
-            }
-            Job::Archive(job) => {
-                let outcome = rt.block_on(run_archive(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                // 动作之后立刻补一次取数（见模块头注释）。
-                refresh_after_op(rt, job.project_root, job.read_only);
-            }
-            Job::GlobalCheckout(job) => {
-                let outcome = rt.block_on(global::run_global_checkout(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-            }
-            Job::Checkout(job) => {
-                let outcome = rt.block_on(run_checkout(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                refresh_after_op(rt, job.project_root, job.read_only);
-            }
-            Job::Undo(job) => {
-                let outcome = rt.block_on(run_undo(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                refresh_after_op(rt, job.project_root, job.read_only);
-            }
-            Job::Trash(job) => {
-                let outcome = rt.block_on(run_trash(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                // 本体走了、登记行软删了：列表与计数都要重取（回收站对话框是下一批）。
-                refresh_after_op(rt, job.project_root, job.read_only);
-            }
-            Job::Versions(job) => {
-                let result = rt.block_on(load_versions(&job));
-                *lock(&jobs().versions) = Some(result);
-            }
-            Job::VersionAction(job) => {
-                let outcome = rt.block_on(run_version_action(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                // 动作改的是版本与本体：既刷新对话框的行，也刷新主列表。
-                let result = rt.block_on(reload_versions_after(
-                    job.project_root.clone(),
-                    job.resource_id.clone(),
-                ));
-                *lock(&jobs().versions) = Some(result);
-                refresh_after_op(rt, job.project_root, job.read_only);
-            }
-            Job::VersionDiff(job) => {
-                // 只读查看：不改任何数据，只回填 diff 对话框。
-                let result = rt.block_on(load_version_diff(&job));
-                *lock(&jobs().version_diff) = Some(result);
-            }
-            Job::IndexScan(job) => {
-                let result = rt.block_on(load_index_report(&job));
-                *lock(&jobs().index_scan) = Some(result);
-            }
-            Job::IndexRepairAction(job) => {
-                let outcome = rt.block_on(run_repair_action(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                // 修完立刻重扫：对话框的行集合自己就更新了（可能变空）。
-                let result = rt.block_on(reload_index_scan_after(job.project_root.clone()));
-                *lock(&jobs().index_scan) = Some(result);
-                refresh_after_op(rt, job.project_root, job.read_only);
-            }
-            Job::TrashList(job) => {
-                let result = rt.block_on(load_trash(&job));
-                *lock(&jobs().trash_rows) = Some(result);
-            }
-            Job::TrashAction(job) => {
-                let outcome = rt.block_on(run_trash_action(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                // 三件事都会改变回收站自己（还原少一条、删除少一条、清空全没）：
-                // 既重取列表，也重取主列表（还原会把行带回列表）。
-                let result = rt.block_on(reload_trash_after(job.project_root.clone()));
-                *lock(&jobs().trash_rows) = Some(result);
-                refresh_after_op(rt, job.project_root, job.read_only);
-            }
-            Job::TagList(job) => {
-                let result = rt.block_on(load_tag_rows(&job));
-                *lock(&jobs().tag_rows) = Some(result);
-            }
-            Job::TagAction(job) => {
-                let outcome = rt.block_on(run_tag_action(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                // 打标改的是关联与标签词典：既刷新已开的标签对话框，也重取主列表
-                // （行的 `tag_ids` 与详情的 chips 都在快照里）。
-                let result = rt.block_on(reload_tag_rows_after(
-                    job.project_root.clone(),
-                    job.targets.clone(),
-                ));
-                *lock(&jobs().tag_rows) = Some(result);
-                refresh_after_op(rt, job.project_root, job.read_only);
-            }
-            Job::GroupAction(job) => {
-                let outcome = rt.block_on(run_group_action(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                // 分组改的是分区与行的归属：重取主列表就够了（字典也在快照里）。
-                refresh_after_op(rt, job.project_root, job.read_only);
-            }
-            Job::Rename(job) => {
-                let outcome = rt.block_on(run_rename(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                // 改的是行上的显示名（排序也看它）：重取主列表。
-                refresh_after_op(rt, job.project_root, job.read_only);
-            }
-            Job::SetAlias(job) => {
-                let outcome = rt.block_on(run_set_alias(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                // 别名进详情头部：重取主列表（详情就在快照里）。
-                refresh_after_op(rt, job.project_root, job.read_only);
-            }
-            Job::Promote(job) => {
-                let outcome = rt.block_on(run_promote(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                // 升级只动全局库，项目列表不变，但重取无妨（同一 worker，成本可控）。
-                refresh_after_op(rt, job.project_root, false);
-            }
+        }
+        Job::Archive(job) => {
+            let outcome = rt.block_on(run_archive(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            // 动作之后立刻补一次取数（见模块头注释）。
+            refresh_after_op(rt, job.project_root, job.read_only);
+        }
+        Job::GlobalCheckout(job) => {
+            let outcome = rt.block_on(global::run_global_checkout(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+        }
+        Job::Checkout(job) => {
+            let outcome = rt.block_on(run_checkout(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            refresh_after_op(rt, job.project_root, job.read_only);
+        }
+        Job::Undo(job) => {
+            let outcome = rt.block_on(run_undo(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            refresh_after_op(rt, job.project_root, job.read_only);
+        }
+        Job::Trash(job) => {
+            let outcome = rt.block_on(run_trash(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            // 本体走了、登记行软删了：列表与计数都要重取（回收站对话框是下一批）。
+            refresh_after_op(rt, job.project_root, job.read_only);
+        }
+        Job::Versions(job) => {
+            let result = rt.block_on(load_versions(&job));
+            *lock(&jobs().versions) = Some(result);
+        }
+        Job::VersionAction(job) => {
+            let outcome = rt.block_on(run_version_action(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            // 动作改的是版本与本体：既刷新对话框的行，也刷新主列表。
+            let result = rt.block_on(reload_versions_after(
+                job.project_root.clone(),
+                job.resource_id.clone(),
+            ));
+            *lock(&jobs().versions) = Some(result);
+            refresh_after_op(rt, job.project_root, job.read_only);
+        }
+        Job::VersionDiff(job) => {
+            // 只读查看：不改任何数据，只回填 diff 对话框。
+            let result = rt.block_on(load_version_diff(&job));
+            *lock(&jobs().version_diff) = Some(result);
+        }
+        Job::IndexScan(job) => {
+            let result = rt.block_on(load_index_report(&job));
+            *lock(&jobs().index_scan) = Some(result);
+        }
+        Job::IndexRepairAction(job) => {
+            let outcome = rt.block_on(run_repair_action(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            // 修完立刻重扫：对话框的行集合自己就更新了（可能变空）。
+            let result = rt.block_on(reload_index_scan_after(job.project_root.clone()));
+            *lock(&jobs().index_scan) = Some(result);
+            refresh_after_op(rt, job.project_root, job.read_only);
+        }
+        Job::TrashList(job) => {
+            let result = rt.block_on(load_trash(&job));
+            *lock(&jobs().trash_rows) = Some(result);
+        }
+        Job::TrashAction(job) => {
+            let outcome = rt.block_on(run_trash_action(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            // 三件事都会改变回收站自己（还原少一条、删除少一条、清空全没）：
+            // 既重取列表，也重取主列表（还原会把行带回列表）。
+            let result = rt.block_on(reload_trash_after(job.project_root.clone()));
+            *lock(&jobs().trash_rows) = Some(result);
+            refresh_after_op(rt, job.project_root, job.read_only);
+        }
+        Job::TagList(job) => {
+            let result = rt.block_on(load_tag_rows(&job));
+            *lock(&jobs().tag_rows) = Some(result);
+        }
+        Job::TagAction(job) => {
+            let outcome = rt.block_on(run_tag_action(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            // 打标改的是关联与标签词典：既刷新已开的标签对话框，也重取主列表
+            // （行的 `tag_ids` 与详情的 chips 都在快照里）。
+            let result = rt.block_on(reload_tag_rows_after(
+                job.project_root.clone(),
+                job.targets.clone(),
+            ));
+            *lock(&jobs().tag_rows) = Some(result);
+            refresh_after_op(rt, job.project_root, job.read_only);
+        }
+        Job::GroupAction(job) => {
+            let outcome = rt.block_on(run_group_action(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            // 分组改的是分区与行的归属：重取主列表就够了（字典也在快照里）。
+            refresh_after_op(rt, job.project_root, job.read_only);
+        }
+        Job::Rename(job) => {
+            let outcome = rt.block_on(run_rename(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            // 改的是行上的显示名（排序也看它）：重取主列表。
+            refresh_after_op(rt, job.project_root, job.read_only);
+        }
+        Job::SetAlias(job) => {
+            let outcome = rt.block_on(run_set_alias(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            // 别名进详情头部：重取主列表（详情就在快照里）。
+            refresh_after_op(rt, job.project_root, job.read_only);
+        }
+        Job::Promote(job) => {
+            let outcome = rt.block_on(run_promote(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            // 升级只动全局库，项目列表不变，但重取无妨（同一 worker，成本可控）。
+            refresh_after_op(rt, job.project_root, false);
+        }
         Job::ForkGlobalTableAsset(job) => {
             let outcome = rt.block_on(run_fork_global_table_asset(&job));
             *lock(&jobs().op_result) = Some(outcome);
             // 新资产进全局分区：重取一次快照。
             refresh_after_op(rt, job.project_root, false);
         }
-            Job::Distribute(job) => {
-                let outcome = rt.block_on(run_distribute(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                // 分发把全局表落进项目库：项目列表会出现新行，必须重取。
-                refresh_after_op(rt, job.project_root, false);
-            }
-            Job::Reference(job) => {
-                let outcome = rt.block_on(run_reference(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                // 引用只写项目登记与全局 pin：项目列表要多一条引用行。
-                refresh_after_op(rt, job.project_root, false);
-            }
-            Job::Solidify(job) => {
-                let outcome = rt.block_on(run_solidify(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                // 固化会在项目里新建一条本地资产。
-                refresh_after_op(rt, job.project_root, false);
-            }
-            Job::DeleteGlobal(job) => {
-                let outcome = rt.block_on(run_delete_global(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                // 全局行从项目面板的「全局」分区消失：重取一次快照。
-                refresh_after_op(rt, job.project_root, false);
-            }
-            Job::RestoreGlobalVersion(job) => {
-                let outcome = rt.block_on(run_restore_global_version(&job));
-                *lock(&jobs().op_result) = Some(outcome);
-                // 恢复生成新的全局版本：全局分区要重取一次。
-                refresh_after_op(rt, job.project_root, false);
-            }
+        Job::Distribute(job) => {
+            let outcome = rt.block_on(run_distribute(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            // 分发把全局表落进项目库：项目列表会出现新行，必须重取。
+            refresh_after_op(rt, job.project_root, false);
+        }
+        Job::Reference(job) => {
+            let outcome = rt.block_on(run_reference(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            // 引用只写项目登记与全局 pin：项目列表要多一条引用行。
+            refresh_after_op(rt, job.project_root, false);
+        }
+        Job::Solidify(job) => {
+            let outcome = rt.block_on(run_solidify(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            // 固化会在项目里新建一条本地资产。
+            refresh_after_op(rt, job.project_root, false);
+        }
+        Job::DeleteGlobal(job) => {
+            let outcome = rt.block_on(run_delete_global(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            // 全局行从项目面板的「全局」分区消失：重取一次快照。
+            refresh_after_op(rt, job.project_root, false);
+        }
+        Job::RestoreGlobalVersion(job) => {
+            let outcome = rt.block_on(run_restore_global_version(&job));
+            *lock(&jobs().op_result) = Some(outcome);
+            // 恢复生成新的全局版本：全局分区要重取一次。
+            refresh_after_op(rt, job.project_root, false);
+        }
     }
 }
 

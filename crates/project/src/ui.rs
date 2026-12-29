@@ -649,8 +649,9 @@ impl ProjectInputs {
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
             search: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(tr("搜索名称 / 描述 / 路径（可用 状态:archived 固定:是 锁:否）"))
+                InputState::new(window, cx).placeholder(tr(
+                    "搜索名称 / 描述 / 路径（可用 状态:archived 固定:是 锁:否）",
+                ))
             }),
             create_name: cx.new(|cx| InputState::new(window, cx)),
             create_location: cx.new(|cx| InputState::new(window, cx)),

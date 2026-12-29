@@ -373,11 +373,11 @@ impl GlobalInstanceStore {
             .map_err(sqlite_err("restore_global_name"))
         })?;
         if let Some(holder) = active_holder {
-            return Err(InstanceOpError::Core(CoreError::common(CommonError::General(
-                format!(
+            return Err(InstanceOpError::Core(CoreError::common(
+                CommonError::General(format!(
                     "全局显示名「{name}」已被资产（id={holder}）占用；请先改名或永久删除占用条目，再还原"
-                ),
-            ))));
+                )),
+            )));
         }
         // 表型：先校验当前表还在；文件本体：先把 payload 移回原位。
         if let Some(table) = manifest
@@ -386,10 +386,10 @@ impl GlobalInstanceStore {
             .filter(|table| !table.is_empty())
         {
             // 登记列对 parquet 形态给 `cas:<sha256>`，表形态给物理表名——两种“在不在”
-    // 查的地方完全不同，混用会把能还原的版本判成丢了。
-            let present = match table.strip_prefix(
-                crate::store::table_asset::SnapshotStorage::CAS_REF_PREFIX,
-            ) {
+            // 查的地方完全不同，混用会把能还原的版本判成丢了。
+            let present = match table
+                .strip_prefix(crate::store::table_asset::SnapshotStorage::CAS_REF_PREFIX)
+            {
                 Some(sha256) => crate::table_asset::parquet::system_table_cas()?.has(sha256),
                 None => self.table_exists(table).await?,
             };
@@ -465,7 +465,7 @@ impl GlobalInstanceStore {
     /// 不再直接 `DROP`：裁剪和永久删除都只清引用，`jobs::table_gc` 在确认快照无任何版本行
     /// 引用且超过 grace 后才回收物理表。登记删除放在一个事务里，要么都清、要么都不清。
     pub async fn purge_global(&self, name: &str) -> Result<GlobalDeleteOutcome, InstanceOpError> {
-        // 1. 同名链全部版本行（**含软删**）：覆盖升级会软删旧登记，但旧表还在库里。
+        // 1. 同名链全部版本行（含历史软删行）：回收站软删与旧覆盖路径都会留下历史行。
         let rows: Vec<(String, Option<String>)> = self.with_sqlite(|conn| {
             let mut stmt = conn
                 .prepare(
@@ -770,9 +770,10 @@ fn purge_trash_entries(root: &Path, name: &str) {
                 continue;
             };
             if manifest.name == name
-                && let Err(error) = std::fs::remove_dir_all(&entry) {
-                    tracing::warn!(error = %error, dir = %entry.display(), "清理全局回收站条目失败");
-                }
+                && let Err(error) = std::fs::remove_dir_all(&entry)
+            {
+                tracing::warn!(error = %error, dir = %entry.display(), "清理全局回收站条目失败");
+            }
         }
         // 资产目录空了就顺手删掉，避免回收站里堆空壳。
         if std::fs::read_dir(&asset_dir)

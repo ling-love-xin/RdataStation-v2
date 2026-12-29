@@ -5,8 +5,8 @@ use editor_model::result::{RichData, Stream};
 use jupyter_protocol::messaging::{ExecuteRequest, JupyterMessage};
 use jupyter_protocol::{Media, MediaType};
 use rds_editor_services::kernel::protocol::{
-    error_text, interrupt_plan, message_value, parse_message, rich_outputs, stream_chunk,
-    InterruptPlan, TurnEnd,
+    InterruptPlan, TurnEnd, error_text, interrupt_plan, message_value, parse_message, rich_outputs,
+    stream_chunk,
 };
 use rds_kernel::KernelInterruptMode;
 
@@ -83,13 +83,22 @@ fn stream_requires_known_channel_and_non_empty_text() {
     assert_eq!(stdout.stream(), Stream::Stdout);
     let stderr = stream_chunk("stderr", "warn\n").expect("stderr 有内容");
     assert_eq!(stderr.stream(), Stream::Stderr);
-    assert!(stream_chunk("stdout", "").is_none(), "空串是收尾信号，不是输出");
-    assert!(stream_chunk("stdin", "x").is_none(), "未知通道不猜成 stdout");
+    assert!(
+        stream_chunk("stdout", "").is_none(),
+        "空串是收尾信号，不是输出"
+    );
+    assert!(
+        stream_chunk("stdin", "x").is_none(),
+        "未知通道不猜成 stdout"
+    );
 }
 
 #[test]
 fn error_text_prefers_traceback_and_never_empty() {
-    let traceback = vec!["Traceback (most recent call last):".to_string(), "ValueError: x".to_string()];
+    let traceback = vec![
+        "Traceback (most recent call last):".to_string(),
+        "ValueError: x".to_string(),
+    ];
     let from_traceback = error_text("ValueError", "x", &traceback);
     assert!(from_traceback.contains("ValueError: x"));
     assert!(from_traceback.contains('\n'), "traceback 逐行保留");
@@ -106,7 +115,11 @@ fn turn_end_maps_three_states_only() {
     assert_eq!(TurnEnd::from_reply_status("ok"), Some(TurnEnd::Completed));
     assert_eq!(TurnEnd::from_reply_status("error"), Some(TurnEnd::Errored));
     assert_eq!(TurnEnd::from_reply_status("abort"), Some(TurnEnd::Aborted));
-    assert_eq!(TurnEnd::from_reply_status("busy"), None, "协议外的状态按未收口处理");
+    assert_eq!(
+        TurnEnd::from_reply_status("busy"),
+        None,
+        "协议外的状态按未收口处理"
+    );
 }
 
 #[test]
@@ -116,12 +129,19 @@ fn interrupt_plan_respects_declared_mode_and_platform() {
         InterruptPlan::Request,
         "Python 类走协议请求，任何平台都能发"
     );
-    assert_eq!(interrupt_plan(KernelInterruptMode::Signal, false), InterruptPlan::Request);
+    assert_eq!(
+        interrupt_plan(KernelInterruptMode::Signal, false),
+        InterruptPlan::Request
+    );
     let degraded = interrupt_plan(KernelInterruptMode::Signal, true);
     assert_eq!(degraded, InterruptPlan::Restart, "Windows 投不了 SIGINT");
     let notice = degraded.notice("R").expect("降级必须提示");
     assert!(notice.contains("重启内核"), "{notice}");
-    assert!(interrupt_plan(KernelInterruptMode::Message, true).notice("R").is_none());
+    assert!(
+        interrupt_plan(KernelInterruptMode::Message, true)
+            .notice("R")
+            .is_none()
+    );
 }
 
 #[test]
@@ -144,5 +164,9 @@ fn execute_request_round_trips_through_json() {
 fn malformed_message_reports_readable_error() {
     let error = parse_message(serde_json::json!({"header": {}, "content": {}}))
         .expect_err("缺 header 字段必须失败");
-    assert!(error.message().contains("内核报文解析失败"), "{}", error.message());
+    assert!(
+        error.message().contains("内核报文解析失败"),
+        "{}",
+        error.message()
+    );
 }

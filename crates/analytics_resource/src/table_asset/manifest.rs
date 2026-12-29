@@ -109,7 +109,9 @@ impl TableSchema {
     /// `sha256("table-schema-v1\n" + canonical_json)`。
     pub fn hash(&self) -> Result<String, CoreError> {
         let canonical = self.canonical_json()?;
-        Ok(sha256_hex(&format!("table-schema-v{TABLE_SCHEMA_VERSION}\n{canonical}")))
+        Ok(sha256_hex(&format!(
+            "table-schema-v{TABLE_SCHEMA_VERSION}\n{canonical}"
+        )))
     }
 }
 
@@ -238,18 +240,11 @@ pub fn snapshot_table_name(snapshot_id: &str) -> String {
 
 /// checkout 工作表的物理表名：`wrk_<asset_id 前 12 位>_<lease_id 前 8 位>`。
 pub fn work_table_name(asset_id: &str, lease_id: &str) -> String {
-    format!(
-        "wrk_{}_{}",
-        short_id(asset_id, 12),
-        short_id(lease_id, 8)
-    )
+    format!("wrk_{}_{}", short_id(asset_id, 12), short_id(lease_id, 8))
 }
 
 fn short_id(id: &str, take: usize) -> String {
-    let compact: String = id
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric())
-        .collect();
+    let compact: String = id.chars().filter(|ch| ch.is_ascii_alphanumeric()).collect();
     compact.chars().take(take).collect()
 }
 
@@ -271,24 +266,43 @@ mod tests {
     }
 
     fn data(rows: i64) -> DataFingerprint {
-        DataFingerprint::new(rows, 2, "100", "20", Some("1".to_string()), Some("99".to_string()))
+        DataFingerprint::new(
+            rows,
+            2,
+            "100",
+            "20",
+            Some("1".to_string()),
+            Some("99".to_string()),
+        )
     }
 
     #[test]
     fn schema_hash_is_order_independent() {
         let mut reversed = columns();
         reversed.reverse();
-        let left = TableSchema::new(columns()).expect("schema").hash().expect("hash");
-        let right = TableSchema::new(reversed).expect("schema").hash().expect("hash");
+        let left = TableSchema::new(columns())
+            .expect("schema")
+            .hash()
+            .expect("hash");
+        let right = TableSchema::new(reversed)
+            .expect("schema")
+            .hash()
+            .expect("hash");
         assert_eq!(left, right);
     }
 
     #[test]
     fn schema_change_changes_hash() {
-        let base = TableSchema::new(columns()).expect("schema").hash().expect("hash");
+        let base = TableSchema::new(columns())
+            .expect("schema")
+            .hash()
+            .expect("hash");
         let mut changed = columns();
         changed[1].nullable = false;
-        let other = TableSchema::new(changed).expect("schema").hash().expect("hash");
+        let other = TableSchema::new(changed)
+            .expect("schema")
+            .hash()
+            .expect("hash");
         assert_ne!(base, other);
     }
 

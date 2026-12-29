@@ -102,8 +102,7 @@ fn clamp_row_count(rows: Option<i64>) -> Option<i32> {
     rows.map(|value| value.clamp(0, i32::MAX as i64) as i32)
 }
 
-impl AnalyticsResourceStore {
-}
+impl AnalyticsResourceStore {}
 
 mod read;
 mod trash;

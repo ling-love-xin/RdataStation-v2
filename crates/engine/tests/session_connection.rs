@@ -99,7 +99,10 @@ async fn probe(
     manager.open_session(&conn_id, b_id);
 
     // ① 会话挂的不是这条连接 → 如实回 None（分析通道那条路径靠它别在源库上跑分析语句）
-    match manager.ensure_session_connection("conn:not-mine", a_id).await {
+    match manager
+        .ensure_session_connection("conn:not-mine", a_id)
+        .await
+    {
         Ok(None) => eprintln!("   ✅ 会话不属于该连接时回 None（不换连接）"),
         Ok(Some(_)) => panic!("{driver}：会话与连接不匹配时不该拿到连接（实得 Some）"),
         Err(err) => panic!("{driver}：会话与连接不匹配时应回 Ok(None)，实得错误 {err}"),
@@ -179,7 +182,10 @@ async fn probe(
             )
             .await;
         match seen_by_a {
-            Ok(result) => eprintln!("   ✅ 会话 A 看得见自己的临时表（计数 {:?}）", first_cell(&result)),
+            Ok(result) => eprintln!(
+                "   ✅ 会话 A 看得见自己的临时表（计数 {:?}）",
+                first_cell(&result)
+            ),
             Err(err) => panic!("{driver}：会话 A 看不见自己的临时表 —— {err}"),
         }
 
@@ -235,11 +241,7 @@ async fn probe(
 
         // 事务内语句走事务对象（真跑一句，验路由没错位）
         let inside = service
-            .execute(
-                Some(conn_id.clone()),
-                "SELECT 1 AS one",
-                opts(Some(a_id)),
-            )
+            .execute(Some(conn_id.clone()), "SELECT 1 AS one", opts(Some(a_id)))
             .await
             .unwrap_or_else(|err| panic!("{driver}：会话事务内执行失败 —— {err}"));
         if first_cell(&inside).is_none() {
@@ -256,7 +258,10 @@ async fn probe(
                 .begin_session_transaction(Some(conn_id.clone()), b_id)
                 .await
                 .unwrap_or_else(|err| panic!("{driver}：会话 B 并行开事务失败 —— {err}"));
-            assert!(b_status.is_in_transaction, "{driver}：会话 B 的事务应已开启");
+            assert!(
+                b_status.is_in_transaction,
+                "{driver}：会话 B 的事务应已开启"
+            );
             eprintln!("   ✅ 同库两个会话各自持有自己的事务");
         }
 

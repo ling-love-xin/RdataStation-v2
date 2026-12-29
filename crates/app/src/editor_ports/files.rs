@@ -11,8 +11,8 @@
 
 use std::path::Path;
 
-use editor_model::contract::svc::{FilePort, LoadedText};
 use editor_model::contract::ContractError;
+use editor_model::contract::svc::{FilePort, LoadedText};
 use editor_model::doc::FileFormat;
 
 /// 磁盘文件端口
@@ -76,9 +76,7 @@ mod tests {
         let (bytes, _, _) = encoding_rs::GBK.encode("select '中文';\r\nselect 2;");
         std::fs::write(&path, &bytes).unwrap();
 
-        let loaded = DiskFiles
-            .read(path.to_str().unwrap())
-            .expect("读 GBK 文件");
+        let loaded = DiskFiles.read(path.to_str().unwrap()).expect("读 GBK 文件");
         assert_eq!(loaded.format.encoding, editor_model::doc::Encoding::Gbk);
         assert_eq!(loaded.format.newline, editor_model::doc::Newline::Crlf);
         assert!(loaded.text.starts_with("select '中文'"));

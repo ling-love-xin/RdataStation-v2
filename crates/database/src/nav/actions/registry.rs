@@ -471,7 +471,10 @@ mod tests {
         }
         // 视图：内置四族都支持 `ALTER VIEW … RENAME TO`，常驻。
         let view = ids(&registry().entries_for(Some(ObjectKind::View), true, &OpSet::EMPTY));
-        assert!(view.contains(&NavActionId::RenameObject), "视图应出现重命名");
+        assert!(
+            view.contains(&NavActionId::RenameObject),
+            "视图应出现重命名"
+        );
     }
 
     #[test]

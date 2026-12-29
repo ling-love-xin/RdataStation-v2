@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
-use rds_app::editor_wiring::{assert_table_consistent, describe, plan, Builder, Slot, TABLE};
+use editor_model::contract::ContractError;
 use editor_model::contract::svc::{
     ColumnInfo, ConnectionInfo, EnvInfo, HistoryEntry, KernelInfo, LoadedText, TableInfo,
 };
-use editor_model::contract::ContractError;
 use editor_model::doc::FileFormat;
+use rds_app::editor_wiring::{Builder, Slot, TABLE, assert_table_consistent, describe, plan};
 
 use editor_model::contract::svc::{
     ConnectionPort, EnvPort, FilePort, HistoryPort, KernelPort, MetadataPort, ProjectPort,
@@ -108,7 +108,15 @@ impl ProjectPort for FakeProject {
     }
 }
 
-fn builder(connection: bool, metadata: bool, file: bool, env: bool, kernel: bool, history: bool, project: bool) -> Builder {
+fn builder(
+    connection: bool,
+    metadata: bool,
+    file: bool,
+    env: bool,
+    kernel: bool,
+    history: bool,
+    project: bool,
+) -> Builder {
     let mut builder = Builder::new();
     if connection {
         builder = builder.connection(Arc::new(FakeConnection));
@@ -151,9 +159,16 @@ fn every_preset_needs_at_least_file_and_project() {
     for preset in editor_model::spec::preset::ALL.iter() {
         let plan = plan(*preset);
         assert!(plan.contains(&Slot::File), "{} 要读文件", preset.key);
-        assert!(plan.contains(&Slot::Project), "{} 要读项目只读锁", preset.key);
+        assert!(
+            plan.contains(&Slot::Project),
+            "{} 要读项目只读锁",
+            preset.key
+        );
     }
-    assert_eq!(plan(editor_model::spec::preset::GENERAL), vec![Slot::File, Slot::Project]);
+    assert_eq!(
+        plan(editor_model::spec::preset::GENERAL),
+        vec![Slot::File, Slot::Project]
+    );
     assert!(!plan(editor_model::spec::preset::GENERAL).contains(&Slot::Connection));
     assert!(plan(editor_model::spec::preset::SQL).contains(&Slot::Connection));
     assert!(plan(editor_model::spec::preset::ANALYSIS).contains(&Slot::Kernel));

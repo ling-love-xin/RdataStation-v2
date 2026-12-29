@@ -3,9 +3,8 @@
 //! Split out of `actions.rs` (W5) - pure move, behavior unchanged;
 //! 渲染期零 I/O 的纪律沿用原模块（见 scratchpad-architecture.md §13.1 K1c）。
 
-use shared::i18n::tr;
 use super::*;
-
+use shared::i18n::tr;
 
 impl ScratchpadView {
     /// 打开「导入外部文件」弹窗（2026-11-28 用户拍板：改用**应用内** Dialog，
@@ -46,14 +45,13 @@ impl ScratchpadView {
         window
             .spawn(cx, async move |cx| {
                 if let Ok(Ok(Some(paths))) = receiver.await
-                    && let Some(path) = paths.into_iter().next() {
-                        let text = path.to_string_lossy().to_string();
-                        let _ = cx.update(|_window, cx| {
-                            entity.update(cx, |this, cx| {
-                                this.request_open_scratchpad_file(text, cx)
-                            });
-                        });
-                    }
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    let text = path.to_string_lossy().to_string();
+                    let _ = cx.update(|_window, cx| {
+                        entity.update(cx, |this, cx| this.request_open_scratchpad_file(text, cx));
+                    });
+                }
             })
             .detach();
     }
@@ -78,7 +76,10 @@ impl ScratchpadView {
                             let mut view = this.scratchpad.borrow_mut();
                             for path in paths {
                                 let text = path.to_string_lossy().to_string();
-                                if !view.import_paths.iter().any(|e| e.eq_ignore_ascii_case(&text))
+                                if !view
+                                    .import_paths
+                                    .iter()
+                                    .any(|e| e.eq_ignore_ascii_case(&text))
                                 {
                                     view.import_paths.push(text);
                                 }
@@ -107,7 +108,11 @@ impl ScratchpadView {
                 if part.is_empty() {
                     continue;
                 }
-                if !view.import_paths.iter().any(|e| e.eq_ignore_ascii_case(part)) {
+                if !view
+                    .import_paths
+                    .iter()
+                    .any(|e| e.eq_ignore_ascii_case(part))
+                {
                     view.import_paths.push(part.to_string());
                     added += 1;
                 }
@@ -197,7 +202,8 @@ impl ScratchpadView {
             )
         };
         if path.is_empty() {
-            self.host.notice(tr("请填写外部文件或目录路径").to_string(), cx);
+            self.host
+                .notice(tr("请填写外部文件或目录路径").to_string(), cx);
             return false;
         }
         if !std::path::Path::new(&path).exists() {

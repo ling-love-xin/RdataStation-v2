@@ -7,8 +7,8 @@ use editor_model::channel::ExecChannel;
 use editor_model::ids::{ConnRef, KernelRef};
 use editor_model::readonly::ReadOnly;
 use editor_model::session::{ExecTarget, RunSpec};
-use rds_editor_ui::chrome::toolbar_right::{self, ChannelOption};
 use rds_editor_ui::chrome::ExecCandidate;
+use rds_editor_ui::chrome::toolbar_right::{self, ChannelOption};
 
 #[test]
 fn no_binding_keeps_the_channel_and_still_offers_the_connection_slot() {
@@ -31,7 +31,10 @@ fn no_binding_keeps_the_channel_and_still_offers_the_connection_slot() {
     );
     let channel = cluster.channel().expect("未绑定连接也保留通道格");
     assert_eq!(channel.text(), "源库");
-    assert!(cluster.channel_switchable(), "源库菜单项可用时必须能打开菜单");
+    assert!(
+        cluster.channel_switchable(),
+        "源库菜单项可用时必须能打开菜单"
+    );
     assert!(!cluster.connection_bound(), "未绑定就该说自己未绑定");
     assert_eq!(cluster.connection().text(), "选择连接");
     assert_eq!(
@@ -142,14 +145,21 @@ fn a_bound_connection_names_itself_and_the_schema_gets_its_own_cell() {
         ReadOnly::NONE,
         Vec::new(),
     );
-    assert_eq!(bound.channel().expect("通道格").text(), "联邦", "通道跟着事实走");
+    assert_eq!(
+        bound.channel().expect("通道格").text(),
+        "联邦",
+        "通道跟着事实走"
+    );
     assert_eq!(
         bound.connection().text(),
         "连接 conn-1",
         "连接格只写绑的是谁，schema 不再串在后面"
     );
     assert_eq!(bound.schema().text(), "sales@business_db", "schema@库");
-    assert_eq!(bound.schema().tooltip(), "当前 schema：sales（库 business_db）");
+    assert_eq!(
+        bound.schema().tooltip(),
+        "当前 schema：sales（库 business_db）"
+    );
 }
 
 #[test]
@@ -222,10 +232,7 @@ fn a_lock_owned_by_another_dimension_makes_the_toggle_unclickable() {
     ] {
         let cluster = toolbar_right::build(None, None, None, None, lock, Vec::new());
         assert!(cluster.locked(), "任一维锁着 → 按下：{lock:?}");
-        assert!(
-            !cluster.lock_clickable(),
-            "用户维没锁时点它无效：{lock:?}"
-        );
+        assert!(!cluster.lock_clickable(), "用户维没锁时点它无效：{lock:?}");
         assert!(
             cluster.lock_tooltip().contains("无法切换"),
             "tooltip 要说清是文档状态锁定：{}",
@@ -302,7 +309,11 @@ fn a_bound_connection_takes_its_name_from_the_host_candidates() {
         Vec::new(),
     )
     .with_executor(
-        &[ExecCandidate::for_connection("G_conn_business", "业务库", true)],
+        &[ExecCandidate::for_connection(
+            "G_conn_business",
+            "业务库",
+            true,
+        )],
         Some("G_conn_sample_duckdb"),
     );
     // 候选里没有这条绑定（宿主还没推 / 连接已被删）：保留 `ExecTarget::label()`，不编名字。
@@ -353,9 +364,13 @@ fn the_channel_slot_becomes_a_dropdown_only_when_something_is_reachable() {
         "三项都摆出来（不可用的置灰，不是藏起来）"
     );
     assert!(live.channel_switchable(), "源库可切 → 这一格能点开");
-    assert!(!live.channel_menu()[1].available, "加速档没有后端，必须置灰");
+    assert!(
+        !live.channel_menu()[1].available,
+        "加速档没有后端，必须置灰"
+    );
     assert_eq!(
-        live.channel_menu()[1].label, "本地加速",
+        live.channel_menu()[1].label,
+        "本地加速",
         "菜单文案只有档名：不可用的原因不再缀在行尾（用户裁决）"
     );
 
@@ -452,7 +467,10 @@ fn connection_slot_opens_only_when_there_is_something_to_switch_to() {
         Vec::new(),
     )
     .with_executor(&candidates, Some("conn-1"));
-    assert!(cluster.connection_switchable(), "还有另一条可用连接 → 能点开");
+    assert!(
+        cluster.connection_switchable(),
+        "还有另一条可用连接 → 能点开"
+    );
     let model = cluster.executor().expect("候选已推");
     assert_eq!(
         model.bound().map(|row| row.label.as_str()),

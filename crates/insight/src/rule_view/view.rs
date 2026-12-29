@@ -1,7 +1,7 @@
 //! 规则管理对话框 · 对话框视图（自 rule_view.rs 拆分，纯位移）
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 // ==================== 对话框状态 ====================
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -348,7 +348,8 @@ impl RulesView {
         if self.search_input.is_some() {
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索规则名 / id / 分类")));
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索规则名 / id / 分类")));
         let sub = cx.subscribe_in(
             &input,
             window,

@@ -1,4 +1,4 @@
-﻿//! 项目存储管理
+//! 项目存储管理
 //!
 //! 负责项目的创建、加载、保存和管理。
 //! 支持本地项目（现阶段）和远程项目（DuckLake 预留）。
@@ -149,9 +149,7 @@ impl ProjectStore {
         let content = fs::read_to_string(&info_path)
             .map_err(|e| persistence::io_to_core_error(e, &info_path, "read"))?;
         let info = serde_json::from_str::<ProjectFile>(&content)
-            .map_err(|e| {
-                persistence::deserialize_to_core_error("json", &content, &e.to_string())
-            })?
+            .map_err(|e| persistence::deserialize_to_core_error("json", &content, &e.to_string()))?
             .into_info(path)
             .map_err(|e| persistence::persistence_to_core_error("project.json", "load", &e))?;
 

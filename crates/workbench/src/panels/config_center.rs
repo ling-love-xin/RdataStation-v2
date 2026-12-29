@@ -126,11 +126,9 @@ impl Render for ConfigCenterPanel {
                 .v_flex()
                 .gap_2()
                 .p_4()
-                .child(
-                    div()
-                        .text_sm()
-                        .child(tr("配置中心尚未打开任何域：从连接对话框的「管理」入口进入。")),
-                )
+                .child(div().text_sm().child(tr(
+                    "配置中心尚未打开任何域：从连接对话框的「管理」入口进入。",
+                )))
                 .child(
                     div()
                         .text_xs()

@@ -112,16 +112,13 @@ pub(crate) fn identity_group_ui<H: 'static>(p: IdentityFields<'_, H>) -> Div {
         // 分组是连接元数据（挂到项目分组树上）：作用域为「全局」时同样可选手头项目的分组
         // （用户 2026-11-30：全局也能归到某个分组）。只要有项目根与分组目录就可用。
         let enabled = has_project && !group_checks.borrow().is_empty();
-        div()
-            .w(rems(GROUP_W))
-            .flex_shrink_0()
-            .child(
-                // `Select` 不支持 tooltip（分体按钮才带）：语义放在占位文案上——
-                // 全局连接置灰后显示「未分组」，项目和组名由值本身表达。
-                Select::new(group_sel)
-                    .placeholder(tr("未分组"))
-                    .disabled(!enabled),
-            )
+        div().w(rems(GROUP_W)).flex_shrink_0().child(
+            // `Select` 不支持 tooltip（分体按钮才带）：语义放在占位文案上——
+            // 全局连接置灰后显示「未分组」，项目和组名由值本身表达。
+            Select::new(group_sel)
+                .placeholder(tr("未分组"))
+                .disabled(!enabled),
+        )
     };
 
     // 作用域：三态分段（`TabBar::segmented`，决策 #84）——短标签只用于显示（可 i18n），
@@ -169,7 +166,7 @@ pub(crate) fn identity_group_ui<H: 'static>(p: IdentityFields<'_, H>) -> Div {
     };
 
     // 类型徽标不在这里再画一遍：它已经在只读身份条最左侧（就在本组上方一行），
-// 同一屏出现两个同样的徽标会像是画重了。未选类型时的 `?` 告警也由身份条承担。
+    // 同一屏出现两个同样的徽标会像是画重了。未选类型时的 `?` 告警也由身份条承担。
     let _ = type_badge;
 
     // 驱动下拉：三种形态——可选实现 / 类型无可用驱动（只读占位）/ 未选类型（禁用占位）。
@@ -191,10 +188,7 @@ pub(crate) fn identity_group_ui<H: 'static>(p: IdentityFields<'_, H>) -> Div {
                 .placeholder(tr("先选类型"))
                 .disabled(true)
         };
-        div()
-            .w(rems(DRIVER_W))
-            .flex_shrink_0()
-            .child(select)
+        div().w(rems(DRIVER_W)).flex_shrink_0().child(select)
     };
 
     // 名称控件：右缀是「备注」弹层（点开写，不占 Header 行）；有备注时悬停名称浮出只读卡片。
@@ -225,9 +219,11 @@ pub(crate) fn identity_group_ui<H: 'static>(p: IdentityFields<'_, H>) -> Div {
                                 .w(rems(18.))
                                 .v_flex()
                                 .gap(rems(GAP_SM))
-                                .child(Label::new(tr("备注")).text_xs().text_color(
-                                    cx.theme().colors.muted_foreground,
-                                ))
+                                .child(
+                                    Label::new(tr("备注"))
+                                        .text_xs()
+                                        .text_color(cx.theme().colors.muted_foreground),
+                                )
                                 .child(Input::new(&remark_edit))
                         }),
                 ),
@@ -304,12 +300,7 @@ pub(crate) fn identity_group_ui<H: 'static>(p: IdentityFields<'_, H>) -> Div {
                     .bg(theme.colors.popover)
                     .text_xs()
                     .text_color(theme.colors.foreground)
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(name),
-                    )
+                    .child(div().overflow_hidden().text_ellipsis().child(name))
                     .child(
                         Button::new(format!("tag-del-{ix}"))
                             .ghost()
@@ -445,12 +436,7 @@ pub(crate) fn identity_group_ui<H: 'static>(p: IdentityFields<'_, H>) -> Div {
                 .child(header_label_state(theme, tr("驱动"), missing_driver))
                 .child(driver_ui)
                 .child(field_icon("icons/folder.svg", project_icon_color))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(rems(0.))
-                        .child(project_control),
-                )
+                .child(div().flex_1().min_w(rems(0.)).child(project_control))
                 // 分组图标不用 layers（用户 2026-11-30）：folders 更贴「分组」语义（一叠目录）。
                 .child(field_icon("icons/folders.svg", icon_color))
                 .child(group_picker)

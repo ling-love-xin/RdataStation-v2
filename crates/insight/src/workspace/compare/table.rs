@@ -1,7 +1,7 @@
 //! 对比表自由函数：滚动容器 / 指标行 / 行原语 / 表头。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 pub(crate) fn compare_table_scroll(
     min_width: f32,

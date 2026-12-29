@@ -5,4 +5,4 @@
 
 pub mod normalize;
 
-pub use normalize::{pick, pick_with_note, rank, PREFERENCE};
+pub use normalize::{PREFERENCE, pick, pick_with_note, rank};

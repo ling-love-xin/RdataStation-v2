@@ -1,6 +1,6 @@
 # 资产库（M6）收口方案：问题点 · 解决方案 · 实施方案 · 优劣（2026-10-25）
 
-> ⚠️ **阶段快照（2026-11-12 回写）**：本文记录当时的设计与进度，正文里的测试数、迁移编号、待办状态**已过时**（027 / 028 / 029 已被时间线 / 语义 / 谱系占用，A6 顺延 030）。当前实现以 `crates/analytics_resource/README.md` 与 `D:\RdataStation\RDS\M6-终审问题清单-2026-11-12.md` 为准。
+> ⚠️ **历史快照（原文 2026-11-12）**：本文记录当时的设计与进度，正文里的测试数、迁移编号、待办状态**已过时**。现状以实现文档 [`table-asset-snapshot-design.md`](table-asset-snapshot-design.md)（11-27 定稿，含 12-10 parquet 修订）、[`file-asset-cas-design.md`](file-asset-cas-design.md)（11-27 定稿）与 [`crates/analytics_resource/README.md`](../../../crates/analytics_resource/README.md) 为准；原文引用的 `M6-终审问题清单-2026-11-12.md` 已不存在。
 
 
 > **落地状态注记（2026-10-28 回写）**：批1–4（§2 八项）已全部实现并通过验证（详见 gap-review §5）；追加的 gpui-kit 组件化 P1–P5 已处理完毕——P1a/P1c/P3 落地（`detail_view.rs` / `resource_view.rs`）、P2a/P2b/P4/P5 实证评估不落地、P1b 确认已用 `Tag`，提交 `ecbf0f21`。验证：`rds-analytics-resource` lib **170 passed** / dialog_window **10** / panel_window **25**，0 failed。原型 HTML 同步见 §批5（本文档对应内容已并入 `analytics-resource-gap-review.md` §3/§5）。

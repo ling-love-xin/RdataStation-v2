@@ -218,7 +218,9 @@ pub fn reconcile_project_sources(project_root: &Path) -> Result<ReconcileReport,
             )
             .map_err(|error| format!("读连接标识失败：{error}"))?;
         let rows = stmt
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|error| format!("读连接标识失败：{error}"))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|error| format!("读连接标识失败：{error}"))?
@@ -351,15 +353,9 @@ fn connection_attach_info(
     let username = username.unwrap_or_default();
     let database = database.unwrap_or_default();
     let attach_before = match data_type.as_str() {
-        "postgres" => format!(
-            "host={host} port={port} user={username} dbname={database}"
-        ),
-        "mysql" => format!(
-            "host={host} port={port} user={username} database={database}"
-        ),
-        "oracle" => format!(
-            "host={host} port={port} user={username} service_name={database}"
-        ),
+        "postgres" => format!("host={host} port={port} user={username} dbname={database}"),
+        "mysql" => format!("host={host} port={port} user={username} database={database}"),
+        "oracle" => format!("host={host} port={port} user={username} service_name={database}"),
         _ => database,
     };
     Ok(AttachInfo {
@@ -496,8 +492,7 @@ mod tests {
         assert_eq!(saved[0].data_type, "postgres");
         assert_eq!(saved[0].conn_kind, "conn");
         assert_eq!(
-            saved[0].attach_before,
-            "host=10.0.0.9 port=5432 user=rds dbname=shop",
+            saved[0].attach_before, "host=10.0.0.9 port=5432 user=rds dbname=shop",
             "AS 前必须与加源同一套规则拼出来"
         );
 
@@ -564,11 +559,10 @@ mod tests {
         seed_connection(&root, "P_conn_b", "B", None);
         // 手写连接串的登记行：没有连接指向，属于合法行（只报不删）。
         {
-            let conn = crate::persistence::analysis_sources::open_in_project(&root).expect("项目库");
-            let mut row = crate::persistence::attach_sources::AttachSourceRow::draft(
-                "src_manual",
-                "manual",
-            );
+            let conn =
+                crate::persistence::analysis_sources::open_in_project(&root).expect("项目库");
+            let mut row =
+                crate::persistence::attach_sources::AttachSourceRow::draft("src_manual", "manual");
             row.display_name = "手写".into();
             row.data_type = "mysql".into();
             row.conn_kind = "conn".into();
@@ -639,8 +633,7 @@ mod tests {
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].data_type, "postgres");
         assert_eq!(
-            saved[0].attach_before,
-            "host=10.1.2.3 port=5432 user=geo_user dbname=geo",
+            saved[0].attach_before, "host=10.1.2.3 port=5432 user=geo_user dbname=geo",
             "AS 前要与项目级连接同一套规则拼（网络参数都得在这行里）"
         );
         assert_eq!(
@@ -712,11 +705,10 @@ mod tests {
     fn reconcile_reports_rows_whose_source_connection_is_gone() {
         let root = temp_root("broken");
         {
-            let conn = crate::persistence::analysis_sources::open_in_project(&root).expect("项目库");
-            let mut row = crate::persistence::attach_sources::AttachSourceRow::draft(
-                "src_orphan",
-                "orphan",
-            );
+            let conn =
+                crate::persistence::analysis_sources::open_in_project(&root).expect("项目库");
+            let mut row =
+                crate::persistence::attach_sources::AttachSourceRow::draft("src_orphan", "orphan");
             row.data_type = "postgres".into();
             row.conn_kind = "conn".into();
             row.conn_id = Some("G_conn_gone".into());

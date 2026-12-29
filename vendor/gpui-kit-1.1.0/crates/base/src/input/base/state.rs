@@ -146,14 +146,20 @@ actions!(
 #[derive(Clone)]
 pub enum InputEvent {
     Change,
-    PressEnter { secondary: bool, shift: bool },
+    PressEnter {
+        secondary: bool,
+        shift: bool,
+    },
     Focus,
     Blur,
     /// 行号栏（gutter）上的标记被单击。
     ///
     /// `line` 是缓冲区行号（0 基），`shift` 表示点击时按住了 Shift。内核不解释
     /// 语义：切换书签、打开说明弹窗这类决定留给应用（订阅本事件后自行判断）。
-    GutterMarkerClick { line: usize, shift: bool },
+    GutterMarkerClick {
+        line: usize,
+        shift: bool,
+    },
 }
 
 /// 行号栏（gutter）上绘制的标记类型。
@@ -3007,21 +3013,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
-    pub fn add_cursor_above(
-        &mut self,
-        _: &AddCursorAbove,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn add_cursor_above(&mut self, _: &AddCursorAbove, _: &mut Window, cx: &mut Context<Self>) {
         self.add_cursor_vertical(-1, cx);
     }
 
-    pub fn add_cursor_below(
-        &mut self,
-        _: &AddCursorBelow,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn add_cursor_below(&mut self, _: &AddCursorBelow, _: &mut Window, cx: &mut Context<Self>) {
         self.add_cursor_vertical(1, cx);
     }
 

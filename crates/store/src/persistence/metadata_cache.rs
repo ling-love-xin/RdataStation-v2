@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 连接元数据缓存管理模块
  *
  * 每个数据库连接（按**身份指纹**归并）对应一个 SQLite 文件用于缓存元数据：
@@ -240,7 +240,6 @@ impl MetadataCacheManager {
         Ok(())
     }
 
-
     /// 检查元数据缓存是否存在
     pub fn exists(&self) -> bool {
         self.db_path.exists()
@@ -264,14 +263,15 @@ impl MetadataCacheManager {
 /// —— `MetadataCacheManager::open()` 里那次校验正是缓存热路径上的固定开销来源。
 pub fn ensure_schema_at(db_path: &Path) -> Result<(), CoreError> {
     if let Some(parent) = db_path.parent()
-        && parent.as_os_str() != "" {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                CoreError::common(CommonError::General(format!(
-                    "Failed to create metadata cache dir {:?}: {}",
-                    parent, e
-                )))
-            })?;
-        }
+        && parent.as_os_str() != ""
+    {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            CoreError::common(CommonError::General(format!(
+                "Failed to create metadata cache dir {:?}: {}",
+                parent, e
+            )))
+        })?;
+    }
 
     MigrationManager::new().migrate(db_path, MigrationType::ConnectionMetadata)?;
     Ok(())

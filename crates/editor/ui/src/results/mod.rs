@@ -6,5 +6,5 @@
 pub mod adapter;
 pub mod diff;
 
-pub use adapter::{adapt, value_of, Adapted, AdapterError, QueryData};
-pub use diff::{stats_of, Row, Stats, View as DiffView, HunkView};
+pub use adapter::{Adapted, AdapterError, QueryData, adapt, value_of};
+pub use diff::{HunkView, Row, Stats, View as DiffView, stats_of};

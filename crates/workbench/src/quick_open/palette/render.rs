@@ -1,13 +1,13 @@
 //! 浮层渲染：实体懒装配 + 遮罩 / 面板 / 键盘 Action 接线（render 即权威同步点）。
 
-use shared::i18n::tr;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
-use gpui_kit::component::{Icon, IconName};
-use gpui_kit::component::list::{List, ListState};
 use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_kit::component::list::{List, ListState};
+use gpui_kit::component::{Icon, IconName};
 use gpui_kit::*;
+use shared::i18n::tr;
 
 use crate::commands::QuickOpenLocate;
 use crate::quick_open::delegate::QuickOpenDelegate;
@@ -101,13 +101,14 @@ impl Render for QuickOpenPalette {
         };
         for (chip_id, glyph, label, chip_mode) in chip_specs {
             let active = query.mode == *chip_mode;
-            let mut chip = crate::quick_open::delegate::badge(format!("{glyph} {label}"), &theme)
-                .id((*chip_id).to_string())
-                .test_support()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.toggle_mode(*chip_mode, window, cx)
-                }));
+            let mut chip =
+                crate::quick_open::delegate::badge(format!("{glyph} {label}"), &theme)
+                    .id((*chip_id).to_string())
+                    .test_support()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.toggle_mode(*chip_mode, window, cx)
+                    }));
             if active {
                 chip = chip
                     .text_color(theme.colors.foreground)

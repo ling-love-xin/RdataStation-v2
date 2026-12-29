@@ -77,7 +77,10 @@ impl ScratchpadHost for WorkbenchScratchpadHost {
             return;
         }
         if let Some(root) = self.shared.project_root() {
-            reveal(root.join(scratchpad::MODULE_DIR_NAME).join(target.file.as_str()));
+            reveal(
+                root.join(scratchpad::MODULE_DIR_NAME)
+                    .join(target.file.as_str()),
+            );
         }
     }
 

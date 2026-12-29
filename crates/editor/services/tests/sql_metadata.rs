@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use editor_model::contract::svc::{ColumnInfo, MetadataPort, TableInfo};
 use rds_editor_services::sql::metadata::{
-    catalog_from_port, dialect_for_driver, dialect_label, filter_by_schema, CatalogBuilder,
-    ColumnMeta, TableMeta, MAX_COLUMNS, MAX_OBJECTS,
+    CatalogBuilder, ColumnMeta, MAX_COLUMNS, MAX_OBJECTS, TableMeta, catalog_from_port,
+    dialect_for_driver, dialect_label, filter_by_schema,
 };
 use rds_sql::SqlDialect;
 
@@ -68,7 +68,10 @@ fn catalog_carries_tables_and_their_columns() {
     ])
     .with_columns(
         "public.users",
-        vec![column("id", "INT", false, true), column("name", "TEXT", true, false)],
+        vec![
+            column("id", "INT", false, true),
+            column("name", "TEXT", true, false),
+        ],
     );
 
     let catalog = catalog_from_port(&port, "c1", Some("public"));
@@ -76,7 +79,11 @@ fn catalog_carries_tables_and_their_columns() {
     assert_eq!(catalog.objects.len(), 2);
     assert_eq!(catalog.columns_of("public.users").len(), 2);
     assert_eq!(catalog.columns_of("users").len(), 2, "裸名唯一时也认");
-    assert_eq!(catalog.columns_of("public.orders").len(), 0, "列未加载是空 vec，不是缺表");
+    assert_eq!(
+        catalog.columns_of("public.orders").len(),
+        0,
+        "列未加载是空 vec，不是缺表"
+    );
     assert!(!catalog.truncated);
 }
 
@@ -98,20 +105,18 @@ fn primary_key_keeps_structure_order_and_never_invents_one() {
     let mut no_key = CatalogBuilder::new();
     no_key.push_table(TableMeta::new(None, "logs"));
     let catalog = no_key.finish();
-    assert_eq!(catalog.primary_key_of("logs"), None, "没有主键就如实给 None");
+    assert_eq!(
+        catalog.primary_key_of("logs"),
+        None,
+        "没有主键就如实给 None"
+    );
 }
 
 #[test]
 fn ambiguous_bare_name_is_not_guessed() {
     let mut builder = CatalogBuilder::new();
-    builder.push_column(
-        &TableMeta::new(Some("a"), "t"),
-        ColumnMeta::new("x", "INT"),
-    );
-    builder.push_column(
-        &TableMeta::new(Some("b"), "t"),
-        ColumnMeta::new("y", "INT"),
-    );
+    builder.push_column(&TableMeta::new(Some("a"), "t"), ColumnMeta::new("x", "INT"));
+    builder.push_column(&TableMeta::new(Some("b"), "t"), ColumnMeta::new("y", "INT"));
     builder.push_table(TableMeta::new(Some("a"), "t"));
     builder.push_table(TableMeta::new(Some("b"), "t"));
     let catalog = builder.finish();
@@ -172,7 +177,11 @@ fn driver_names_map_to_dialects_and_unknown_stays_unknown() {
     assert_eq!(dialect_for_driver("duckdb"), Some(SqlDialect::Duckdb));
     assert_eq!(dialect_for_driver("oracle"), Some(SqlDialect::Oracle));
     assert_eq!(dialect_for_driver("sqlite3"), Some(SqlDialect::Sqlite));
-    assert_eq!(dialect_for_driver("some-custom-driver"), None, "认不出就如实 None");
+    assert_eq!(
+        dialect_for_driver("some-custom-driver"),
+        None,
+        "认不出就如实 None"
+    );
 }
 
 #[test]

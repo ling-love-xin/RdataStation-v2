@@ -1130,7 +1130,10 @@ mod time_format_tests {
 
         assert_eq!(first.total_rows(), 5);
         assert_eq!(first.columns, vec!["n".to_string()]);
-        assert!(matches!(first.payload, QueryPayload::Batches(_)), "保持列式");
+        assert!(
+            matches!(first.payload, QueryPayload::Batches(_)),
+            "保持列式"
+        );
     }
 
     /// D4：行式 + 列式混合拼接统一落行式，不丢任何一段。

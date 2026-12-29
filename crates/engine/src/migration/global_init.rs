@@ -292,10 +292,9 @@ mod tests {
     #[tokio::test]
     async fn startup_migration_backfills_tags_for_global_and_project() {
         let base = temp_dir("tags");
-        let manager =
-            GlobalDatabaseManager::new(base.join("global.db"), 2)
-                .await
-                .expect("init manager");
+        let manager = GlobalDatabaseManager::new(base.join("global.db"), 2)
+            .await
+            .expect("init manager");
 
         // 全局侧：一条带行内 JSON 标签、权威表无记录的连接。
         {
@@ -334,10 +333,9 @@ mod tests {
     async fn startup_sync_writes_driver_declarations_and_is_idempotent() {
         crate::driver::AutoDriverRegistrar::auto_register();
         let base = temp_dir("drivers");
-        let manager =
-            GlobalDatabaseManager::new(base.join("global.db"), 2)
-                .await
-                .expect("init manager");
+        let manager = GlobalDatabaseManager::new(base.join("global.db"), 2)
+            .await
+            .expect("init manager");
 
         let first = sync_startup_state(&manager).await;
         let sync = first.drivers.expect("驱动声明同步应成功");

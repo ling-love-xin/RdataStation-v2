@@ -2,9 +2,9 @@
 //!
 //! 自 `view.rs` 拆分（行为不变）。
 
-use shared::i18n::tr;
-use shared::i18n::Locale;
 use super::*;
+use shared::i18n::Locale;
+use shared::i18n::tr;
 impl WorkbenchView {
     /// 真面板化装配：只挂**已打开过**的模块 tab（`Shared::left_open_panels`）。
     /// 空列表兜底为当前激活模块（启动早期 / 状态被清空的防御）。
@@ -571,20 +571,20 @@ impl WorkbenchView {
             .dropdown_menu(|menu, _, _| {
                 let mut menu = menu.item(PopupMenuItem::label(tr("界面语言")));
                 menu = menu.item(PopupMenuItem::separator());
-                menu = menu.item(PopupMenuItem::new(tr("跟随系统")).on_click(
-                    |_, window, app| {
+                menu = menu.item(
+                    PopupMenuItem::new(tr("跟随系统")).on_click(|_, window, app| {
                         SettingsService::set_locale(
                             shared::i18n::SETTING_SYSTEM,
                             Some(window),
                             app,
                         );
-                    },
-                ));
-                menu = menu.item(PopupMenuItem::new(tr("简体中文")).on_click(
-                    |_, window, app| {
+                    }),
+                );
+                menu = menu.item(
+                    PopupMenuItem::new(tr("简体中文")).on_click(|_, window, app| {
                         SettingsService::set_locale(Locale::Zh.code(), Some(window), app);
-                    },
-                ));
+                    }),
+                );
                 menu.item(PopupMenuItem::new("English").on_click(|_, window, app| {
                     SettingsService::set_locale(Locale::En.code(), Some(window), app);
                 }))

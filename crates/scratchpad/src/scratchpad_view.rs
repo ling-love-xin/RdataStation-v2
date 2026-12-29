@@ -158,10 +158,7 @@ struct ScratchpadRefDirNode {
 /// 只动缓存、**不动** `ref_dirs_expanded`：刷新后用户看到的还是同一个展开位置，
 /// 只是内容重新读了一遍，而不是整棵树折回去要再点一次。
 /// `Path::starts_with` 按路径分量比较，`…/ext2` 不会被 `…/ext` 误伤。
-fn prune_ref_dir_branch(
-    nodes: &mut HashMap<PathBuf, ScratchpadRefDirNode>,
-    dir: &std::path::Path,
-) {
+fn prune_ref_dir_branch(nodes: &mut HashMap<PathBuf, ScratchpadRefDirNode>, dir: &std::path::Path) {
     nodes.retain(|path, _| !path.starts_with(dir));
 }
 
@@ -462,9 +459,10 @@ impl ScratchpadViewState {
                     return Some(e.kind.clone());
                 }
                 if let Some(kids) = &e.children
-                    && let Some(k) = walk(kids, key) {
-                        return Some(k);
-                    }
+                    && let Some(k) = walk(kids, key)
+                {
+                    return Some(k);
+                }
             }
             None
         }
@@ -573,7 +571,10 @@ impl Render for ScratchpadView {
 /// 与行右键「移动到分组」同一口径：**点在被选中的行上且选了多条 → 整个选择集**
 /// （多选解锁批量动作）；否则只有点中的这一条。排序是为了让批量归档的顺序可复现
 /// （`HashSet` 无序，否则同一批两次点出来的顺序不一样）。
-pub(super) fn archive_targets(key: &str, selected: &std::collections::HashSet<String>) -> Vec<String> {
+pub(super) fn archive_targets(
+    key: &str,
+    selected: &std::collections::HashSet<String>,
+) -> Vec<String> {
     if selected.len() > 1 && selected.contains(key) {
         let mut out: Vec<String> = selected.iter().cloned().collect();
         out.sort();

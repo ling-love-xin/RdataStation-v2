@@ -558,8 +558,7 @@ mod tests {
         let rewritten =
             rewrite_as_count("SELECT * FROM orders ORDER BY id LIMIT 100").expect("能改写");
         assert_eq!(
-            rewritten.sql,
-            "SELECT COUNT(*) FROM (\nSELECT * FROM orders\n) rds_count",
+            rewritten.sql, "SELECT COUNT(*) FROM (\nSELECT * FROM orders\n) rds_count",
             "{}",
             rewritten.sql
         );
@@ -812,9 +811,8 @@ mod tests {
 
     #[test]
     fn grouping_quotes_awkward_columns_and_refuses_empty_inputs() {
-        let rewritten =
-            rewrite_with_grouping("SELECT 1 AS x", &["weird name".to_string()], false)
-                .expect("能改写");
+        let rewritten = rewrite_with_grouping("SELECT 1 AS x", &["weird name".to_string()], false)
+            .expect("能改写");
         assert!(
             rewritten
                 .sql
@@ -955,7 +953,9 @@ mod tests {
         assert!(rewrite_as_window("SELECT n FROM t LIMIT 10", 500, 0).is_none());
         assert!(has_top_level_limit("SELECT n FROM t LIMIT 10"));
         // 括号内的 LIMIT 不是顶层
-        assert!(!has_top_level_limit("SELECT * FROM (SELECT n FROM t LIMIT 3) x"));
+        assert!(!has_top_level_limit(
+            "SELECT * FROM (SELECT n FROM t LIMIT 3) x"
+        ));
         assert!(!has_top_level_limit("SELECT n FROM t ORDER BY n"));
 
         // 没有"第 0 行起的 0 行"这种窗口

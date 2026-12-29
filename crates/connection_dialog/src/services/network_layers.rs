@@ -51,8 +51,8 @@ fn validate_one(layer: ForwardLayer) -> Result<(), String> {
 }
 
 fn validate_chain(config: &str) -> Result<(), String> {
-    let hops: Vec<Value> = serde_json::from_str(config)
-        .map_err(|e| format!("链配置不是 JSON 数组: {e}"))?;
+    let hops: Vec<Value> =
+        serde_json::from_str(config).map_err(|e| format!("链配置不是 JSON 数组: {e}"))?;
     let mut plan = LayerPlan::empty();
     let mut seen_inject = false;
     for (idx, hop) in hops.iter().enumerate() {
@@ -67,14 +67,18 @@ fn validate_chain(config: &str) -> Result<(), String> {
             "ssl" | "tls" => seen_inject = true,
             "ssh" | "ssh_tunnel" => {
                 if seen_inject {
-                    return Err(format!("第 {n} 跳：TLS/SSL 之后不能再有隧道（注入层必须是最后一层）"));
+                    return Err(format!(
+                        "第 {n} 跳：TLS/SSL 之后不能再有隧道（注入层必须是最后一层）"
+                    ));
                 }
                 let (host, port) = hop_host_port(hop, n)?;
                 plan.push(Layer::Forward(ForwardLayer::ssh(host, port)));
             }
             "proxy" | "http" | "http_proxy" | "https" => {
                 if seen_inject {
-                    return Err(format!("第 {n} 跳：TLS/SSL 之后不能再有代理（注入层必须是最后一层）"));
+                    return Err(format!(
+                        "第 {n} 跳：TLS/SSL 之后不能再有代理（注入层必须是最后一层）"
+                    ));
                 }
                 let (host, port) = hop_host_port(hop, n)?;
                 plan.push(Layer::Forward(ForwardLayer::proxy(
@@ -85,7 +89,9 @@ fn validate_chain(config: &str) -> Result<(), String> {
             }
             "socks" | "socks_proxy" | "socks5" => {
                 if seen_inject {
-                    return Err(format!("第 {n} 跳：TLS/SSL 之后不能再有代理（注入层必须是最后一层）"));
+                    return Err(format!(
+                        "第 {n} 跳：TLS/SSL 之后不能再有代理（注入层必须是最后一层）"
+                    ));
                 }
                 let (host, port) = hop_host_port(hop, n)?;
                 plan.push(Layer::Forward(ForwardLayer::proxy(
@@ -147,16 +153,13 @@ mod tests {
 
     #[test]
     fn single_hop_accepts_a_valid_forward() {
-        assert!(validate_network_node_layers(
-            "ssh",
-            r#"{"host":"jump.example.com","port":22}"#
-        )
-        .is_ok());
-        assert!(validate_network_node_layers(
-            "proxy",
-            r#"{"host":"proxy.example.com","port":8080}"#
-        )
-        .is_ok());
+        assert!(
+            validate_network_node_layers("ssh", r#"{"host":"jump.example.com","port":22}"#).is_ok()
+        );
+        assert!(
+            validate_network_node_layers("proxy", r#"{"host":"proxy.example.com","port":8080}"#)
+                .is_ok()
+        );
         // TLS 档案没有转发层，恒通过
         assert!(validate_network_node_layers("ssl", r#"{"mode":"verify-full"}"#).is_ok());
     }

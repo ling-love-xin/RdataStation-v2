@@ -44,13 +44,43 @@ fn panel_with_file_facts() -> EditorPanel {
 
 #[test]
 fn goto_accepts_line_column_and_bare_line() {
-    assert_eq!(Goto::parse("12", 0), Ok(Goto { line: 12, column: 1 }));
-    assert_eq!(Goto::parse("12:5", 0), Ok(Goto { line: 12, column: 5 }));
+    assert_eq!(
+        Goto::parse("12", 0),
+        Ok(Goto {
+            line: 12,
+            column: 1
+        })
+    );
+    assert_eq!(
+        Goto::parse("12:5", 0),
+        Ok(Goto {
+            line: 12,
+            column: 5
+        })
+    );
     // VSCode 命令面板写法（前导冒号）与"多打一个冒号"都不算错
-    assert_eq!(Goto::parse(":12:5", 0), Ok(Goto { line: 12, column: 5 }));
-    assert_eq!(Goto::parse(" 12: ", 0), Ok(Goto { line: 12, column: 1 }));
+    assert_eq!(
+        Goto::parse(":12:5", 0),
+        Ok(Goto {
+            line: 12,
+            column: 5
+        })
+    );
+    assert_eq!(
+        Goto::parse(" 12: ", 0),
+        Ok(Goto {
+            line: 12,
+            column: 1
+        })
+    );
     // 列号的 0 退回 1（列从 1 数）；行号的 0 是错
-    assert_eq!(Goto::parse("12:0", 0), Ok(Goto { line: 12, column: 1 }));
+    assert_eq!(
+        Goto::parse("12:0", 0),
+        Ok(Goto {
+            line: 12,
+            column: 1
+        })
+    );
     assert_eq!(Goto::parse("0:5", 0), Err(Problem::ZeroLine));
 }
 
@@ -66,8 +96,18 @@ fn goto_rejects_empty_text_and_non_numbers() {
 
 #[test]
 fn goto_checks_the_line_against_the_document() {
-    assert_eq!(Goto::parse("10", 10), Ok(Goto { line: 10, column: 1 }), "第 10 行是合法的");
-    assert_eq!(Goto::parse("11", 10), Err(Problem::OffDocument { total: 10 }));
+    assert_eq!(
+        Goto::parse("10", 10),
+        Ok(Goto {
+            line: 10,
+            column: 1
+        }),
+        "第 10 行是合法的"
+    );
+    assert_eq!(
+        Goto::parse("11", 10),
+        Err(Problem::OffDocument { total: 10 })
+    );
     assert_eq!(
         Problem::OffDocument { total: 1 }.message(),
         "这份文档只有 1 行",
@@ -285,7 +325,8 @@ fn encoding_requests_carry_the_chosen_encoding(cx: &mut TestAppContext) {
         });
     });
 
-    assert_eq!(        *fired.borrow(),
+    assert_eq!(
+        *fired.borrow(),
         vec![
             (
                 "doc.reopen-encoding",
@@ -306,7 +347,7 @@ fn encoding_requests_carry_the_chosen_encoding(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn indent_width_takes_any_number_in_range(cx: &mut TestAppContext) {
     use editor_model::lang::registry::PLAIN_PROFILE;
-    use rds_editor_ui::chrome::indent_panel::{parse_width, INDENT_MAX, INDENT_MIN};
+    use rds_editor_ui::chrome::indent_panel::{INDENT_MAX, INDENT_MIN, parse_width};
 
     // 纯解析：边界含两端、越界与非数字给原因
     assert_eq!(parse_width("7"), Ok(7));
@@ -333,7 +374,10 @@ fn indent_width_takes_any_number_in_range(cx: &mut TestAppContext) {
         view.update(cx, |view, view_cx| view.apply_indent_width("7", view_cx))
     });
     assert_eq!(applied, Ok(7));
-    assert_eq!(cx.update(|_window, cx| view.read(cx).indent(cx).tab_size()), 7);
+    assert_eq!(
+        cx.update(|_window, cx| view.read(cx).indent(cx).tab_size()),
+        7
+    );
     assert!(
         !cx.update(|_window, cx| view.read(cx).indent(cx).hard_tabs()),
         "改宽度不动形式"
@@ -374,10 +418,14 @@ fn goto_moves_the_caret_and_refuses_off_document_lines(cx: &mut TestAppContext) 
     assert_eq!((line, column), (2, 1), "界面 3:2 → 内核 0 起 (2,1)");
 
     let refused = cx.update(|window, cx| {
-        view.update(cx, |view, view_cx| view.apply_goto("999:1", window, view_cx))
+        view.update(cx, |view, view_cx| {
+            view.apply_goto("999:1", window, view_cx)
+        })
     });
     assert!(
-        refused.as_ref().is_err_and(|message| message.contains("只有")),
+        refused
+            .as_ref()
+            .is_err_and(|message| message.contains("只有")),
         "超出行数必须回一句人话：{refused:?}"
     );
     let after = cx.update(|_window, cx| view.read(cx).cursor_position(cx));

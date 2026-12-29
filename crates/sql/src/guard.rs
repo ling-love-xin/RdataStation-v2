@@ -160,8 +160,8 @@ fn classify_command_parts(kind: &str, body: &str, report: &mut SqlWriteReport) {
         }
         // 明确会改文件 / 会话之外状态，或分类不了：非系统会话一律拒。
         "CALL" | "EXPORT" | "IMPORT" | "LOAD" | "INSTALL" | "VACUUM" | "CHECKPOINT" | "ANALYZE"
-        | "PRAGMA" | "GRANT" | "REVOKE" | "COMMENT" | "TRUNCATE" | "INSERT" | "UPDATE" | "DELETE"
-        | "MERGE" => {
+        | "PRAGMA" | "GRANT" | "REVOKE" | "COMMENT" | "TRUNCATE" | "INSERT" | "UPDATE"
+        | "DELETE" | "MERGE" => {
             if body_lower.contains(ARCHIVE_SCHEMA) {
                 report.writes_archive = true;
             }
@@ -186,7 +186,9 @@ fn catalog_local_object(head_lower: &str) -> Option<String> {
     for word in head_lower.split_whitespace() {
         let word = word.trim_matches(|c: char| c == '"' || c == '`' || c == ';' || c == ',');
         match word {
-            "or" | "replace" | "if" | "not" | "exists" | "unique" | "temp" | "temporary" => continue,
+            "or" | "replace" | "if" | "not" | "exists" | "unique" | "temp" | "temporary" => {
+                continue;
+            }
             other if KINDS.contains(&other) => return Some(other.to_string()),
             _ => return None,
         }
@@ -302,9 +304,21 @@ mod tests {
     fn unclassifiable_commands_are_denied() {
         assert!(report("CALL some_procedure()").unclassifiable.is_some());
         assert!(report("VACUUM").unclassifiable.is_some());
-        assert!(report("EXPORT DATABASE '/tmp/out'").unclassifiable.is_some());
-        assert!(report("ATTACH 'x.duckdb' AS other").unclassifiable.is_some());
-        assert!(report("COPY t TO '/tmp/analytics.duckdb'").unclassifiable.is_some());
+        assert!(
+            report("EXPORT DATABASE '/tmp/out'")
+                .unclassifiable
+                .is_some()
+        );
+        assert!(
+            report("ATTACH 'x.duckdb' AS other")
+                .unclassifiable
+                .is_some()
+        );
+        assert!(
+            report("COPY t TO '/tmp/analytics.duckdb'")
+                .unclassifiable
+                .is_some()
+        );
         // 刀 6：`LOAD` / `INSTALL` 必须留在「分类不了」这一档——引擎的能力入口只有
         // 项目 `engine_extensions.policy`（实例打开时显式 LOAD），用户 SQL 里出现
         // 这两个词就是绕 policy，一律拒。

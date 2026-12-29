@@ -128,7 +128,10 @@ pub struct Row {
 
 impl Row {
     pub fn new(id: NodeId, depth: u8, kind: NodeKind, label: impl Into<String>) -> Self {
-        debug_assert!(depth <= PICKER_MAX_DEPTH, "树深度上限是 {PICKER_MAX_DEPTH}，实际 {depth}");
+        debug_assert!(
+            depth <= PICKER_MAX_DEPTH,
+            "树深度上限是 {PICKER_MAX_DEPTH}，实际 {depth}"
+        );
         Self {
             id,
             depth,
@@ -178,7 +181,12 @@ mod tests {
 
     #[test]
     fn row_default_selectable_follows_kind() {
-        let t = Row::new(NodeId::Path("/a.parquet".into()), 3, NodeKind::File, "a.parquet");
+        let t = Row::new(
+            NodeId::Path("/a.parquet".into()),
+            3,
+            NodeKind::File,
+            "a.parquet",
+        );
         assert!(t.is_confirmable());
 
         let g = Row::new(NodeId::Path("资产库".into()), 2, NodeKind::Group, "资产库");

@@ -47,7 +47,7 @@ pub(crate) fn generate_password(len: usize) -> String {
 #[cfg(test)]
 mod password_gen_tests {
     // 不通配导入：`use super::*` 会把 gpui 的 `test` 宏带进作用域。
-    use super::{generate_password, DEFAULT_LEN, DIGITS, LOWER, SYMBOLS, UPPER};
+    use super::{DEFAULT_LEN, DIGITS, LOWER, SYMBOLS, UPPER, generate_password};
 
     #[test]
     fn default_length_and_charset() {
@@ -89,6 +89,9 @@ mod password_gen_tests {
     #[test]
     fn two_calls_do_not_collide() {
         // 20 位、四类字符：碰撞概率可忽略；这条钉住「不要返回常量」。
-        assert_ne!(generate_password(DEFAULT_LEN), generate_password(DEFAULT_LEN));
+        assert_ne!(
+            generate_password(DEFAULT_LEN),
+            generate_password(DEFAULT_LEN)
+        );
     }
 }

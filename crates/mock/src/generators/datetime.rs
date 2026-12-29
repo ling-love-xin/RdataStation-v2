@@ -331,7 +331,11 @@ impl<'a> WorkCalendar<'a> {
     }
 
     /// `[start, end)` 里的工作日数：掩码段用算术（整周 + 余数），列表段用线性扫。
-    pub(crate) fn work_days_between(&self, start: chrono::NaiveDate, end: chrono::NaiveDate) -> i64 {
+    pub(crate) fn work_days_between(
+        &self,
+        start: chrono::NaiveDate,
+        end: chrono::NaiveDate,
+    ) -> i64 {
         use chrono::Datelike;
         let total = (end - start).num_days();
         if total <= 0 {
@@ -356,9 +360,10 @@ impl<'a> WorkCalendar<'a> {
                     continue;
                 }
                 if let Some(date) = key_to_date(bytes)
-                    && self.week[date.weekday().num_days_from_monday() as usize] {
-                        rest += 1;
-                    }
+                    && self.week[date.weekday().num_days_from_monday() as usize]
+                {
+                    rest += 1;
+                }
             }
             // 掩码说休息、但被列进上班日期（调休）→ 变成工作日
             for entry in self.work_dates {
@@ -367,9 +372,10 @@ impl<'a> WorkCalendar<'a> {
                     continue;
                 }
                 if let Some(date) = key_to_date(bytes)
-                    && !self.week[date.weekday().num_days_from_monday() as usize] {
-                        rest -= 1;
-                    }
+                    && !self.week[date.weekday().num_days_from_monday() as usize]
+                {
+                    rest -= 1;
+                }
             }
         }
         total - rest
@@ -378,7 +384,11 @@ impl<'a> WorkCalendar<'a> {
     /// 从 `start` 起往后第 `k` 个工作日（`k = 0` 就是 `start` 或它的下一个工作日）。
     ///
     /// 先按“每周若干天”估一个自然日跨度，再用实际工作日数纠正（每天至多差 1，收敛很快）。
-    pub(crate) fn nth_work_day(&self, start: chrono::NaiveDate, k: i64) -> Option<chrono::NaiveDate> {
+    pub(crate) fn nth_work_day(
+        &self,
+        start: chrono::NaiveDate,
+        k: i64,
+    ) -> Option<chrono::NaiveDate> {
         let mut span = k + 2 * (k / 5 + 1);
         for _ in 0..64 {
             let candidate = start.checked_add_signed(chrono::Duration::days(span))?;

@@ -16,8 +16,8 @@
 // 不把"本机装没装 python"写成断言（那是环境事实，不是行为合同）。
 
 use std::process::Command;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use editor_model::contract::svc::{EnvInfo, EnvPort};
 use engine::persistence::script_env_store::ScriptEnvStore;
@@ -74,7 +74,10 @@ impl Default for WorkbenchEnv {
 impl EnvPort for WorkbenchEnv {
     fn list(&self) -> Vec<EnvInfo> {
         self.ensure_started();
-        self.envs.lock().map(|envs| envs.clone()).unwrap_or_default()
+        self.envs
+            .lock()
+            .map(|envs| envs.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -92,24 +95,26 @@ fn probe_all() -> Vec<EnvInfo> {
         });
     }
     if let Some(store) = global_store()
-        && let Ok(rows) = store.list() {
-            for row in rows {
-                let installed = probe_version(&row.command);
-                envs.push(EnvInfo {
-                    id: row.id,
-                    label: row.name,
-                    kind: row.kind,
-                    command: row.command,
-                    installed,
-                });
-            }
+        && let Ok(rows) = store.list()
+    {
+        for row in rows {
+            let installed = probe_version(&row.command);
+            envs.push(EnvInfo {
+                id: row.id,
+                label: row.name,
+                kind: row.kind,
+                command: row.command,
+                installed,
+            });
         }
+    }
     envs
 }
 
 /// 全局库未就绪 = 只有内置环境（如实，不假装记得用户配置）
 fn global_store() -> Option<ScriptEnvStore> {
-    engine::migration::get_global_db_manager().and_then(|manager| manager.get_script_env_store().ok())
+    engine::migration::get_global_db_manager()
+        .and_then(|manager| manager.get_script_env_store().ok())
 }
 
 /// 跑一次 `--version`：能起进程且退出码为 0 才算可用

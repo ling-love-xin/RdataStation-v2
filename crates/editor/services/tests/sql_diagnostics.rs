@@ -5,7 +5,7 @@
 // 口径来源：旧 `editor::language_service::face_diag::diagnostics`（逐条对照，不新增判据）。
 
 use rds_editor_services::sql::diagnostics::{
-    diagnose_catalog, diagnose_text, DiagLevel, SqlDiag, SCAN_MAX_BYTES,
+    DiagLevel, SCAN_MAX_BYTES, SqlDiag, diagnose_catalog, diagnose_text,
 };
 use rds_editor_services::sql::metadata::{Catalog, CatalogBuilder, ColumnMeta, TableMeta};
 use rds_sql::{CatalogTable, SqlDialect};
@@ -36,19 +36,20 @@ fn an_unmatched_paren_is_reported_once_per_statement() {
         .find(|d| d.code == "unbalanced-paren")
         .expect("有未闭合的左括号");
     assert_eq!((unbalanced.start, unbalanced.end), (7, 8));
-    assert_eq!(&"select (1;\nselect 2);\n"[unbalanced.start..unbalanced.end], "(");
+    assert_eq!(
+        &"select (1;\nselect 2);\n"[unbalanced.start..unbalanced.end],
+        "("
+    );
 }
 
 #[test]
 fn parens_inside_literals_and_comments_are_not_counted() {
     // 字符串里的 `(` 与注释里的 `)` 在词法层已经是别的类，不参与配对
-    let diags = diagnose_text(
-        "select '((' -- ))\n",
-        SqlDialect::Postgres,
-        &[],
-        false,
+    let diags = diagnose_text("select '((' -- ))\n", SqlDialect::Postgres, &[], false);
+    assert!(
+        diags.is_empty(),
+        "字面量与注释里的括号不算括号，实际：{diags:?}"
     );
-    assert!(diags.is_empty(), "字面量与注释里的括号不算括号，实际：{diags:?}");
 }
 
 #[test]
@@ -65,7 +66,11 @@ fn an_unterminated_block_comment_covers_both_characters() {
     let text = "select 1 /* never closed\n";
     let diags = diagnose_text(text, SqlDialect::Postgres, &[], false);
     assert_eq!(codes(&diags), vec!["unterminated-comment"]);
-    assert_eq!((diags[0].start, diags[0].end), (9, 11), "范围是两个字符 `/*`");
+    assert_eq!(
+        (diags[0].start, diags[0].end),
+        (9, 11),
+        "范围是两个字符 `/*`"
+    );
 }
 
 #[test]
@@ -96,7 +101,11 @@ fn an_unterminated_dollar_quote_is_caught_at_token_level() {
     let text = "select $$abc\n";
     let diags = diagnose_text(text, SqlDialect::Postgres, &[], false);
     assert_eq!(codes(&diags), vec!["unterminated-dollar-quote"]);
-    assert_eq!((diags[0].start, diags[0].end), (7, 9), "范围是开头标签 `$$`");
+    assert_eq!(
+        (diags[0].start, diags[0].end),
+        (7, 9),
+        "范围是开头标签 `$$`"
+    );
 }
 
 #[test]
@@ -120,7 +129,10 @@ fn semantic_layer_reports_unknown_table_only_when_a_catalog_exists() {
         &tables,
         false,
     );
-    assert!(without.is_empty(), "语义开关关掉后不该有诊断，实际 {without:?}");
+    assert!(
+        without.is_empty(),
+        "语义开关关掉后不该有诊断，实际 {without:?}"
+    );
 }
 
 #[test]
@@ -157,7 +169,10 @@ fn a_known_query_reports_nothing_even_with_a_catalog() {
         &tables,
         true,
     );
-    assert!(diags.is_empty(), "目录能解析的查询不该有诊断，实际 {diags:?}");
+    assert!(
+        diags.is_empty(),
+        "目录能解析的查询不该有诊断，实际 {diags:?}"
+    );
 }
 
 #[test]
@@ -189,10 +204,17 @@ fn level_hint_keeps_lexical_errors_and_downgrades_semantic_ones() {
     );
 
     let tables = [table("public.users", vec!["id"])];
-    let semantic = diagnose_text("select * from public.orders;\n", SqlDialect::Postgres, &tables, true);
+    let semantic = diagnose_text(
+        "select * from public.orders;\n",
+        SqlDialect::Postgres,
+        &tables,
+        true,
+    );
     assert!(!semantic.is_empty(), "这一幕要有语义诊断");
     assert!(
-        semantic.iter().all(|d| d.level_hint() == DiagLevel::Warning),
+        semantic
+            .iter()
+            .all(|d| d.level_hint() == DiagLevel::Warning),
         "目录可能被截断，语义类降一档：{semantic:?}"
     );
 }
@@ -213,8 +235,17 @@ fn catalog_of(tables: &[(&str, &[&str])]) -> Catalog {
 #[test]
 fn diagnose_catalog_without_catalog_runs_only_the_lexical_layer() {
     // 未绑连接 / 目录未载：不该冒出「未知表」这类断言（那是没有目录时的假阳性）
-    let diags = diagnose_catalog("select * from public.orders;\nselect (1;\n", Some("postgres"), None, true);
-    assert_eq!(codes(&diags), vec!["unbalanced-paren"], "只留词法层，实际 {diags:?}");
+    let diags = diagnose_catalog(
+        "select * from public.orders;\nselect (1;\n",
+        Some("postgres"),
+        None,
+        true,
+    );
+    assert_eq!(
+        codes(&diags),
+        vec!["unbalanced-paren"],
+        "只留词法层，实际 {diags:?}"
+    );
 }
 
 #[test]

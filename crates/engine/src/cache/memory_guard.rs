@@ -163,7 +163,6 @@ impl MemoryGuard {
 
     /// 获取当前内存统计
     pub async fn get_stats(&self) -> MemoryStats {
-        
         self.stats.read().await.clone()
     }
 

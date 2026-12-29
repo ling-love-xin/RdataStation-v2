@@ -96,7 +96,11 @@ fn mysql_exec(url: &str, sql: &str) {
     });
 }
 
-fn remount(session: &rds_engine::duckdb::instance::AnalysisSession, source: &AccelSource, alias: &str) {
+fn remount(
+    session: &rds_engine::duckdb::instance::AnalysisSession,
+    source: &AccelSource,
+    alias: &str,
+) {
     session
         .with_connection(|conn| {
             conn.execute_batch(&format!("USE memory; DETACH {alias}"))
@@ -104,15 +108,20 @@ fn remount(session: &rds_engine::duckdb::instance::AnalysisSession, source: &Acc
         })
         .expect("卸下");
     let mounted = session
-        .mount_sources(&[rds_engine::duckdb::federation::registry::FederatedSource {
-            conn_id: source.conn_id.clone(),
-            alias: alias.to_string(),
-            kind: source.kind,
-            connection_string: source.connection_string.clone(),
-            secret: None,
-        }])
+        .mount_sources(
+            &[rds_engine::duckdb::federation::registry::FederatedSource {
+                conn_id: source.conn_id.clone(),
+                alias: alias.to_string(),
+                kind: source.kind,
+                connection_string: source.connection_string.clone(),
+                secret: None,
+            }],
+        )
         .expect("再挂回去");
-    assert!(mounted.iter().any(|entry| entry.is_ready()), "重挂后要 Ready");
+    assert!(
+        mounted.iter().any(|entry| entry.is_ready()),
+        "重挂后要 Ready"
+    );
     session.use_catalog(alias).expect("再 USE");
 }
 
@@ -179,9 +188,7 @@ fn probe_mysql_source_live_and_read_only() {
     remount(&session, &source, &alias);
     let after_refresh = scalar(&session, "SELECT count(*) FROM late_table");
     assert_eq!(after_refresh, "0", "重挂后仍应看到新表");
-    println!(
-        "✅ 表清单：新表不重挂可见（2.0.1 动态解析），重挂后仍可用（{after_refresh} 行）"
-    );
+    println!("✅ 表清单：新表不重挂可见（2.0.1 动态解析），重挂后仍可用（{after_refresh} 行）");
 
     // 4) 写源库被 DuckDB 拒；本地临时对象允许
     let refused = session

@@ -21,7 +21,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use shared::error::{CoreError, StorageError};
@@ -171,7 +171,10 @@ impl FileBookmarkStore {
     pub fn remove(&self, path_key: &str) -> Result<bool, CoreError> {
         let affected = self
             .conn
-            .execute(&format!("DELETE FROM {TABLE} WHERE path_key = ?1"), params![path_key])
+            .execute(
+                &format!("DELETE FROM {TABLE} WHERE path_key = ?1"),
+                params![path_key],
+            )
             .map_err(|e| storage_err("remove_file_bookmarks", e))?;
         Ok(affected > 0)
     }
@@ -196,15 +199,24 @@ impl FileBookmarkStore {
     pub fn list_all(&self) -> Result<Vec<(String, Vec<BookmarkRow>)>, CoreError> {
         let mut statement = self
             .conn
-            .prepare(&format!("SELECT path_key, bookmarks FROM {TABLE} ORDER BY path_key"))
+            .prepare(&format!(
+                "SELECT path_key, bookmarks FROM {TABLE} ORDER BY path_key"
+            ))
             .map_err(|e| storage_err("prepare_list_file_bookmarks", e))?;
         let mut rows = statement
             .query([])
             .map_err(|e| storage_err("list_file_bookmarks", e))?;
         let mut out: Vec<(String, Vec<BookmarkRow>)> = Vec::new();
-        while let Some(row) = rows.next().map_err(|e| storage_err("list_file_bookmarks", e))? {
-            let key: String = row.get(0).map_err(|e| storage_err("list_file_bookmarks", e))?;
-            let text: String = row.get(1).map_err(|e| storage_err("list_file_bookmarks", e))?;
+        while let Some(row) = rows
+            .next()
+            .map_err(|e| storage_err("list_file_bookmarks", e))?
+        {
+            let key: String = row
+                .get(0)
+                .map_err(|e| storage_err("list_file_bookmarks", e))?;
+            let text: String = row
+                .get(1)
+                .map_err(|e| storage_err("list_file_bookmarks", e))?;
             match serde_json::from_str::<Vec<BookmarkRow>>(&text) {
                 Ok(mut found) => {
                     found.sort_by_key(|b| b.line);
@@ -263,14 +275,20 @@ mod tests {
         store
             .save("queries/a.sql", &[row(3, "review"), row(1, "top")], 1000)
             .expect("save");
-        store.save("queries/b.sql", &[row(9, "other")], 2000).expect("save b");
+        store
+            .save("queries/b.sql", &[row(9, "other")], 2000)
+            .expect("save b");
 
         let a = store.load("queries/a.sql").expect("load");
         assert_eq!(a.rows, vec![row(1, "top"), row(3, "review")], "按行号升序");
         assert_eq!(a.updated_at_ms, 1000);
         assert_eq!(store.load("queries/b.sql").expect("b").rows.len(), 1);
         assert!(
-            store.load("queries/missing.sql").expect("missing").rows.is_empty(),
+            store
+                .load("queries/missing.sql")
+                .expect("missing")
+                .rows
+                .is_empty(),
             "没记录 = 空，不是报错"
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -279,8 +297,12 @@ mod tests {
     #[test]
     fn saving_again_replaces_the_whole_file_set() {
         let (dir, store) = store("replace");
-        store.save("a.sql", &[row(1, "one"), row(2, "two")], 1000).expect("first");
-        store.save("a.sql", &[row(5, "five")], 2000).expect("second");
+        store
+            .save("a.sql", &[row(1, "one"), row(2, "two")], 1000)
+            .expect("first");
+        store
+            .save("a.sql", &[row(5, "five")], 2000)
+            .expect("second");
         let got = store.load("a.sql").expect("load");
         assert_eq!(got.rows, vec![row(5, "five")], "整份覆盖，不合并");
         assert_eq!(got.updated_at_ms, 2000);
@@ -294,15 +316,22 @@ mod tests {
         store.save("a.sql", &[], 2000).expect("clear");
         assert_eq!(store.count().expect("count"), 0, "空集合删行，不留垃圾");
         assert!(store.load("a.sql").expect("load").rows.is_empty());
-        assert!(!store.remove("a.sql").expect("remove again"), "再删一次是 no-op");
+        assert!(
+            !store.remove("a.sql").expect("remove again"),
+            "再删一次是 no-op"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn list_all_snapshots_every_file_and_skips_a_corrupt_row() {
         let (dir, store) = store("list_all");
-        store.save("queries/b.sql", &[row(4, "b")], 1000).expect("b");
-        store.save("queries/a.sql", &[row(2, "a2"), row(1, "a1")], 2000).expect("a");
+        store
+            .save("queries/b.sql", &[row(4, "b")], 1000)
+            .expect("b");
+        store
+            .save("queries/a.sql", &[row(2, "a2"), row(1, "a1")], 2000)
+            .expect("a");
         // 手塞一条坏 JSON（模拟旧版本写坏 / 手工改坏）：不该让整表读不出来
         store
             .conn
@@ -318,7 +347,11 @@ mod tests {
             vec!["queries/a.sql", "queries/b.sql"],
             "按 path_key 升序，坏行跳过"
         );
-        assert_eq!(all[0].1, vec![row(1, "a1"), row(2, "a2")], "集合内按行号升序");
+        assert_eq!(
+            all[0].1,
+            vec![row(1, "a1"), row(2, "a2")],
+            "集合内按行号升序"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

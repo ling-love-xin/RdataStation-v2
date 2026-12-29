@@ -85,7 +85,9 @@ fn reset_returns_to_the_saved_default_or_the_factory_order(cx: &mut TestAppConte
         "夹具前提：默认与出厂必须是两份不同的布局"
     );
     cx.update(|_window, cx| {
-        view.update(cx, |view, cx| view.set_toolbar_default(Some(saved.clone()), cx));
+        view.update(cx, |view, cx| {
+            view.set_toolbar_default(Some(saved.clone()), cx)
+        });
     });
 
     // 本次会话又改了一处（藏「保存」），与默认不同

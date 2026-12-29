@@ -40,17 +40,15 @@ impl GlobalInstanceStore {
     ) -> Result<T, CoreError> {
         let mut guard = project.0.lock().await;
         let conn = guard.as_mut().ok_or_else(|| {
-            CoreError::common(CommonError::General(
-                "项目 DuckDB 连接已关闭".to_string(),
-            ))
+            CoreError::common(CommonError::General("项目 DuckDB 连接已关闭".to_string()))
         })?;
         f(conn)
     }
 
     /// 全局「同名链」的下一版号。
     ///
-    /// 不过滤 `deleted_at`：覆盖路径会先软删旧登记，只看未删行就让覆盖退化成
-    /// 「从 v1 重开」（版本链断掉）。与项目侧 `register_project_table` 同口径。
+    /// 不过滤 `deleted_at`：回收站软删会留下历史行，只看未删行会让版本号回退、
+    /// 同名链断掉。与项目侧 `register_project_table` 同口径。
     pub(super) fn next_global_version(&self, name: &str) -> Result<i32, CoreError> {
         self.with_sqlite(|conn| {
             conn.query_row(
@@ -198,7 +196,8 @@ impl GlobalInstanceStore {
     ) -> Result<(Option<i32>, Option<i32>), CoreError> {
         let raw = name.strip_prefix("rds_archive.").unwrap_or(name);
         // 登记列对 parquet 形态给的是 `cas:<sha256>`；直接按它数，不用再查 head。
-        if let Some(sha256) = raw.strip_prefix(crate::store::table_asset::SnapshotStorage::CAS_REF_PREFIX)
+        if let Some(sha256) =
+            raw.strip_prefix(crate::store::table_asset::SnapshotStorage::CAS_REF_PREFIX)
         {
             let read_expr = crate::table_asset::parquet::system_table_cas()?.read_expr(sha256)?;
             return stats_of_expr(&read_expr);
@@ -228,7 +227,9 @@ fn stats_of_expr(source: &str) -> Result<(Option<i32>, Option<i32>), CoreError> 
     let conn = duckdb::Connection::open_in_memory()
         .map_err(|e| duckdb_err("open_in_memory", &e.to_string()))?;
     let rows: i64 = conn
-        .query_row(&format!("SELECT count(*) FROM {source};"), [], |row| row.get(0))
+        .query_row(&format!("SELECT count(*) FROM {source};"), [], |row| {
+            row.get(0)
+        })
         .map_err(|e| duckdb_err("query_count", &e.to_string()))?;
     let columns = conn
         .prepare(&format!("DESCRIBE SELECT * FROM {source};"))

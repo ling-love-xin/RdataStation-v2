@@ -38,7 +38,8 @@ fn folded_spans_reports_the_kernel_book(cx: &mut TestAppContext) {
         cx.add_window_view(|window, cx| EditorView::new(panel(), &SQL_PROFILE, TEXT, window, cx));
     draw(cx);
     assert!(
-        view.read_with(cx, |view, cx| view.folded_spans(cx)).is_empty(),
+        view.read_with(cx, |view, cx| view.folded_spans(cx))
+            .is_empty(),
         "刚打开时什么都没折"
     );
 

@@ -178,8 +178,7 @@ impl QueryCache {
         result: QueryResult,
         ttl: Option<Duration>,
     ) -> Result<(), CoreError> {
-        self.set_scoped(connection_id, None, sql, result, ttl)
-            .await
+        self.set_scoped(connection_id, None, sql, result, ttl).await
     }
 
     /// 存储查询结果到缓存（带 schema 上下文）
@@ -516,7 +515,10 @@ mod tests {
             .await?;
 
         assert!(
-            cache.get_scoped("conn", Some("public"), sql).await.is_some(),
+            cache
+                .get_scoped("conn", Some("public"), sql)
+                .await
+                .is_some(),
             "同 schema 应命中"
         );
         assert!(

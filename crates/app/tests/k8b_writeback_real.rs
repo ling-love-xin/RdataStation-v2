@@ -22,7 +22,7 @@ use editor_model::result::CellValue;
 use editor_services::sql::executor::{QueryOutcome, SqlGateway};
 use rds_app::editor_ports::sql::WorkbenchSqlGateway;
 use result_panel::changes::{
-    commit_updates_cells, BindColumns, CastStyle, CellChange, CellChangeStatus,
+    BindColumns, CastStyle, CellChange, CellChangeStatus, commit_updates_cells,
 };
 use result_panel::export::RowKey;
 use result_panel::store::{ColumnType, Rows};
@@ -91,7 +91,9 @@ fn check_one(driver: &str, url: &str) {
     // 1. 建表 + 一行种子值（共享连接、无归属，不进会话事务）
     let ddl = [
         format!("DROP TABLE IF EXISTS {TABLE}"),
-        format!("CREATE TABLE {TABLE} (id INT PRIMARY KEY, v_true VARCHAR(32), v_num VARCHAR(32), v_bs VARCHAR(32))"),
+        format!(
+            "CREATE TABLE {TABLE} (id INT PRIMARY KEY, v_true VARCHAR(32), v_num VARCHAR(32), v_bs VARCHAR(32))"
+        ),
         format!("INSERT INTO {TABLE} (id, v_true, v_num, v_bs) VALUES (1, 'seed', 'seed', 'seed')"),
     ];
     for sql in &ddl {
@@ -144,7 +146,11 @@ fn check_one(driver: &str, url: &str) {
     )
     .unwrap_or_else(|error| panic!("{driver} 生成写回语句失败：{error}"));
 
-    assert_eq!(commit.statements.len(), 1, "{driver} 同一行多列应合成一条 UPDATE");
+    assert_eq!(
+        commit.statements.len(),
+        1,
+        "{driver} 同一行多列应合成一条 UPDATE"
+    );
     let statement = &commit.statements[0];
     assert_eq!(
         statement.params.len(),

@@ -9,9 +9,7 @@
 //! 校验是"防呆"而不是沙箱——真正的兜底是"只连项目分析库 + 事务"，但把明显越界的语句挡在
 //! 执行之前，用户能当场看到原因。
 
-use super::model::{
-    DataForm, Draft, GroupDraft, GroupKind, Issue, PlannedObject, PoolMode, Shape,
-};
+use super::model::{DataForm, Draft, GroupDraft, GroupKind, Issue, PlannedObject, PoolMode, Shape};
 
 /// schema 统一前缀：`src_*`。面板按这个前缀认"用户文件源"。
 pub const SCHEMA_PREFIX: &str = "src_";
@@ -21,7 +19,11 @@ pub const BUILTIN_SCHEMAS: [&str; 2] = ["project", "global"];
 
 /// 是不是用户文件源的 schema 名（`src` 或 `src_*`，全小写 ascii + 下划线）。
 pub fn is_source_schema(name: &str) -> bool {
-    if name.is_empty() || !name.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_') {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+    {
         return false;
     }
     name == "src" || name.starts_with(SCHEMA_PREFIX)
@@ -31,12 +33,17 @@ pub fn is_source_schema(name: &str) -> bool {
 ///
 /// 判据只给"能不能建 / 删 / 列"用；改名与移除资格由上层按内置/用户分开。
 pub fn is_managed_schema(name: &str) -> bool {
-    is_source_schema(name) || BUILTIN_SCHEMAS.iter().any(|builtin| builtin.eq_ignore_ascii_case(name))
+    is_source_schema(name)
+        || BUILTIN_SCHEMAS
+            .iter()
+            .any(|builtin| builtin.eq_ignore_ascii_case(name))
 }
 
 /// 是不是内置源的 schema（不可移除、不可被用户源抢名）。
 pub fn is_builtin_schema(name: &str) -> bool {
-    BUILTIN_SCHEMAS.iter().any(|builtin| builtin.eq_ignore_ascii_case(name))
+    BUILTIN_SCHEMAS
+        .iter()
+        .any(|builtin| builtin.eq_ignore_ascii_case(name))
 }
 
 /// 标识符引用（双引号，内部双写）。
@@ -66,7 +73,11 @@ pub fn slug(text: &str) -> String {
 /// 重名加 `_2` / `_3`…（DuckDB 标识符大小写不敏感，按不敏感比较）。
 pub fn unique_name(base: &str, taken: &[String]) -> String {
     let base = if base.is_empty() { "t" } else { base };
-    let hit = |candidate: &str| taken.iter().any(|used| used.eq_ignore_ascii_case(candidate));
+    let hit = |candidate: &str| {
+        taken
+            .iter()
+            .any(|used| used.eq_ignore_ascii_case(candidate))
+    };
     if !hit(base) {
         return base.to_string();
     }
@@ -97,7 +108,9 @@ pub fn schema_for(name: &str, taken: &[String]) -> String {
 /// 平台无关（Linux 上也可能登记一条 `D:\…` 的路径，或反过来）。用 `std::path::Path`
 /// 会让「另一平台的路径」被当成单个文件名，表名从 `q1` 退化成 `d_a_q1`。
 fn path_segments(path: &str) -> Vec<&str> {
-    path.split(['\\', '/']).filter(|seg| !seg.is_empty()).collect()
+    path.split(['\\', '/'])
+        .filter(|seg| !seg.is_empty())
+        .collect()
 }
 
 /// 文件名去扩展名（`q1.csv` → `q1`；`.hidden` 这类点开头的名字原样保留）。
@@ -124,7 +137,11 @@ fn parent_name_of(path: &str) -> String {
 /// 由文件路径派生表名（stem 折 slug；中文 stem 退回 `t`）。
 pub fn table_name_for(path: &str, taken: &[String]) -> String {
     let base = slug(&file_stem_of(path));
-    let base = if base.is_empty() { "t".to_string() } else { base };
+    let base = if base.is_empty() {
+        "t".to_string()
+    } else {
+        base
+    };
     unique_name(&base, taken)
 }
 
@@ -145,7 +162,9 @@ pub fn union_table_name(group: &GroupDraft, taken: &[String]) -> String {
 
 /// 「其他」池合并成一张时的表名：`<池里第一个文件的父目录>_rest`（折不出东西时 `<组>_rest`）。
 pub fn pool_union_name(kind: GroupKind, first: Option<&str>, taken: &[String]) -> String {
-    let parent = first.map(|path| slug(&parent_name_of(path))).unwrap_or_default();
+    let parent = first
+        .map(|path| slug(&parent_name_of(path)))
+        .unwrap_or_default();
     let base = if parent.is_empty() {
         format!("{}_rest", kind.key())
     } else {
@@ -198,7 +217,11 @@ fn layout_group(group: &GroupDraft, schema: &str, taken: &mut Vec<String>) -> Ve
         Shape::Units => {
             for unit in group.units_with_files() {
                 let base = slug(&unit.name);
-                let base = if base.is_empty() { "unit".to_string() } else { base };
+                let base = if base.is_empty() {
+                    "unit".to_string()
+                } else {
+                    base
+                };
                 let name = unique_name(&base, taken);
                 taken.push(name.clone());
                 out.push(make_object(
@@ -220,7 +243,8 @@ fn layout_group(group: &GroupDraft, schema: &str, taken: &mut Vec<String>) -> Ve
                 }
                 PoolMode::Union => {
                     if !pool.is_empty() {
-                        let name = pool_union_name(group.kind, pool.first().map(String::as_str), taken);
+                        let name =
+                            pool_union_name(group.kind, pool.first().map(String::as_str), taken);
                         taken.push(name.clone());
                         out.push(make_object(schema, form, name, union_files(group, &pool)));
                     }
@@ -262,7 +286,11 @@ pub fn plan(draft: &Draft) -> String {
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!(
         "-- 文件源：{}",
-        if draft.name.is_empty() { &draft.schema } else { &draft.name }
+        if draft.name.is_empty() {
+            &draft.schema
+        } else {
+            &draft.name
+        }
     ));
     lines.push(format!(
         "-- 根路径：{}",
@@ -321,8 +349,14 @@ pub fn check(sql: &str, expected_schema: &str) -> Vec<Issue> {
             issues.push(issue);
         }
     }
-    if issues.iter().all(|issue| issue.level != super::model::IssueLevel::Error) {
-        issues.push(Issue::info(format!("{} 条语句，按顺序执行", statements.len())));
+    if issues
+        .iter()
+        .all(|issue| issue.level != super::model::IssueLevel::Error)
+    {
+        issues.push(Issue::info(format!(
+            "{} 条语句，按顺序执行",
+            statements.len()
+        )));
     }
     issues
 }
@@ -335,7 +369,11 @@ fn check_statement(statement: &str, expected_schema: &str) -> Result<(), Issue> 
     let head = first.text.to_ascii_lowercase();
 
     if head != "create" {
-        let what = if first.text.is_empty() { "未知" } else { &first.text };
+        let what = if first.text.is_empty() {
+            "未知"
+        } else {
+            &first.text
+        };
         return Err(Issue::error(format!(
             "只允许 CREATE SCHEMA / CREATE VIEW / CREATE TABLE（这一条以 `{what}` 开头）"
         )));
@@ -408,7 +446,10 @@ fn check_statement(statement: &str, expected_schema: &str) -> Result<(), Issue> 
     }
 
     Err(Issue::error(match tokens.get(index) {
-        Some(token) => format!("只允许 CREATE SCHEMA / VIEW / TABLE（发现 `CREATE {}`）", token.text),
+        Some(token) => format!(
+            "只允许 CREATE SCHEMA / VIEW / TABLE（发现 `CREATE {}`）",
+            token.text
+        ),
         None => "CREATE 后面缺少对象类型".to_string(),
     }))
 }
@@ -436,7 +477,11 @@ fn path_list(files: &[String]) -> String {
     match files {
         [one] => quote_path(one),
         many => {
-            let inner = many.iter().map(|path| quote_path(path)).collect::<Vec<_>>().join(", ");
+            let inner = many
+                .iter()
+                .map(|path| quote_path(path))
+                .collect::<Vec<_>>()
+                .join(", ");
             format!("[{inner}]")
         }
     }
@@ -755,7 +800,11 @@ fn tokenize(statement: &str) -> Vec<Token> {
             continue;
         }
         if ch == '.' {
-            tokens.push(Token { text: ".".to_string(), kind: TokenKind::Dot, quoted: false });
+            tokens.push(Token {
+                text: ".".to_string(),
+                kind: TokenKind::Dot,
+                quoted: false,
+            });
             index += 1;
             continue;
         }
@@ -776,7 +825,11 @@ fn tokenize(statement: &str) -> Vec<Token> {
                 text.push(c);
                 index += 1;
             }
-            tokens.push(Token { text, kind: TokenKind::Word, quoted: true });
+            tokens.push(Token {
+                text,
+                kind: TokenKind::Word,
+                quoted: true,
+            });
             continue;
         }
         // 非标识符起始字符（`(`, `,` 等）：跳过，切分出词就够判目标了
@@ -794,7 +847,11 @@ fn tokenize(statement: &str) -> Vec<Token> {
                 break;
             }
         }
-        tokens.push(Token { text, kind: TokenKind::Word, quoted: false });
+        tokens.push(Token {
+            text,
+            kind: TokenKind::Word,
+            quoted: false,
+        });
     }
     tokens
 }
@@ -805,7 +862,11 @@ trait IfEmpty {
 
 impl IfEmpty for String {
     fn if_empty(self, fallback: &str) -> String {
-        if self.is_empty() { fallback.to_string() } else { self }
+        if self.is_empty() {
+            fallback.to_string()
+        } else {
+            self
+        }
     }
 }
 
@@ -815,13 +876,19 @@ mod tests {
     use crate::duckdb::file_source::model::{SourceFile, Unit};
 
     fn file(path: &str) -> SourceFile {
-        SourceFile { path: path.to_string(), size: 1024 }
+        SourceFile {
+            path: path.to_string(),
+            size: 1024,
+        }
     }
 
     fn csv_draft(shape: Shape) -> Draft {
         let mut group = GroupDraft::new(
             GroupKind::Csv,
-            vec![file(r"D:\data\sales\2024\q1.csv"), file(r"D:\data\sales\2024\q2.csv")],
+            vec![
+                file(r"D:\data\sales\2024\q1.csv"),
+                file(r"D:\data\sales\2024\q2.csv"),
+            ],
         );
         group.shape = shape;
         let mut draft = Draft::empty();
@@ -865,9 +932,18 @@ mod tests {
     #[test]
     fn union_plan_uses_union_by_name_and_filename() {
         let sql = plan(&csv_draft(Shape::Union));
-        assert!(sql.contains(r#"CREATE SCHEMA IF NOT EXISTS "src_2024";"#), "{sql}");
-        assert!(sql.contains(r#"CREATE OR REPLACE VIEW "src_2024"."2024_csv" AS"#), "{sql}");
-        assert!(sql.contains("union_by_name = true, filename = true"), "{sql}");
+        assert!(
+            sql.contains(r#"CREATE SCHEMA IF NOT EXISTS "src_2024";"#),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(r#"CREATE OR REPLACE VIEW "src_2024"."2024_csv" AS"#),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("union_by_name = true, filename = true"),
+            "{sql}"
+        );
         assert!(sql.contains(r"'D:\data\sales\2024\q1.csv'"), "{sql}");
     }
 
@@ -876,7 +952,10 @@ mod tests {
         let mut draft = csv_draft(Shape::PerFile);
         draft.groups[0].form = DataForm::Materialized;
         let sql = plan(&draft);
-        assert!(sql.contains(r#"CREATE OR REPLACE TABLE "src_2024"."q1" AS"#), "{sql}");
+        assert!(
+            sql.contains(r#"CREATE OR REPLACE TABLE "src_2024"."q1" AS"#),
+            "{sql}"
+        );
         assert!(!sql.contains("CREATE OR REPLACE VIEW"), "{sql}");
     }
 
@@ -884,7 +963,10 @@ mod tests {
     fn units_are_authoritative() {
         let mut draft = csv_draft(Shape::Units);
         draft.groups[0].units = vec![
-            Unit { name: "sales_q1".to_string(), files: vec![r"D:\data\sales\2024\q1.csv".to_string()] },
+            Unit {
+                name: "sales_q1".to_string(),
+                files: vec![r"D:\data\sales\2024\q1.csv".to_string()],
+            },
             Unit {
                 name: "sales_rest".to_string(),
                 files: vec![r"D:\data\sales\2024\q2.csv".to_string()],
@@ -913,8 +995,14 @@ mod tests {
         // 池改成「全并一张」→ 1 单元 + 1 张 `<父目录>_rest`
         draft.groups[0].pool_mode = PoolMode::Union;
         let sql = plan(&draft);
-        assert!(sql.contains(r#"CREATE OR REPLACE VIEW "src_2024"."2024_rest" AS"#), "{sql}");
-        assert!(sql.contains("union_by_name = true, filename = true"), "{sql}");
+        assert!(
+            sql.contains(r#"CREATE OR REPLACE VIEW "src_2024"."2024_rest" AS"#),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("union_by_name = true, filename = true"),
+            "{sql}"
+        );
         assert_eq!(planned_objects(&draft).len(), 2);
         assert_eq!(draft.groups[0].object_count(), 2);
     }
@@ -977,7 +1065,9 @@ mod tests {
             let draft = csv_draft(shape);
             let issues = check(&plan(&draft), &draft.schema);
             assert!(
-                issues.iter().all(|issue| issue.level != super::super::model::IssueLevel::Error),
+                issues
+                    .iter()
+                    .all(|issue| issue.level != super::super::model::IssueLevel::Error),
                 "{shape:?}: {issues:?}"
             );
         }
@@ -993,17 +1083,26 @@ mod tests {
             ("INSTALL httpfs;", "只允许 CREATE"),
             ("CREATE TABLE main.t AS SELECT 1;", "只能写目标 schema"),
             ("CREATE TABLE t AS SELECT 1;", "必须写成"),
-            ("CREATE TABLE \"src_x\".\"a\".\"b\" AS SELECT 1;", "只允许两层"),
-            ("CREATE TEMP VIEW \"src_x\".\"t\" AS SELECT 1;", "不允许 CREATE TEMP"),
+            (
+                "CREATE TABLE \"src_x\".\"a\".\"b\" AS SELECT 1;",
+                "只允许两层",
+            ),
+            (
+                "CREATE TEMP VIEW \"src_x\".\"t\" AS SELECT 1;",
+                "不允许 CREATE TEMP",
+            ),
             ("CREATE SCHEMA other;", "只能建目标 schema"),
-            ("CREATE SCHEMA IF NOT EXIST \"src_x\";", "只接受 `NOT EXISTS`"),
+            (
+                "CREATE SCHEMA IF NOT EXIST \"src_x\";",
+                "只接受 `NOT EXISTS`",
+            ),
         ] {
             let issues = check(sql, schema);
             assert!(
-                issues
-                    .iter()
-                    .any(|issue| issue.level == super::super::model::IssueLevel::Error
-                        && issue.message.contains(needle)),
+                issues.iter().any(
+                    |issue| issue.level == super::super::model::IssueLevel::Error
+                        && issue.message.contains(needle)
+                ),
                 "{sql} → {issues:?}"
             );
         }
@@ -1039,7 +1138,10 @@ mod tests {
         }];
         draft.groups[0].set_selected(r"D:\data\sales\2024\q2.csv", false);
         // 取消勾选 = 不读 + 从单元移出；单元剩 1 个文件仍然建表
-        assert_eq!(draft.groups[0].unit_files(&draft.groups[0].units[0]).len(), 1);
+        assert_eq!(
+            draft.groups[0].unit_files(&draft.groups[0].units[0]).len(),
+            1
+        );
         let sql = plan(&draft);
         assert!(!sql.contains("q2.csv"), "{sql}");
         assert_eq!(planned_objects(&draft).len(), 1);
@@ -1067,7 +1169,10 @@ mod tests {
             file(r"D:\a\q3.csv"),
         ]);
         assert_eq!(gone, 0);
-        assert!(!group.is_selected(r"D:\a\q2.csv"), "用户排除过的文件不该被重扫复活");
+        assert!(
+            !group.is_selected(r"D:\a\q2.csv"),
+            "用户排除过的文件不该被重扫复活"
+        );
         assert!(group.is_selected(r"D:\a\q3.csv"), "新扫到的文件默认纳入");
         // 再把 q1 也扫丢：它是"已选"文件，必须报一条
         let gone = group.replace_files(vec![file(r"D:\a\q2.csv"), file(r"D:\a\q3.csv")]);
@@ -1084,7 +1189,9 @@ mod tests {
                    CREATE OR REPLACE TABLE \"src_x\".\"u\" AS SELECT 1;";
         let issues = check(sql, "src_x");
         assert!(
-            issues.iter().all(|issue| issue.level != super::super::model::IssueLevel::Error),
+            issues
+                .iter()
+                .all(|issue| issue.level != super::super::model::IssueLevel::Error),
             "{issues:?}"
         );
     }

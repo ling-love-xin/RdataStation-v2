@@ -1,7 +1,7 @@
 // 责任: editor-model 的 L1 单测（命令表：唯一性、位置、谓词真值表）。
 
 use rds_editor_model::command::{
-    by_id, placed, ActionRef, CommandSpec, Place, SpecView, UiState, COMMANDS,
+    ActionRef, COMMANDS, CommandSpec, Place, SpecView, UiState, by_id, placed,
 };
 use rds_editor_model::ids::CommandId;
 use rds_editor_model::lang::registry::{self, LangRegistry};
@@ -34,8 +34,16 @@ fn every_id_title_tag_and_place_is_well_formed() {
     for spec in COMMANDS {
         assert!(!spec.id.as_str().is_empty());
         assert!(!spec.title.is_empty(), "{} 没有标题", spec.id.as_str());
-        assert!(!spec.action.tag().is_empty(), "{} 没有动作标签", spec.id.as_str());
-        assert!(!spec.places.is_empty(), "{} 没有任何展示位置", spec.id.as_str());
+        assert!(
+            !spec.action.tag().is_empty(),
+            "{} 没有动作标签",
+            spec.id.as_str()
+        );
+        assert!(
+            !spec.places.is_empty(),
+            "{} 没有任何展示位置",
+            spec.id.as_str()
+        );
         assert!(
             !ids.contains(&spec.id.as_str()),
             "命令 id 重复：{}",
@@ -55,12 +63,17 @@ fn every_id_title_tag_and_place_is_well_formed() {
 #[test]
 fn by_id_exposes_typos_instead_of_silently_returning_a_default() {
     assert!(by_id(CommandId::new("editor.save")).is_some());
-    assert!(by_id(CommandId::new("editor.sav")).is_none(), "拼错的 id 必须是 None");
+    assert!(
+        by_id(CommandId::new("editor.sav")).is_none(),
+        "拼错的 id 必须是 None"
+    );
 }
 
 #[test]
 fn placed_keeps_table_order_and_only_lists_its_own_place() {
-    let toolbar: Vec<&str> = placed(Place::Toolbar).map(|spec| spec.id.as_str()).collect();
+    let toolbar: Vec<&str> = placed(Place::Toolbar)
+        .map(|spec| spec.id.as_str())
+        .collect();
     assert!(!toolbar.is_empty());
     assert!(toolbar.contains(&"editor.execute"), "工具栏要有执行");
     assert!(
@@ -93,7 +106,10 @@ fn save_needs_dirty_and_writable() {
         read_only: true,
         ..UiState::default()
     };
-    assert!(!save.enabled(&sql_view(), &read_only_dirty), "只读时不能保存");
+    assert!(
+        !save.enabled(&sql_view(), &read_only_dirty),
+        "只读时不能保存"
+    );
 }
 
 #[test]
@@ -106,7 +122,10 @@ fn toggle_comment_needs_no_selection_but_does_need_a_line_comment_language() {
         has_selection: true,
         ..editable()
     };
-    assert!(toggle.enabled(&sql_view(), &with_selection), "SQL 有 -- 前缀");
+    assert!(
+        toggle.enabled(&sql_view(), &with_selection),
+        "SQL 有 -- 前缀"
+    );
 
     // Markdown 只有块注释，没有行前缀 → 置灰（不是"点了没反应"）
     assert!(
@@ -132,7 +151,10 @@ fn execute_needs_an_executor_and_run_script_needs_a_process_capable_language() {
     let run_script = command("editor.run-script");
 
     let readonly = UiState::default();
-    assert!(!execute.enabled(&sql_view(), &readonly), "没有执行器不能执行");
+    assert!(
+        !execute.enabled(&sql_view(), &readonly),
+        "没有执行器不能执行"
+    );
 
     let connected = UiState {
         exec: Some(BackendKind::Connection),
@@ -168,10 +190,7 @@ fn lsp_toggle_only_exists_for_an_external_language_server() {
         lsp_switchable: true,
         ..editable()
     };
-    assert!(toggle.enabled(
-        &view(Shape::Single, registry::PYTHON),
-        &with_external
-    ));
+    assert!(toggle.enabled(&view(Shape::Single, registry::PYTHON), &with_external));
 
     // 开关是视图态、不是编辑动作：只读文档照样能开关（悬停 / 定义对只读文档同样有意义）
     let read_only = UiState {
@@ -217,7 +236,10 @@ fn stop_needs_an_executor_but_not_a_writable_document() {
     // 刀 D-6：「停止执行」的前提是"有执行器"，不是"能改文档"——
     // 只读文档里跑着的查询同样要能停，所以只读位不参与判据。
     let stop = command("editor.stop");
-    assert!(!stop.enabled(&sql_view(), &UiState::default()), "没有执行器就没有可停的执行");
+    assert!(
+        !stop.enabled(&sql_view(), &UiState::default()),
+        "没有执行器就没有可停的执行"
+    );
 
     let with_exec = UiState {
         exec: Some(BackendKind::Connection),
@@ -269,7 +291,10 @@ fn fold_commands_follow_the_language_fold_plan_not_the_text() {
         "editor.unfold-all",
     ] {
         let fold = command(id);
-        assert!(fold.enabled(&sql_view(), &editable()), "{id} 在 SQL 上应可点");
+        assert!(
+            fold.enabled(&sql_view(), &editable()),
+            "{id} 在 SQL 上应可点"
+        );
         // 只读文档同样能折（折叠是视图形态，不是改文本）
         let read_only = UiState {
             read_only: true,
@@ -277,12 +302,12 @@ fn fold_commands_follow_the_language_fold_plan_not_the_text() {
         };
         assert!(fold.enabled(&sql_view(), &read_only), "{id} 只读也要能折");
         // 语言没注册过 → 没有 FoldPlan → 置灰
-        let unregistered = SpecView::new(
-            Shape::Single,
-            rds_editor_model::ids::LangId::new("nope"),
-        )
-        .with_profile(None);
-        assert!(!fold.enabled(&unregistered, &editable()), "{id} 无折叠方案应置灰");
+        let unregistered = SpecView::new(Shape::Single, rds_editor_model::ids::LangId::new("nope"))
+            .with_profile(None);
+        assert!(
+            !fold.enabled(&unregistered, &editable()),
+            "{id} 无折叠方案应置灰"
+        );
         // 落点：菜单 + 命令面板，不上工具栏（工具栏目录是持久化布局，加条目会动用户布局）
         assert!(fold.in_place(Place::Menu) && fold.in_place(Place::Palette));
         assert!(!fold.in_place(Place::Toolbar));
@@ -295,6 +320,10 @@ fn action_tags_are_stable_labels_not_gui_types() {
     for spec in COMMANDS {
         let tag: ActionRef = spec.action;
         assert!(!tag.tag().contains(char::is_whitespace));
-        assert!(!tag.tag().contains("::"), "标签不是 Rust 路径: {}", tag.tag());
+        assert!(
+            !tag.tag().contains("::"),
+            "标签不是 Rust 路径: {}",
+            tag.tag()
+        );
     }
 }

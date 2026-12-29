@@ -5,8 +5,8 @@
 //!
 //! 场景名**就是**落库时的 schema 名（一对一），所以场景名不允许空、不允许重名。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl MockPanel {
     /// 第三区渲染。
@@ -78,8 +78,7 @@ impl MockPanel {
                             panel.toggle_pick_scene(id);
                             cx.notify();
                         });
-                    },
-                ),
+                    }),
             );
 
             card = card
@@ -199,7 +198,11 @@ impl MockPanel {
             icon_button(
                 "mock-scenes-generate",
                 IconName::Play,
-                format!("生成选中的 {} 个场景（共 {} 张表）", picked.len(), template_tables),
+                format!(
+                    "生成选中的 {} 个场景（共 {} 张表）",
+                    picked.len(),
+                    template_tables
+                ),
             )
             .disabled(!can_generate)
             .on_click(move |_, _, app| {

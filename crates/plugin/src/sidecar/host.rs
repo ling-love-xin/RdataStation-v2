@@ -530,10 +530,7 @@ pub trait HostApiProvider {
         })
     }
 
-    fn ssh_close_tunnel(
-        &mut self,
-        params: &SshCloseTunnelParams,
-    ) -> Result<(), HostApiError> {
+    fn ssh_close_tunnel(&mut self, params: &SshCloseTunnelParams) -> Result<(), HostApiError> {
         let _ = params;
         Err(HostApiError::Unsupported {
             method: HOST_SSH_CLOSE_TUNNEL.into(),
@@ -770,9 +767,10 @@ mod tests {
         fn notify(&mut self, params: &NotifyParams) -> Result<NotifyResult, HostApiError> {
             self.calls.push(format!("notify:{}", params.title));
             if let Some((m, e)) = &self.fail
-                && *m == HOST_NOTIFY {
-                    return Err(e.clone());
-                }
+                && *m == HOST_NOTIFY
+            {
+                return Err(e.clone());
+            }
             Ok(NotifyResult {
                 clicked: Some("open_folder".into()),
             })
@@ -794,10 +792,7 @@ mod tests {
             })
         }
 
-        fn ssh_close_tunnel(
-            &mut self,
-            params: &SshCloseTunnelParams,
-        ) -> Result<(), HostApiError> {
+        fn ssh_close_tunnel(&mut self, params: &SshCloseTunnelParams) -> Result<(), HostApiError> {
             self.calls.push(format!("close:{}", params.session_ref));
             Ok(())
         }

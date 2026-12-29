@@ -9,7 +9,7 @@ use editor_model::fold::FoldPlan;
 use editor_model::lang::registry::{LangRegistry, PLAIN, SQL};
 use rds_editor_ui::body::decorations::{Decoration, Decorations, DiagnosticLevel, Kind, Layer};
 use rds_editor_ui::body::fold::{ranges, ranges_for_lang};
-use rds_editor_ui::body::inlay::{apply, normalize, visible_in, InlayHint, InlayKind};
+use rds_editor_ui::body::inlay::{InlayHint, InlayKind, apply, normalize, visible_in};
 
 // ---------------------------------------------------------------- 折叠
 
@@ -24,7 +24,9 @@ fn sql_bracket_group_only_leaves_the_first_line_visible() {
     );
     // `(` 在第 0 行、`)` 在第 3 行 → 模型 end_line=3 → 内核 4（只留首行）
     assert!(
-        ranges.iter().any(|range| range.start_line == 0 && range.end_line == 4),
+        ranges
+            .iter()
+            .any(|range| range.start_line == 0 && range.end_line == 4),
         "括号组应收成 0..4: {:?}",
         ranges
     );
@@ -39,7 +41,9 @@ fn sql_block_keyword_fold_covers_begin_to_end() {
     let text = "BEGIN\n    SELECT 1;\nEND";
     let ranges = ranges_for_lang(text, SQL);
     assert!(
-        ranges.iter().any(|range| range.start_line == 0 && range.end_line == 3),
+        ranges
+            .iter()
+            .any(|range| range.start_line == 0 && range.end_line == 3),
         "BEGIN…END 应折成 0..3: {:?}",
         ranges
     );
@@ -54,7 +58,10 @@ fn same_line_brackets_and_single_line_text_are_not_folded() {
 #[test]
 fn plain_text_profile_never_folds() {
     assert!(ranges_for_lang("a\nb\nc", PLAIN).is_empty(), "纯文本不折叠");
-    assert!(ranges("a\nb\nc", FoldPlan::NONE).is_empty(), "FoldPlan::NONE 不折叠");
+    assert!(
+        ranges("a\nb\nc", FoldPlan::NONE).is_empty(),
+        "FoldPlan::NONE 不折叠"
+    );
 }
 
 #[test]
@@ -69,7 +76,10 @@ fn oversized_text_is_not_folded() {
     while text.len() <= editor_model::fold::MAX_BYTES {
         text.push_str("SELECT (\n 1\n);\n");
     }
-    assert!(ranges_for_lang(&text, SQL).is_empty(), "超过阈值不折叠（大文件不每键全扫）");
+    assert!(
+        ranges_for_lang(&text, SQL).is_empty(),
+        "超过阈值不折叠（大文件不每键全扫）"
+    );
 }
 
 #[test]
@@ -95,7 +105,13 @@ fn fold_plan_comes_from_the_language_profile() {
     assert!(!sql.is_empty());
     assert!(plain.is_empty());
     assert_eq!(
-        ranges(text, LangRegistry::new().get(SQL).expect("SQL 在内置注册表里").fold),
+        ranges(
+            text,
+            LangRegistry::new()
+                .get(SQL)
+                .expect("SQL 在内置注册表里")
+                .fold
+        ),
         sql,
         "按语言查到的 FoldPlan 与直接传 plan 结果一致"
     );
@@ -106,10 +122,10 @@ fn fold_plan_comes_from_the_language_profile() {
 #[test]
 fn normalize_sorts_by_offset_then_kind_rank_and_dedups() {
     let hints = vec![
-        InlayHint::new(10, "  ", InlayKind::Type),           // 空白文本被丢弃
+        InlayHint::new(10, "  ", InlayKind::Type), // 空白文本被丢弃
         InlayHint::new(10, ": int", InlayKind::Type),
         InlayHint::new(4, "count", InlayKind::Parameter),
-        InlayHint::new(10, ": int", InlayKind::Type),        // 同位置同文本 → 去重
+        InlayHint::new(10, ": int", InlayKind::Type), // 同位置同文本 → 去重
         InlayHint::new(10, "→ int", InlayKind::Return),
     ];
     let hints = normalize(hints);
@@ -140,7 +156,11 @@ fn apply_puts_zero_width_hints_on_the_inlay_layer() {
     }
     assert_eq!(items[0].start, 3, "装配顺序 = 位置升序");
     assert_eq!(items[1].start, 9);
-    assert!(decorations.check().is_ok(), "装配后不变量仍成立: {:?}", decorations.check());
+    assert!(
+        decorations.check().is_ok(),
+        "装配后不变量仍成立: {:?}",
+        decorations.check()
+    );
 }
 
 #[test]
@@ -151,11 +171,17 @@ fn apply_is_rejected_once_a_higher_layer_is_present() {
             layer: Layer::Diagnostics,
             start: 0,
             end: 4,
-            kind: Kind::Diagnostic { level: DiagnosticLevel::Error, message: "x".into() },
+            kind: Kind::Diagnostic {
+                level: DiagnosticLevel::Error,
+                message: "x".into(),
+            },
         })
         .expect("诊断");
-    let error = apply(&mut decorations, &[InlayHint::new(2, ": int", InlayKind::Type)])
-        .expect_err("Inlay 压在诊断之下，必须被拒");
+    let error = apply(
+        &mut decorations,
+        &[InlayHint::new(2, ": int", InlayKind::Type)],
+    )
+    .expect_err("Inlay 压在诊断之下，必须被拒");
     assert_eq!(error.last, Layer::Diagnostics);
     assert_eq!(error.pushed, Layer::Inlay);
     assert_eq!(decorations.len(), 1, "被拒的提示不得入集");
@@ -172,8 +198,15 @@ fn apply_after_fold_layer_keeps_the_fixed_order() {
             kind: Kind::Fold { text: "…".into() },
         })
         .expect("折叠在虚文本之下");
-    apply(&mut decorations, &[InlayHint::new(12, ": str", InlayKind::Type)]).expect("Fold 之后允许 Inlay");
-    assert_eq!(decorations.layers_present(), vec![Layer::Fold, Layer::Inlay]);
+    apply(
+        &mut decorations,
+        &[InlayHint::new(12, ": str", InlayKind::Type)],
+    )
+    .expect("Fold 之后允许 Inlay");
+    assert_eq!(
+        decorations.layers_present(),
+        vec![Layer::Fold, Layer::Inlay]
+    );
     assert!(decorations.check().is_ok());
 }
 
@@ -199,7 +232,12 @@ fn visible_in_filters_by_window_and_keeps_order() {
 
 #[test]
 fn inlay_kind_labels_and_rank_are_distinct() {
-    let kinds = [InlayKind::Type, InlayKind::Return, InlayKind::Parameter, InlayKind::Other];
+    let kinds = [
+        InlayKind::Type,
+        InlayKind::Return,
+        InlayKind::Parameter,
+        InlayKind::Other,
+    ];
     let mut ranks: Vec<u8> = kinds.iter().map(|kind| kind.rank()).collect();
     ranks.dedup();
     assert_eq!(ranks.len(), 4, "优先级必须两两不同（否则同位置排序不稳定）");

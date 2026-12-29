@@ -1,5 +1,5 @@
-use shared::i18n::tr;
 use super::super::*;
+use shared::i18n::tr;
 
 use super::delegate::PluginListDelegate;
 use super::panel::PluginPanel;

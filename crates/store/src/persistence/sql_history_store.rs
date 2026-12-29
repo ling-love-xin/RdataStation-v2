@@ -24,7 +24,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::persistence::history_store::{HistoryFilter, SqlHistoryEntry, SqlHistoryRecord};
 use crate::persistence::id_prefix;
@@ -111,11 +111,8 @@ impl HistoryRow {
             sources: some(self.sources),
             lineage: some(self.lineage),
             driver_id: some(self.driver_id),
-            executed_at: chrono::DateTime::from_timestamp(
-                (self.created_at_ms / 1000) as i64,
-                0,
-            )
-            .unwrap_or_else(chrono::Utc::now),
+            executed_at: chrono::DateTime::from_timestamp((self.created_at_ms / 1000) as i64, 0)
+                .unwrap_or_else(chrono::Utc::now),
             duration_ms: Some(self.duration_ms),
             success: Some(self.success),
             error_message: some(self.error_message),
@@ -574,7 +571,10 @@ impl SqlHistoryStore {
             .prepare(&sql)
             .map_err(|e| storage_err("prepare_query_history", e))?;
         let rows = stmt
-            .query_map(rusqlite::params_from_iter(args.iter().map(|b| b.as_ref())), row_from)
+            .query_map(
+                rusqlite::params_from_iter(args.iter().map(|b| b.as_ref())),
+                row_from,
+            )
             .map_err(|e| storage_err("query_filtered_history", e))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| storage_err("collect_filtered_history", e))
@@ -748,7 +748,11 @@ pub struct ScopedHistory {
 impl ScopedHistory {
     /// 测试装配：两个库都按给定路径打开（不碰真实 `global.db`）。
     #[cfg(test)]
-    fn open_with(project_id: &str, project: Option<SqlHistoryStore>, global: SqlHistoryStore) -> Self {
+    fn open_with(
+        project_id: &str,
+        project: Option<SqlHistoryStore>,
+        global: SqlHistoryStore,
+    ) -> Self {
         Self {
             project_id: project_id.to_string(),
             project,
@@ -868,7 +872,8 @@ impl ScopedHistory {
         {
             return Ok(true);
         }
-        self.global.set_favorite_of_project(&self.project_id, id, on)
+        self.global
+            .set_favorite_of_project(&self.project_id, id, on)
     }
 
     /// 清空本项目视野（项目库全表 + 全局库本项目行；不动别的项目）。
@@ -885,10 +890,8 @@ mod tests {
     use super::*;
 
     fn store(name: &str, scope: HistoryScope) -> (PathBuf, SqlHistoryStore) {
-        let dir = std::env::temp_dir().join(format!(
-            "rds_sql_history_{name}_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("rds_sql_history_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
         let store = SqlHistoryStore::open_at(dir.join("history.db"), scope).expect("open");
@@ -950,7 +953,9 @@ mod tests {
     fn trimming_keeps_the_newest_and_never_drops_favorites() {
         let (dir, store) = store("trim", HistoryScope::Project);
         for i in 0..5 {
-            store.record(&row(&format!("h{i}"), "P_conn", 1000 + i)).expect("record");
+            store
+                .record(&row(&format!("h{i}"), "P_conn", 1000 + i))
+                .expect("record");
         }
         store.set_favorite("h0", true).expect("favorite");
         store.trim_to(2).expect("trim");
@@ -980,10 +985,8 @@ mod tests {
 
     #[test]
     fn an_old_project_table_gets_the_new_columns_added() {
-        let dir = std::env::temp_dir().join(format!(
-            "rds_sql_history_legacy_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("rds_sql_history_legacy_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
         let path = dir.join("history.db");
@@ -1023,7 +1026,10 @@ mod tests {
             HistoryScope::of_connection("P_conn_abc"),
             HistoryScope::Project
         );
-        assert_eq!(HistoryScope::of_connection("G_conn_prod"), HistoryScope::Global);
+        assert_eq!(
+            HistoryScope::of_connection("G_conn_prod"),
+            HistoryScope::Global
+        );
         assert_eq!(
             HistoryScope::of_connection("conn-1699999999"),
             HistoryScope::Global,
@@ -1076,7 +1082,10 @@ mod tests {
         assert_eq!(scoped.query(&filter, 10, 0).expect("query").len(), 2);
         let page = scoped.query(&HistoryFilter::new(), 1, 1).expect("page");
         assert_eq!(page.len(), 1);
-        assert_eq!(page[0].id, "proj_row", "第二页接在合并序列上，不是各库各自的第二页");
+        assert_eq!(
+            page[0].id, "proj_row",
+            "第二页接在合并序列上，不是各库各自的第二页"
+        );
         let _ = std::fs::remove_dir_all(dir_p);
         let _ = std::fs::remove_dir_all(dir_g);
     }
@@ -1088,8 +1097,12 @@ mod tests {
         let proj_path = dir_p.join("history.db");
         let global_path = dir_g.join("history.db");
         let scoped = ScopedHistory::open_with("p1", Some(project), global);
-        scoped.record("select 'proj';", &entry("P_conn_a", true)).expect("p");
-        scoped.record("select 'global';", &entry("G_conn_a", true)).expect("g");
+        scoped
+            .record("select 'proj';", &entry("P_conn_a", true))
+            .expect("p");
+        scoped
+            .record("select 'global';", &entry("G_conn_a", true))
+            .expect("g");
         drop(scoped);
 
         let project = SqlHistoryStore::open_at(proj_path, HistoryScope::Project).expect("reopen p");
@@ -1149,9 +1162,17 @@ mod tests {
         let scoped = ScopedHistory::open_with("p1", Some(project), global);
         // 两个库都要能写：项目库行、全局库里本项目的行
         assert!(scoped.set_favorite("proj_row", true).expect("fav project"));
-        assert!(scoped.set_favorite("global_mine", true).expect("fav global"));
+        assert!(
+            scoped
+                .set_favorite("global_mine", true)
+                .expect("fav global")
+        );
         // 别的项目的行 / 不存在的 id：不假装成功
-        assert!(!scoped.set_favorite("global_other", true).expect("fav other"));
+        assert!(
+            !scoped
+                .set_favorite("global_other", true)
+                .expect("fav other")
+        );
         assert!(!scoped.set_favorite("ghost", true).expect("fav ghost"));
 
         let only = scoped
@@ -1169,8 +1190,16 @@ mod tests {
         );
 
         // 取消收藏后集合变空（收藏态可双向改）
-        assert!(scoped.set_favorite("proj_row", false).expect("unfav project"));
-        assert!(scoped.set_favorite("global_mine", false).expect("unfav global"));
+        assert!(
+            scoped
+                .set_favorite("proj_row", false)
+                .expect("unfav project")
+        );
+        assert!(
+            scoped
+                .set_favorite("global_mine", false)
+                .expect("unfav global")
+        );
         assert!(
             scoped
                 .query(&HistoryFilter::new().favorites_only(), 10, 0)

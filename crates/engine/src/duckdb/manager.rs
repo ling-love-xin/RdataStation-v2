@@ -507,14 +507,16 @@ impl DuckDBManager {
     /// - `Err(CoreError)`: 创建目录失败
     fn ensure_parent_dir(path: &Path) -> Result<(), CoreError> {
         if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty() && !parent.exists() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    CoreError::common(CommonError::General(format!(
-                        "创建目录失败 {:?}: {}",
-                        parent, e
-                    )))
-                })?;
-            }
+            && !parent.as_os_str().is_empty()
+            && !parent.exists()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                CoreError::common(CommonError::General(format!(
+                    "创建目录失败 {:?}: {}",
+                    parent, e
+                )))
+            })?;
+        }
         Ok(())
     }
 

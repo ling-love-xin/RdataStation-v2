@@ -16,7 +16,6 @@
 //! 做列值重叠排查，T19）、**归档**（画像快照 → 资产库，T20）。关系 / 归档
 //! 都以洞察临时表名为 SQL 前提，条目未取样（`temp_table = None`）时按钮置灰。
 
-use shared::i18n::tr;
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -26,6 +25,7 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use shared::i18n::tr;
 
 use crate::insight_view::{InsightEvent, InsightView};
 use crate::model::{InsightSetEntry, InsightSetKind, OverlapView, fmt_rows};

@@ -12,7 +12,7 @@
 //! `046_analysis_file_sources_sql.sql`（`sql_text`，v4）；
 //! [`ensure_tables`] 作回退修复（迁移没跑也能读写，与 `analysis_sources` 同一做法）。
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -45,7 +45,12 @@ pub struct FileSourceRow {
 
 impl FileSourceRow {
     /// 新建一条（id 用 `generate_pid("fsrc")`，时间戳交给库默认值）。
-    pub fn new(display_name: &str, schema_name: &str, roots: Vec<String>, options_json: &str) -> Self {
+    pub fn new(
+        display_name: &str,
+        schema_name: &str,
+        roots: Vec<String>,
+        options_json: &str,
+    ) -> Self {
         Self {
             id: super::id_prefix::generate_pid("fsrc"),
             display_name: display_name.to_string(),
@@ -117,7 +122,8 @@ pub fn list_in_project(project_root: &std::path::Path) -> Result<Vec<FileSourceR
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let conn = Connection::open(&path).map_err(|e| storage_err("open_project_db", e.to_string()))?;
+    let conn =
+        Connection::open(&path).map_err(|e| storage_err("open_project_db", e.to_string()))?;
     list(&conn)
 }
 
@@ -311,7 +317,9 @@ pub fn enabled_ids(conn: &Connection) -> Result<Vec<String>, CoreError> {
 }
 
 /// 整表的 id → 停用位（登记页一次读全，省得逐行查）。
-pub fn enabled_map(conn: &Connection) -> Result<std::collections::BTreeMap<String, bool>, CoreError> {
+pub fn enabled_map(
+    conn: &Connection,
+) -> Result<std::collections::BTreeMap<String, bool>, CoreError> {
     ensure_tables(conn)?;
     let mut stmt = conn
         .prepare("SELECT id, enabled FROM analysis_file_sources")
@@ -348,15 +356,20 @@ pub const BUILTIN_SCHEMAS: [&str; 2] = ["project", "global"];
 
 /// 是不是内置源的 schema 名。
 pub fn is_builtin_schema(name: &str) -> bool {
-    BUILTIN_SCHEMAS.iter().any(|builtin| builtin.eq_ignore_ascii_case(name))
+    BUILTIN_SCHEMAS
+        .iter()
+        .any(|builtin| builtin.eq_ignore_ascii_case(name))
 }
 
 /// 删登记（**不碰实例**：`DROP SCHEMA` 是运行态动作，由上层先删对象再删行）。
 pub fn delete(conn: &Connection, id: &str) -> Result<bool, CoreError> {
     ensure_tables(conn)?;
-    conn.execute("DELETE FROM analysis_file_sources WHERE id = ?1", params![id])
-        .map(|n| n > 0)
-        .map_err(|e| storage_err("delete", e.to_string()))
+    conn.execute(
+        "DELETE FROM analysis_file_sources WHERE id = ?1",
+        params![id],
+    )
+    .map(|n| n > 0)
+    .map_err(|e| storage_err("delete", e.to_string()))
 }
 
 /// 已占用的 schema 名（给"重名加 `_2`"用）。`except_id` 排除正在改的那一行。
@@ -455,14 +468,17 @@ mod tests {
         )
     }
 
-
     /// 内置源的显示名也住这张表（第一次改名时现建一条）：`project` / `global`
     /// 不是特殊行，照常插入、照常改名，重名一样被唯一索引挡住。
     #[test]
     fn builtin_schema_can_be_registered_and_renamed() {
         let c = conn();
-        let mut builtin =
-            FileSourceRow::new("我的项目 · 文件", "project", Vec::new(), r#"{"scope":"latest"}"#);
+        let mut builtin = FileSourceRow::new(
+            "我的项目 · 文件",
+            "project",
+            Vec::new(),
+            r#"{"scope":"latest"}"#,
+        );
         builtin.table_count = 0;
         insert(&c, &builtin).expect("insert builtin");
         assert!(is_builtin_schema("project"));
@@ -529,8 +545,10 @@ mod tests {
         assert_eq!(got.options_json, r#"{"recurse":true}"#);
         assert_eq!(got.sql_text, "SELECT 1");
 
-        assert!(!set_roots(&c, "src_missing", &new_roots).expect("missing"),
-            "不存在的行要回 false，不能当成功");
+        assert!(
+            !set_roots(&c, "src_missing", &new_roots).expect("missing"),
+            "不存在的行要回 false，不能当成功"
+        );
     }
 
     #[test]
@@ -541,7 +559,11 @@ mod tests {
         assert_eq!(enabled_of(&c, &a.id).expect("read"), Some(true), "默认启用");
         assert_eq!(enabled_ids(&c).expect("ids"), vec![a.id.clone()]);
         assert!(set_enabled(&c, &a.id, false).expect("disable"));
-        assert_eq!(enabled_of(&c, &a.id).expect("read"), Some(false), "停用要落库");
+        assert_eq!(
+            enabled_of(&c, &a.id).expect("read"),
+            Some(false),
+            "停用要落库"
+        );
         assert!(enabled_ids(&c).expect("ids").is_empty(), "停用不进重放清单");
         assert_eq!(
             enabled_map(&c).expect("map").get(&a.id).copied(),
@@ -552,7 +574,10 @@ mod tests {
         assert_eq!(list(&c).expect("list").len(), 1);
         assert!(set_enabled(&c, &a.id, true).expect("enable"));
         assert_eq!(enabled_of(&c, &a.id).expect("read"), Some(true));
-        assert!(!set_enabled(&c, "fsrc_missing", true).expect("miss"), "未命中返回 false");
+        assert!(
+            !set_enabled(&c, "fsrc_missing", true).expect("miss"),
+            "未命中返回 false"
+        );
         assert_eq!(enabled_of(&c, "fsrc_missing").expect("read"), None);
     }
 
@@ -630,7 +655,10 @@ mod tests {
         let got = find(&c, &a.id).expect("find").expect("row");
         assert_eq!(got.sql_text, "CREATE VIEW \"src_sql\".\"v\" AS SELECT 1;");
         assert_eq!(got.display_name, "新名", "set_sql 不该碰显示名");
-        assert!(!set_sql(&c, "nope", "SELECT 1").expect("miss"), "不存在的 id 返回 false");
+        assert!(
+            !set_sql(&c, "nope", "SELECT 1").expect("miss"),
+            "不存在的 id 返回 false"
+        );
     }
 
     #[test]

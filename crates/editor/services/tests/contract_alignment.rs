@@ -147,8 +147,15 @@ fn frozen_ports_stay_object_safe_and_shared() {
 fn duplicate_detector_only_matches_real_declarations() {
     assert!(defines_line("pub struct EnvInfo {", "struct", "EnvInfo"));
     assert!(defines_line("    enum Outcome {", "enum", "Outcome"));
-    assert!(defines_line("pub trait FilePort: Send + Sync {", "trait", "FilePort"));
-    assert!(!defines_line("pub struct EnvInfoX {", "struct", "EnvInfo"), "前缀命中不算");
+    assert!(defines_line(
+        "pub trait FilePort: Send + Sync {",
+        "trait",
+        "FilePort"
+    ));
+    assert!(
+        !defines_line("pub struct EnvInfoX {", "struct", "EnvInfo"),
+        "前缀命中不算"
+    );
     assert!(
         !defines_line(
             "use editor_model::contract::svc::{EnvInfo, EnvPort};",
@@ -157,7 +164,11 @@ fn duplicate_detector_only_matches_real_declarations() {
         ),
         "引用不算定义"
     );
-    assert!(!defines_line("// struct EnvInfo 只是注释", "struct", "EnvInfo"));
+    assert!(!defines_line(
+        "// struct EnvInfo 只是注释",
+        "struct",
+        "EnvInfo"
+    ));
 }
 
 #[test]

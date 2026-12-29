@@ -58,10 +58,10 @@ fn rows() -> Vec<Row> {
         CommitResultChanges, CopyColumnNames, CopyGridSelection, CopyRowValuesFromAbove,
         CopyRowValuesFromBelow, CycleResultPresentation, DeleteResultRow, DuplicateResultRow,
         EnterCellEdit, FetchAllData, FetchNextSegment, FocusRowJump, GotoColumn, HideCurrentColumn,
-        InsertResultRow, OpenFilterSettings, RedoResultEdit, RejectPendingChanges,
-        SelectCurrentColumn, SelectCurrentRow, ShowHiddenColumns, SwitchFilterFocus,
-        ToggleBrowserPanel, ToggleGroupPanel, TogglePanels, ToggleReferencePanel, ToggleStatsPanel,
-        ToggleValuePanel, UndoResultEdit, RESULT_GRID_CONTEXT,
+        InsertResultRow, OpenFilterSettings, RESULT_GRID_CONTEXT, RedoResultEdit,
+        RejectPendingChanges, SelectCurrentColumn, SelectCurrentRow, ShowHiddenColumns,
+        SwitchFilterFocus, ToggleBrowserPanel, ToggleGroupPanel, TogglePanels,
+        ToggleReferencePanel, ToggleStatsPanel, ToggleValuePanel, UndoResultEdit,
     };
     use result_panel::panel::RESULT_PANEL_CONTEXT;
 
@@ -116,7 +116,6 @@ fn rows() -> Vec<Row> {
         // 改成同族键 + Alt（`Ctrl+Alt+Shift+[` / `]`）。两条在核内、结果网格、本表里都无人占用。
         row!("ctrl-alt-shift-[", EDITOR, FoldAll),
         row!("ctrl-alt-shift-]", EDITOR, UnfoldAll),
-
         // ── 结果网格（context 更深，焦点在网格时先命中）────────────────────
         // 【B14】`Ctrl+C` = 复制选中的一格 / 一整行。编辑区里按 `Ctrl+C` 仍是内核的
         // 文本复制 —— 两个 context 互不覆盖。
@@ -152,7 +151,6 @@ fn rows() -> Vec<Row> {
         // 【第 76 批】`CTRL+ALT+C` / `CTRL+ALT+R` = 选当前整列 / 整行。
         row!("ctrl-alt-c", RESULT_GRID_CONTEXT, SelectCurrentColumn),
         row!("ctrl-alt-r", RESULT_GRID_CONTEXT, SelectCurrentRow),
-
         // ── 结果面板（挂整块面板，焦点在网格或筛选框里都按得到）─────────────
         // 【第 77 批】`CTRL+ALT+SHIFT+T` = 筛选框与呈现的双向切换。挂面板层是因为
         // 焦点已经在筛选框里时也要能命中（否则「切回来」那一半按不到）。
@@ -188,5 +186,8 @@ pub fn bindings() -> Vec<KeyBinding> {
 
 /// 表里的 `(键, context)` 清单（重复绑定自检用；`main` 不调用）。
 pub fn pairs() -> Vec<(&'static str, &'static str)> {
-    rows().into_iter().map(|row| (row.keys, row.context)).collect()
+    rows()
+        .into_iter()
+        .map(|row| (row.keys, row.context))
+        .collect()
 }

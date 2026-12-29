@@ -29,8 +29,9 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.body
-            .update(cx, |body, body_cx| body.set_show_whitespaces(show, window, body_cx));
+        self.body.update(cx, |body, body_cx| {
+            body.set_show_whitespaces(show, window, body_cx)
+        });
         cx.notify();
     }
 
@@ -44,7 +45,8 @@ impl EditorView {
             return;
         }
         set.set(kind, on);
-        self.body.update(cx, |body, body_cx| body.set_hidden_set(set, body_cx));
+        self.body
+            .update(cx, |body, body_cx| body.set_hidden_set(set, body_cx));
         cx.notify();
     }
 
@@ -59,7 +61,8 @@ impl EditorView {
         } else {
             set.clear();
         }
-        self.body.update(cx, |body, body_cx| body.set_hidden_set(set, body_cx));
+        self.body
+            .update(cx, |body, body_cx| body.set_hidden_set(set, body_cx));
         cx.notify();
     }
 

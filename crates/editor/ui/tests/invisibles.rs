@@ -45,33 +45,68 @@ fn status_label_reports_which_rows_are_on() {
     assert!(!Invisibles::default().any());
     // 只有空白一行
     assert_eq!(
-        Invisibles { whitespace: true, hidden: HiddenSet::EMPTY }.label(),
+        Invisibles {
+            whitespace: true,
+            hidden: HiddenSet::EMPTY
+        }
+        .label(),
         "不可见 · 空白"
     );
     // 单档：说出"几档/共几档"，用户不必点开才知道只开了一行
     assert_eq!(
-        Invisibles { whitespace: false, hidden: HiddenSet::from(HiddenKind::ZeroWidthSpace) }
-            .label(),
+        Invisibles {
+            whitespace: false,
+            hidden: HiddenSet::from(HiddenKind::ZeroWidthSpace)
+        }
+        .label(),
         "不可见 · 已标 1/9"
     );
     // 九档全开
     assert_eq!(
-        Invisibles { whitespace: false, hidden: HiddenSet::ALL }.label(),
+        Invisibles {
+            whitespace: false,
+            hidden: HiddenSet::ALL
+        }
+        .label(),
         "不可见 · 全部"
     );
     assert_eq!(
-        Invisibles { whitespace: true, hidden: HiddenSet::ALL }.label(),
+        Invisibles {
+            whitespace: true,
+            hidden: HiddenSet::ALL
+        }
+        .label(),
         "不可见 · 空白 + 全部"
     );
     assert_eq!(
-        Invisibles { whitespace: true, hidden: HiddenSet::from(HiddenKind::Bom) }.label(),
+        Invisibles {
+            whitespace: true,
+            hidden: HiddenSet::from(HiddenKind::Bom)
+        }
+        .label(),
         "不可见 · 空白 + 已标 1/9"
     );
     // 色调 / 图标判据：任一档开着就算"有"
-    assert!(Invisibles { whitespace: false, hidden: HiddenSet::ALL }.any());
-    assert!(Invisibles { whitespace: true, hidden: HiddenSet::EMPTY }.any());
+    assert!(
+        Invisibles {
+            whitespace: false,
+            hidden: HiddenSet::ALL
+        }
+        .any()
+    );
+    assert!(
+        Invisibles {
+            whitespace: true,
+            hidden: HiddenSet::EMPTY
+        }
+        .any()
+    );
     assert_eq!(
-        Invisibles { whitespace: false, hidden: HiddenSet::ALL }.hidden_count(),
+        Invisibles {
+            whitespace: false,
+            hidden: HiddenSet::ALL
+        }
+        .hidden_count(),
         HiddenKind::COUNT
     );
 }
@@ -83,8 +118,8 @@ fn toggles_reach_the_kernel_and_ranges_follow_the_text(cx: &mut TestAppContext) 
     let slot: Rc<RefCell<Option<gpui_kit::Entity<EditorView>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_root, cx) = cx.add_window_view(move |window, cx| {
-        use gpui_kit::component::Root;
         use gpui_kit::AppContext as _;
+        use gpui_kit::component::Root;
         let view = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, TEXT, window, cx));
         *slot_in.borrow_mut() = Some(view.clone());
         Root::new(view, window, cx)
@@ -93,19 +128,28 @@ fn toggles_reach_the_kernel_and_ranges_follow_the_text(cx: &mut TestAppContext) 
     draw(cx);
 
     // 起手：全关，内核集合空
-    assert_eq!(cx.update(|_window, cx| view.read(cx).invisibles(cx)), Invisibles::default());
+    assert_eq!(
+        cx.update(|_window, cx| view.read(cx).invisibles(cx)),
+        Invisibles::default()
+    );
     assert!(
-        cx.update(|_window, cx| view.read(cx).invisible_ranges(cx)).is_empty(),
+        cx.update(|_window, cx| view.read(cx).invisible_ranges(cx))
+            .is_empty(),
         "关着时不该有标注区间"
     );
 
     // 空白字符那行：只翻视图态（渲染完全在内核，本层没有可断言的产物）
     cx.update(|window, cx| {
-        view.update(cx, |view, view_cx| view.set_show_whitespaces(true, window, view_cx));
+        view.update(cx, |view, view_cx| {
+            view.set_show_whitespaces(true, window, view_cx)
+        });
     });
     assert_eq!(
         cx.update(|_window, cx| view.read(cx).invisibles(cx)),
-        Invisibles { whitespace: true, hidden: HiddenSet::EMPTY }
+        Invisibles {
+            whitespace: true,
+            hidden: HiddenSet::EMPTY
+        }
     );
     draw(cx);
 
@@ -166,11 +210,16 @@ fn toggles_reach_the_kernel_and_ranges_follow_the_text(cx: &mut TestAppContext) 
     });
     let state = cx.update(|_window, cx| view.read(cx).invisibles(cx));
     assert!(state.hidden.is_all(), "全部开启后九档都置位");
-    assert!(state.whitespace, "空白那行不受『全部开启』影响之外的清空影响");
+    assert!(
+        state.whitespace,
+        "空白那行不受『全部开启』影响之外的清空影响"
+    );
 
     // 文本换掉（`set_value` 不发 Change）：区间要跟着新文本重算，不能留旧偏移
     cx.update(|window, cx| {
-        view.update(cx, |view, view_cx| view.set_text("ab\u{3000}", window, view_cx));
+        view.update(cx, |view, view_cx| {
+            view.set_text("ab\u{3000}", window, view_cx)
+        });
     });
     assert_eq!(
         cx.update(|_window, cx| view.read(cx).invisible_ranges(cx)),
@@ -182,10 +231,16 @@ fn toggles_reach_the_kernel_and_ranges_follow_the_text(cx: &mut TestAppContext) 
     cx.update(|_window, cx| {
         view.update(cx, |view, view_cx| view.set_all_hidden(false, view_cx));
     });
-    assert!(cx.update(|_window, cx| view.read(cx).invisible_ranges(cx)).is_empty());
+    assert!(
+        cx.update(|_window, cx| view.read(cx).invisible_ranges(cx))
+            .is_empty()
+    );
     assert_eq!(
         cx.update(|_window, cx| view.read(cx).invisibles(cx)),
-        Invisibles { whitespace: true, hidden: HiddenSet::EMPTY },
+        Invisibles {
+            whitespace: true,
+            hidden: HiddenSet::EMPTY
+        },
         "两处开关互不影响"
     );
 }
@@ -197,8 +252,8 @@ fn status_segment_is_drawn_and_clickable(cx: &mut TestAppContext) {
     let slot: Rc<RefCell<Option<gpui_kit::Entity<EditorView>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_root, cx) = cx.add_window_view(move |window, cx| {
-        use gpui_kit::component::Root;
         use gpui_kit::AppContext as _;
+        use gpui_kit::component::Root;
         let view = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, TEXT, window, cx));
         *slot_in.borrow_mut() = Some(view.clone());
         Root::new(view, window, cx)
@@ -209,7 +264,10 @@ fn status_segment_is_drawn_and_clickable(cx: &mut TestAppContext) {
     let bounds = cx
         .debug_bounds("editor-invisibles")
         .expect("不可见字符入口必须真画进状态栏（否则没有入口）");
-    assert!(bounds.size.width > gpui_kit::px(0.), "触发器要有宽，不能是零宽占位");
+    assert!(
+        bounds.size.width > gpui_kit::px(0.),
+        "触发器要有宽，不能是零宽占位"
+    );
 
     // 状态栏模型那一格：文案 + 可点（点开 = 逐字符开关的面板）
     let model = cx.update(|_window, cx| view_model(slot.clone(), cx));

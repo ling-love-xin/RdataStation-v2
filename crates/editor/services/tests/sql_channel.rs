@@ -5,8 +5,8 @@
 
 use editor_model::channel::ExecChannel;
 use rds_editor_services::sql::channel::{
-    menu_items, refresh_item_label, stale_notice, status_text, ChannelAvailability,
-    ChannelAvailabilitySet,
+    ChannelAvailability, ChannelAvailabilitySet, menu_items, refresh_item_label, stale_notice,
+    status_text,
 };
 
 #[test]

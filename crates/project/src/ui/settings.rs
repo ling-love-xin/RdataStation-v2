@@ -1,8 +1,8 @@
 //! 项目设置：磁盘 / 名册 / 版本台账快照（`SettingsSnapshot` 与 `load_settings_snapshot`）
 //! 与设置面板渲染（含版本台账的行内两段式删除）。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 // ==================== 设置面板的磁盘 / 名册快照（B2 / B3） ====================
 

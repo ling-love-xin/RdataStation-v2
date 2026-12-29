@@ -554,7 +554,8 @@ mod tests {
             .with_env("MY_OWN", "1");
         let env = spec.spawn_env();
         let last_id = env
-            .iter().rfind(|(k, _)| k == "RDS_PLUGIN_ID")
+            .iter()
+            .rfind(|(k, _)| k == "RDS_PLUGIN_ID")
             .expect("应有 RDS_PLUGIN_ID");
         assert_eq!(last_id.1, "覆盖掉了");
         assert!(env.contains(&("MY_OWN".to_string(), "1".to_string())));

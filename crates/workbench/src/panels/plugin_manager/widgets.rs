@@ -3,12 +3,12 @@
 //! 这里只做「状态 → 文案 / 筛选 / 统计 / 按钮」：不读窗口、不读主题，
 //! 渲染层负责把结果套上 `cx.theme().colors.*`。
 
-use shared::i18n::tr;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::{Sizable, Size};
 use gpui_kit::{App, ClipboardItem, SharedString, Window};
+use shared::i18n::tr;
 use std::collections::BTreeMap;
 
 use plugin::ContributionCounts;
@@ -335,7 +335,10 @@ pub(crate) fn plugin_driver_chain(plugins: &[PluginInfo]) -> PluginDriverChain {
             detail: if conflicts.is_empty() {
                 format!("{active} 个驱动在启用插件内")
             } else {
-                format!("{active} 个驱动在启用插件内 · {} 个 id 冲突", conflicts.len())
+                format!(
+                    "{active} 个驱动在启用插件内 · {} 个 id 冲突",
+                    conflicts.len()
+                )
             },
             level: if active > 0 && conflicts.is_empty() {
                 DriverChainLevel::Ok
@@ -854,7 +857,9 @@ pub(crate) fn plugin_file_buttons(
     .ghost()
     .with_size(Size::XSmall)
     .label(tr("重算校验"))
-    .tooltip(tr("按当前目录内容重写 checksums.json（换过 jar / 改过脚本、重启时被「哈希不符」拒了之后用）"))
+    .tooltip(tr(
+        "按当前目录内容重写 checksums.json（换过 jar / 改过脚本、重启时被「哈希不符」拒了之后用）",
+    ))
     .disabled(busy || !dir_usable)
     .on_click({
         let entity = entity.clone();
@@ -984,5 +989,7 @@ pub(crate) fn filtered_operations(
     rows: &[engine::persistence::driver_operation_store::DriverOperationRow],
     filter: OperationResultFilter,
 ) -> Vec<&engine::persistence::driver_operation_store::DriverOperationRow> {
-    rows.iter().filter(|row| filter.matches(&row.operation.result)).collect()
+    rows.iter()
+        .filter(|row| filter.matches(&row.operation.result))
+        .collect()
 }

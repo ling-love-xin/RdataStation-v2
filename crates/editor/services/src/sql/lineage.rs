@@ -87,33 +87,37 @@ fn pick<'a>(scope: &Scope<'a>, statement: Option<usize>, dialect: SqlDialect) ->
     let statements = split_statements(scope.text);
     match statements.len() {
         0 => Picked::Ready(
-            SqlPanelState::new(SqlPanelKind::Lineage, format!("{} · 没有可分析的语句", scope.label))
-                .with_problem(match scope.label {
-                    "选区" => "选区里没有 SQL 语句——空选区、只有注释，或者只选了一段空白",
-                    _ => "文档里没有 SQL 语句——空文档或只有注释时没有可分析的东西",
-                }),
+            SqlPanelState::new(
+                SqlPanelKind::Lineage,
+                format!("{} · 没有可分析的语句", scope.label),
+            )
+            .with_problem(match scope.label {
+                "选区" => "选区里没有 SQL 语句——空选区、只有注释，或者只选了一段空白",
+                _ => "文档里没有 SQL 语句——空文档或只有注释时没有可分析的东西",
+            }),
         ),
         1 => Picked::One {
             sql: statements[0].text(scope.text),
             position: None,
         },
-        total => match statement {
-            Some(index) if index < total => Picked::One {
-                sql: statements[index].text(scope.text),
-                position: Some((index + 1, total)),
-            },
-            _ => {
-                let picker = statement_briefs(scope.text, dialect)
-                    .into_iter()
-                    .map(|brief| StatementChoiceView {
-                        index: brief.index,
-                        line: brief.line,
-                        kind: brief.kind.label().to_string(),
-                        preview: brief.preview,
-                        target: brief.target,
-                    })
-                    .collect();
-                Picked::Ready(
+        total => {
+            match statement {
+                Some(index) if index < total => Picked::One {
+                    sql: statements[index].text(scope.text),
+                    position: Some((index + 1, total)),
+                },
+                _ => {
+                    let picker = statement_briefs(scope.text, dialect)
+                        .into_iter()
+                        .map(|brief| StatementChoiceView {
+                            index: brief.index,
+                            line: brief.line,
+                            kind: brief.kind.label().to_string(),
+                            preview: brief.preview,
+                            target: brief.target,
+                        })
+                        .collect();
+                    Picked::Ready(
                     SqlPanelState::new(
                         SqlPanelKind::Lineage,
                         format!("{} · 共 {total} 条语句 · 选一条看血缘", scope.label),
@@ -121,8 +125,9 @@ fn pick<'a>(scope: &Scope<'a>, statement: Option<usize>, dialect: SqlDialect) ->
                     .with_picker(picker)
                     .with_problem("这份内容里有几条 SQL：先选一条，再看它的表级 / 列级血缘（不做跨语句串联）"),
                 )
+                }
             }
-        },
+        }
     }
 }
 
@@ -158,9 +163,7 @@ pub fn lineage_panel_with(
     let scope = scoped(text, selection);
     match pick(&scope, statement, dialect) {
         Picked::Ready(state) => state,
-        Picked::One { sql, position } => {
-            table_state(sql, &scope, position, dialect, catalog, None)
-        }
+        Picked::One { sql, position } => table_state(sql, &scope, position, dialect, catalog, None),
     }
 }
 
@@ -610,9 +613,9 @@ fn chain_step(lineage: &ColumnLineage, index: usize, path: &mut Vec<usize>) -> C
             ColumnNodeKind::Expression if node.expression.is_some() => {
                 Some("断在表达式：sqlglot 不再给更上游的列（窗口套聚合常见）".to_string())
             }
-            ColumnNodeKind::Source if node.derived => Some(
-                "断在 CTE 边界：上游 CTE 没有投影这一列（真引擎执行到这里会报错）".to_string(),
-            ),
+            ColumnNodeKind::Source if node.derived => {
+                Some("断在 CTE 边界：上游 CTE 没有投影这一列（真引擎执行到这里会报错）".to_string())
+            }
             _ => None,
         }
     } else {
@@ -855,7 +858,8 @@ fn last_segment(column: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{
-        column_chain_with, last_segment, lineage_column_panel_with, lineage_panel, lineage_panel_with,
+        column_chain_with, last_segment, lineage_column_panel_with, lineage_panel,
+        lineage_panel_with,
     };
     use crate::sql::metadata::{CatalogBuilder, ColumnMeta, TableMeta};
     use editor_model::sql_panel::{LineageKind, SqlPanelKind};
@@ -873,7 +877,9 @@ mod tests {
 
     /// 字符区间：`needle` 在 `text` 里的**字符**起止（内核给字符偏移，不是字节）
     fn chars_of(text: &str, needle: &str) -> std::ops::Range<usize> {
-        let byte = text.find(needle).unwrap_or_else(|| panic!("文本里有 {needle}"));
+        let byte = text
+            .find(needle)
+            .unwrap_or_else(|| panic!("文本里有 {needle}"));
         let start = text[..byte].chars().count();
         start..start + needle.chars().count()
     }
@@ -883,11 +889,18 @@ mod tests {
         let text = "SELECT o.amount, o.qty FROM shop.orders o";
         let state = lineage_panel(text, None, None, SqlDialect::Duckdb);
         assert_eq!(state.kind, SqlPanelKind::Lineage);
-        assert!(state.summary.starts_with("文档 · "), "摘要：{}", state.summary);
+        assert!(
+            state.summary.starts_with("文档 · "),
+            "摘要：{}",
+            state.summary
+        );
 
         let graph = state.graph.clone().expect("纯查询也要出表级图");
         assert!(
-            graph.nodes.iter().any(|node| node.kind == LineageKind::ResultSet),
+            graph
+                .nodes
+                .iter()
+                .any(|node| node.kind == LineageKind::ResultSet),
             "纯 SELECT 的目标是虚拟结果集：{:?}",
             graph.nodes
         );
@@ -926,7 +939,10 @@ mod tests {
             "目标是真实表：{:?}",
             table.nodes
         );
-        assert!(table.edges.iter().all(|edge| edge.written), "真实写入用实线");
+        assert!(
+            table.edges.iter().all(|edge| edge.written),
+            "真实写入用实线"
+        );
         let detail = state.detail.expect("源码档");
         assert!(detail.contains("-->"), "真实写入用实线：{detail}");
         assert!(!detail.contains("-.->"));
@@ -939,7 +955,11 @@ mod tests {
         assert_eq!(state.picker.len(), 2, "两条语句就要给两条候选");
         assert_eq!(state.picker[1].line, 2);
         assert!(state.graph.is_none(), "没选之前不画图");
-        assert!(state.summary.contains("共 2 条语句"), "摘要：{}", state.summary);
+        assert!(
+            state.summary.contains("共 2 条语句"),
+            "摘要：{}",
+            state.summary
+        );
         // 选择器不是空面板：is_empty 要把 picker 算进去
         assert!(!state.is_empty());
         let problem = state.problem.as_deref().expect("要说明为什么没有图");
@@ -949,9 +969,12 @@ mod tests {
     #[test]
     fn the_chosen_statement_is_the_only_one_analyzed() {
         let text = "SELECT 1 AS a;\nINSERT INTO shop.daily SELECT SUM(o.amount) AS total FROM shop.orders o;";
-        let state =
-            lineage_panel_with(text, None, Some(1), SqlDialect::Postgres, &shop_catalog());
-        assert!(state.summary.contains("第 2/2 条"), "摘要：{}", state.summary);
+        let state = lineage_panel_with(text, None, Some(1), SqlDialect::Postgres, &shop_catalog());
+        assert!(
+            state.summary.contains("第 2/2 条"),
+            "摘要：{}",
+            state.summary
+        );
         let table = state
             .lineage
             .as_ref()
@@ -967,7 +990,11 @@ mod tests {
         let text = "SELECT 1 AS a;\nSELECT o.amount FROM shop.orders o;";
         let range = chars_of(text, "SELECT o.amount FROM shop.orders o");
         let state = lineage_panel(text, Some(range), None, SqlDialect::Postgres);
-        assert!(state.summary.starts_with("选区 · "), "摘要：{}", state.summary);
+        assert!(
+            state.summary.starts_with("选区 · "),
+            "摘要：{}",
+            state.summary
+        );
         assert!(state.picker.is_empty(), "选区只有一条语句，不该再问");
         let graph = state.graph.expect("选区里的语句要出图");
         assert!(graph.nodes.iter().any(|node| node.label == "shop.orders"));
@@ -989,7 +1016,11 @@ mod tests {
         let text = "SELECT * FROM shop.orders";
         let state = lineage_panel(text, None, None, SqlDialect::Duckdb);
         let lineage = state.lineage.expect("表级 tab 也要带上列清单与说明");
-        assert!(lineage.columns.is_empty(), "星号不进列 chip：{:?}", lineage.columns);
+        assert!(
+            lineage.columns.is_empty(),
+            "星号不进列 chip：{:?}",
+            lineage.columns
+        );
         assert!(
             lineage.notes.iter().any(|note| note.contains("不展开")),
             "要说明星号不展开：{:?}",
@@ -1003,7 +1034,10 @@ mod tests {
         let text = "SELECT o.amount AS amount, o.qty * 1 AS qty FROM shop.orders o";
         let state = lineage_panel(text, None, None, SqlDialect::Duckdb);
         let lineage = state.lineage.expect("lineage 快照");
-        assert_eq!(lineage.columns, vec!["amount".to_string(), "qty".to_string()]);
+        assert_eq!(
+            lineage.columns,
+            vec!["amount".to_string(), "qty".to_string()]
+        );
         assert_eq!(lineage.scope, "文档");
     }
 
@@ -1011,14 +1045,8 @@ mod tests {
     fn a_chosen_column_draws_its_chain() {
         let text = "SELECT SUM(o.amount) AS total FROM shop.orders o";
         let catalog = shop_catalog();
-        let state = lineage_column_panel_with(
-            text,
-            None,
-            None,
-            SqlDialect::Duckdb,
-            &catalog,
-            "total",
-        );
+        let state =
+            lineage_column_panel_with(text, None, None, SqlDialect::Duckdb, &catalog, "total");
         assert!(state.summary.contains("total"), "摘要：{}", state.summary);
         assert!(state.summary.contains("个源头"), "摘要：{}", state.summary);
         let graph = state.graph.expect("有目录就一定能画图");
@@ -1034,20 +1062,17 @@ mod tests {
         let lineage = state.lineage.expect("列级 tab 也要带 lineage 快照");
         assert_eq!(lineage.active_column.as_deref(), Some("total"));
         assert_eq!(lineage.columns, vec!["total".to_string()]);
-        assert!(lineage.table.is_some(), "表级内容在同一个弹窗里，两个 tab 都有东西");
+        assert!(
+            lineage.table.is_some(),
+            "表级内容在同一个弹窗里，两个 tab 都有东西"
+        );
     }
 
     #[test]
     fn a_star_column_is_refused() {
         let text = "SELECT * FROM shop.orders";
-        let state = lineage_column_panel_with(
-            text,
-            None,
-            None,
-            SqlDialect::Duckdb,
-            &super::NoCatalog,
-            "*",
-        );
+        let state =
+            lineage_column_panel_with(text, None, None, SqlDialect::Duckdb, &super::NoCatalog, "*");
         assert!(state.graph.is_none());
         let problem = state.problem.expect("要说明原因");
         assert!(problem.contains("星号"), "问题句：{problem}");
@@ -1068,7 +1093,11 @@ mod tests {
         let text = "-- 统计订单合计\nSELECT o.amount FROM shop.orders o;";
         let range = chars_of(text, "SELECT o.amount FROM shop.orders o");
         let state = lineage_panel(text, Some(range), None, SqlDialect::Duckdb);
-        assert!(state.summary.starts_with("选区 · "), "摘要：{}", state.summary);
+        assert!(
+            state.summary.starts_with("选区 · "),
+            "摘要：{}",
+            state.summary
+        );
         let graph = state.graph.expect("换算错位会解析失败，必须出图");
         assert!(graph.nodes.iter().any(|node| node.label == "shop.orders"));
     }
@@ -1082,9 +1111,9 @@ mod tests {
     /// 画板：三类卡片都在，结果集与 CTE 的字段各自来自哪里要分开
     #[test]
     fn the_canvas_carries_each_card_fields() {
-        let text = "WITH c AS (SELECT o.amount FROM shop.orders o) SELECT c.amount AS amount FROM c";
-        let state =
-            lineage_panel_with(text, None, None, SqlDialect::Duckdb, &shop_catalog());
+        let text =
+            "WITH c AS (SELECT o.amount FROM shop.orders o) SELECT c.amount AS amount FROM c";
+        let state = lineage_panel_with(text, None, None, SqlDialect::Duckdb, &shop_catalog());
         let canvas = state
             .lineage
             .as_ref()
@@ -1093,7 +1122,10 @@ mod tests {
 
         let names: Vec<&str> = canvas.cards.iter().map(|card| card.name.as_str()).collect();
         assert!(names.contains(&"shop.orders"), "基表在画板里：{names:?}");
-        assert!(names.iter().any(|name| name.eq_ignore_ascii_case("c")), "CTE 在画板里：{names:?}");
+        assert!(
+            names.iter().any(|name| name.eq_ignore_ascii_case("c")),
+            "CTE 在画板里：{names:?}"
+        );
         assert!(canvas.cards[canvas.target].result_set, "目标是虚拟结果集");
 
         let result = &canvas.cards[canvas.target];
@@ -1104,22 +1136,28 @@ mod tests {
             "结果集字段要带表达式（卡片第二行）"
         );
 
-        let cte = canvas
-            .cards
-            .iter()
-            .find(|card| card.cte)
-            .expect("CTE 卡片");
-        assert_eq!(cte.fields.len(), 1, "CTE 字段取自它的 body：{:?}", cte.fields);
-        assert!(canvas.edges.iter().any(|edge| !edge.written), "纯查询的边是虚线");
+        let cte = canvas.cards.iter().find(|card| card.cte).expect("CTE 卡片");
+        assert_eq!(
+            cte.fields.len(),
+            1,
+            "CTE 字段取自它的 body：{:?}",
+            cte.fields
+        );
+        assert!(
+            canvas.edges.iter().any(|edge| !edge.written),
+            "纯查询的边是虚线"
+        );
     }
 
     /// 目录里有表：字段行第二行放列类型（不猜、不空着）
     #[test]
     fn a_catalogued_table_shows_its_column_types() {
         let text = "SELECT SUM(o.amount) AS total FROM shop.orders o";
-        let state =
-            lineage_panel_with(text, None, None, SqlDialect::Duckdb, &shop_catalog());
-        let canvas = state.lineage.and_then(|lineage| lineage.canvas).expect("画板");
+        let state = lineage_panel_with(text, None, None, SqlDialect::Duckdb, &shop_catalog());
+        let canvas = state
+            .lineage
+            .and_then(|lineage| lineage.canvas)
+            .expect("画板");
         let table = canvas
             .cards
             .iter()
@@ -1267,7 +1305,13 @@ WHERE cs.rn = 1";
             .expect("画板");
 
         let names: Vec<&str> = canvas.cards.iter().map(|card| card.name.as_str()).collect();
-        for expected in ["customers", "sales", "customer_sales", "region_rank", "结果集"] {
+        for expected in [
+            "customers",
+            "sales",
+            "customer_sales",
+            "region_rank",
+            "结果集",
+        ] {
             assert!(
                 names.contains(&expected),
                 "卡片要在：{expected} / {names:?}"
@@ -1286,8 +1330,16 @@ WHERE cs.rn = 1";
                 .unwrap_or_default()
         };
         // 两个 CTE 的字段来自各自的 body
-        assert_eq!(fields("region_rank"), vec!["region", "total_sales", "region_rank"]);
-        assert_eq!(fields("customer_sales").len(), 8, "{:?}", fields("customer_sales"));
+        assert_eq!(
+            fields("region_rank"),
+            vec!["region", "total_sales", "region_rank"]
+        );
+        assert_eq!(
+            fields("customer_sales").len(),
+            8,
+            "{:?}",
+            fields("customer_sales")
+        );
         // 没有目录的基表：退到「输出字段能追到的列」，不再是一片 0 字段
         assert_eq!(fields("customers"), vec!["customer_id", "name", "region"]);
         assert_eq!(fields("sales"), vec!["order_date", "amount", "tags"]);
@@ -1298,7 +1350,10 @@ WHERE cs.rn = 1";
                 .find(|card| card.name == name)
                 .and_then(|card| card.note.clone())
                 .unwrap_or_default();
-            assert!(note.contains("会话目录里没有这张表"), "{name} 的说明：{note}");
+            assert!(
+                note.contains("会话目录里没有这张表"),
+                "{name} 的说明：{note}"
+            );
         }
     }
 
@@ -1319,5 +1374,3 @@ WHERE cs.rn = 1";
         );
     }
 }
-
-

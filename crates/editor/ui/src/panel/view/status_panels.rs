@@ -30,9 +30,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::EditorView;
+use crate::chrome::STATUS_POPUP_WIDTH;
 use crate::chrome::status_bar::{CursorSpot, SelectionStat};
 use crate::chrome::status_popup::StatusPopup;
-use crate::chrome::STATUS_POPUP_WIDTH;
 use crate::dialogs::{file_info, position, selection};
 
 /// 三个输入型浮层的内容实体（`goto_form` / `invisibles_form` / `indent_form`）。
@@ -134,9 +134,7 @@ impl EditorView {
     }
 
     /// 「缩进」浮层的内容实体（同上：每次打开重建，输入框预填当前宽度）
-    pub(crate) fn indent_form(
-        &self,
-    ) -> Option<Entity<crate::chrome::indent_panel::IndentForm>> {
+    pub(crate) fn indent_form(&self) -> Option<Entity<crate::chrome::indent_panel::IndentForm>> {
         self.forms.indent.clone()
     }
 

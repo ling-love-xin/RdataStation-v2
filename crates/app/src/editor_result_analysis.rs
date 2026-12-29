@@ -1,4 +1,4 @@
-﻿// 责任: 结果集二次分析的执行器（M7 台账 §2 `AnalysisCustom` 刀）——把一条 `AnalysisRequest`
+// 责任: 结果集二次分析的执行器（M7 台账 §2 `AnalysisCustom` 刀）——把一条 `AnalysisRequest`
 //       变成一份可落进结果区的新表，不做落位、不碰 store、不碰 UI。
 //
 // 口径（与 `result_panel::analysis` 的模型层对齐）：
@@ -160,9 +160,9 @@ async fn run_source_full_inner(
     }
 
     // ② 灌表：Arrow 直灌（多批一起，类型保真）；行式载荷回退 JSON 打型
-    task.set_running(TaskProgress::new("灌表").with_note(format!(
-        "正在把 {bridged_rows} 行灌进本地分析库…"
-    )));
+    task.set_running(
+        TaskProgress::new("灌表").with_note(format!("正在把 {bridged_rows} 行灌进本地分析库…")),
+    );
     let table_name = bridge_result(&fetched.result)?;
     if task.is_cancelled() {
         return Err("已取消".to_string());
@@ -171,8 +171,8 @@ async fn run_source_full_inner(
     // ③ 执行分析 SQL（进程单例；与源库连接无关）
     let sql = sql_for(&request.analysis_sql, &table_name);
     task.set_running(TaskProgress::new("执行").with_note("正在本地分析库执行 SQL…".to_string()));
-    let handle = engine::analysis::result_set::open_for_result_set("结果集全量分析")
-        .map_err(message)?;
+    let handle =
+        engine::analysis::result_set::open_for_result_set("结果集全量分析").map_err(message)?;
     let result = handle.run(&sql).map_err(message)?;
     if task.is_cancelled() {
         return Err("已取消".to_string());
@@ -219,7 +219,11 @@ fn bridge_result(result: &shared::models::QueryResult) -> Result<String, String>
             let rows: Vec<Vec<serde_json::Value>> = result
                 .to_rows()
                 .into_iter()
-                .map(|row| row.into_iter().map(shared::models::Value::to_json).collect())
+                .map(|row| {
+                    row.into_iter()
+                        .map(shared::models::Value::to_json)
+                        .collect()
+                })
                 .collect();
             if result.columns.is_empty() {
                 return Err("源库取数没有拿到列（这条 SQL 可能没有结果集）".to_string());
@@ -286,8 +290,8 @@ fn run_inner(
 
     // 单条语句：`total` 留 `None`，界面按不定量渲染，不编假进度
     task.set_running(TaskProgress::new("执行").with_note("正在本地分析库执行 SQL…".to_string()));
-    let handle = engine::analysis::result_set::open_for_result_set("结果集分析")
-        .map_err(message)?;
+    let handle =
+        engine::analysis::result_set::open_for_result_set("结果集分析").map_err(message)?;
     let result = handle.run(&sql).map_err(message)?;
     if task.is_cancelled() {
         // 回执已产出但用户不要了：不落结果集，表留着（`Query` 档，表层可删）
@@ -330,7 +334,11 @@ fn materialize(request: &AnalysisRequest) -> Result<String, String> {
 pub fn staging_table_name(label: &str) -> String {
     engine::duckdb::generate_unique_name(
         engine::duckdb::TempTableSource::Query,
-        if label.trim().is_empty() { "结果集" } else { label },
+        if label.trim().is_empty() {
+            "结果集"
+        } else {
+            label
+        },
     )
 }
 
@@ -397,9 +405,9 @@ mod tests {
     // 安全模式：不通配导入
     use super::{sql_for, typed_rows};
     use cell::CellValue;
+    use result_panel::analysis::AnalysisRequest;
     use shared::NullBits;
     use shared::StoragePref;
-    use result_panel::analysis::AnalysisRequest;
 
     fn request(rows: Vec<Vec<&str>>, nulls: NullBits) -> AnalysisRequest {
         AnalysisRequest {
@@ -424,7 +432,11 @@ mod tests {
     }
 
     /// typed 行的夹具（真库端到端用：数值 / 布尔要按族进 Arrow，就走这里）
-    fn typed_request(rows: Vec<Vec<CellValue>>, columns: Vec<&str>, nulls: NullBits) -> AnalysisRequest {
+    fn typed_request(
+        rows: Vec<Vec<CellValue>>,
+        columns: Vec<&str>,
+        nulls: NullBits,
+    ) -> AnalysisRequest {
         AnalysisRequest {
             sql: "SELECT count(*) FROM {table}".to_string(),
             columns: columns.iter().map(|v| v.to_string()).collect(),
@@ -446,10 +458,7 @@ mod tests {
     /// 占位符替换：模板里 `{table}` → 实际表名，其余原样
     #[test]
     fn the_placeholder_is_replaced_with_the_bridge_table() {
-        let sql = sql_for(
-            "SELECT count(*) AS \"行数\" FROM {table}",
-            "tmp_q_result_1",
-        );
+        let sql = sql_for("SELECT count(*) AS \"行数\" FROM {table}", "tmp_q_result_1");
         assert_eq!(sql, "SELECT count(*) AS \"行数\" FROM tmp_q_result_1");
     }
 
@@ -462,7 +471,11 @@ mod tests {
             bits: std::sync::Arc::from(vec![false, true]),
         };
         let rows = typed_rows(&request(vec![vec!["NULL"], vec!["x"]], nulls));
-        assert_eq!(rows[0][0], CellValue::Text("NULL".to_string()), "第 1 行是字符串 'NULL'，不是空值");
+        assert_eq!(
+            rows[0][0],
+            CellValue::Text("NULL".to_string()),
+            "第 1 行是字符串 'NULL'，不是空值"
+        );
         assert_eq!(rows[1][0], CellValue::Null, "第 2 行才是真 NULL");
     }
 
@@ -505,23 +518,24 @@ mod tests {
             vec!["amount", "day"],
             NullBits::Unknown,
         );
-        request.column_types = vec![
-            Some("numeric(10,2)".to_string()),
-            Some("date".to_string()),
-        ];
+        request.column_types = vec![Some("numeric(10,2)".to_string()), Some("date".to_string())];
         request.sql =
             "SELECT sum(amount) AS \"合计\", max(day) AS \"最近\" FROM {table}".to_string();
 
         let outcome = super::run(&request, &task()).expect("分析真跑通");
-        assert_eq!(outcome.table.rows()[0][0].as_text(), "12.84", "DECIMAL 列的 sum 是真数值");
+        assert_eq!(
+            outcome.table.rows()[0][0].as_text(),
+            "12.84",
+            "DECIMAL 列的 sum 是真数值"
+        );
         assert_eq!(
             outcome.table.rows()[0][1].as_text(),
             "2026-12-22",
             "DATE 列的比较是真日期"
         );
 
-        let handle = engine::analysis::result_set::open_for_result_set("test-cleanup")
-            .expect("句柄");
+        let handle =
+            engine::analysis::result_set::open_for_result_set("test-cleanup").expect("句柄");
         handle
             .run(&format!("DROP TABLE IF EXISTS {}", outcome.table_name))
             .expect("删桥接表");
@@ -539,14 +553,23 @@ mod tests {
             NullBits::Unknown,
         );
         request.column_types = vec![Some("numeric(3,2)".to_string())];
-        request.sql = "SELECT typeof(amount) AS \"类型\", amount AS \"值\" FROM {table}".to_string();
+        request.sql =
+            "SELECT typeof(amount) AS \"类型\", amount AS \"值\" FROM {table}".to_string();
 
         let outcome = super::run(&request, &task()).expect("分析真跑通");
-        assert_eq!(outcome.table.rows()[0][0].as_text(), "VARCHAR", "放不下就退文本");
-        assert_eq!(outcome.table.rows()[0][1].as_text(), "12.34", "值一位都不许丢");
+        assert_eq!(
+            outcome.table.rows()[0][0].as_text(),
+            "VARCHAR",
+            "放不下就退文本"
+        );
+        assert_eq!(
+            outcome.table.rows()[0][1].as_text(),
+            "12.34",
+            "值一位都不许丢"
+        );
 
-        let handle = engine::analysis::result_set::open_for_result_set("test-cleanup")
-            .expect("句柄");
+        let handle =
+            engine::analysis::result_set::open_for_result_set("test-cleanup").expect("句柄");
         handle
             .run(&format!("DROP TABLE IF EXISTS {}", outcome.table_name))
             .expect("删桥接表");
@@ -586,14 +609,22 @@ mod tests {
             "跑通就落 Done（带一句完成说明）：{:?}",
             task.state()
         );
-        assert!(!outcome.table_name.starts_with("tmp_"), "结果集去前缀: {}", outcome.table_name);
+        assert!(
+            !outcome.table_name.starts_with("tmp_"),
+            "结果集去前缀: {}",
+            outcome.table_name
+        );
         assert_eq!(outcome.table.row_count(), 1);
         assert_eq!(outcome.table.rows()[0][0].as_text(), "3");
-        assert_eq!(outcome.table.rows()[0][1].as_text(), "6", "sum(id) 能算 = 数值列没被转成文本");
+        assert_eq!(
+            outcome.table.rows()[0][1].as_text(),
+            "6",
+            "sum(id) 能算 = 数值列没被转成文本"
+        );
 
         // 收尾：进程单例是共享的
-        let handle = engine::analysis::result_set::open_for_result_set("test-cleanup")
-            .expect("句柄");
+        let handle =
+            engine::analysis::result_set::open_for_result_set("test-cleanup").expect("句柄");
         handle
             .run(&format!("DROP TABLE IF EXISTS {}", outcome.table_name))
             .expect("删桥接表");
@@ -631,7 +662,9 @@ mod tests {
         let task = task();
         let outcome = super::run_source_full_blocking(request, task.clone());
         assert!(
-            outcome.expect_err("空 SQL 不该白跑一趟取数").contains("没有可执行的分析 SQL"),
+            outcome
+                .expect_err("空 SQL 不该白跑一趟取数")
+                .contains("没有可执行的分析 SQL"),
             "错误要说清是 SQL 空，不是取数失败"
         );
         assert!(

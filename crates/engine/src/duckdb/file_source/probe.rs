@@ -73,7 +73,11 @@ pub fn try_read(draft: &Draft, kind: GroupKind, limit: usize) -> Result<TryRepor
             }
             out.push(line);
         }
-        let note = format!("读到 {} 行 · {} 列（上限 {limit}）", out.len(), columns.len());
+        let note = format!(
+            "读到 {} 行 · {} 列（上限 {limit}）",
+            out.len(),
+            columns.len()
+        );
         Ok(TryReport {
             columns,
             rows: out,
@@ -169,9 +173,7 @@ fn conflicts(columns: &[ProbeColumn]) -> Vec<String> {
 
 /// 这一组是不是"多文件合成一张"（只有它能算覆盖度）。
 fn merged(group: &GroupDraft, files: &[String]) -> bool {
-    group.kind.can_union()
-        && files.len() > 1
-        && matches!(group.shape, Shape::Union | Shape::Units)
+    group.kind.can_union() && files.len() > 1 && matches!(group.shape, Shape::Union | Shape::Units)
 }
 
 struct Col {
@@ -216,9 +218,7 @@ fn coverage(
     let sample: Vec<&String> = files.iter().take(sample.min(files.len())).collect();
     let probed: Vec<Vec<Col>> = sample
         .iter()
-        .filter_map(|path| {
-            describe(conn, &source_select(group, &[(*path).clone()])).ok()
-        })
+        .filter_map(|path| describe(conn, &source_select(group, &[(*path).clone()])).ok())
         .collect();
     let total = probed.len().max(1);
     base.into_iter()

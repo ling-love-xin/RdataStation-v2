@@ -6,8 +6,8 @@
 //! 行高是**硬契约**：虚拟列表（`v_virtual_list`）按给定高度定义布局、不回写实测值，
 //! 所以 `scratchpad_row_height` 的估算与行渲染成对维护（估小会压行）。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 use content_search::view::hit_line;
 use gpui_kit::component::Icon;
@@ -88,11 +88,12 @@ impl<'a> ScratchpadChrome<'a> {
 
         // 本行正在重命名 → 渲染内联输入。
         if let Some(ScratchpadEdit::Rename { path }) = &ctx.edit
-            && path == &key {
-                return self
-                    .render_scratchpad_edit_row(*depth, cx)
-                    .into_any_element();
-            }
+            && path == &key
+        {
+            return self
+                .render_scratchpad_edit_row(*depth, cx)
+                .into_any_element();
+        }
 
         let entity = cx.entity();
         let view_handle = self.scratchpad.clone();
@@ -419,28 +420,29 @@ impl<'a> ScratchpadChrome<'a> {
                         let stats_entity = menu_entity.clone();
                         let stats_key = menu_key.clone();
                         let stats_label = stats_label.clone();
-                        menu =
-                            menu.item(PopupMenuItem::new(tr("查看统计")).on_click(move |_, _, app| {
+                        menu = menu.item(PopupMenuItem::new(tr("查看统计")).on_click(
+                            move |_, _, app| {
                                 let entity = stats_entity.clone();
                                 let key = stats_key.clone();
                                 let label = stats_label.clone();
                                 entity.update(app, |this, cx| {
                                     this.request_view_stats(key.clone(), label.clone(), cx)
                                 });
-                            }));
+                            },
+                        ));
                     }
                     // 「归档为存档…」（M6）：把这几份草稿交给资产库的归档入口。
                     // 只在宿主接过资产库时摆出来（`can_archive`），否则是一个点了没反应的入口。
                     if can_archive {
-                        menu = menu.item(
-                            PopupMenuItem::new(tr("归档为存档…")).on_click(move |_, window, app| {
+                        menu = menu.item(PopupMenuItem::new(tr("归档为存档…")).on_click(
+                            move |_, window, app| {
                                 let entity = archive_entity.clone();
                                 let paths = archive_paths.clone();
                                 entity.update(app, |this, cx| {
                                     this.request_archive_drafts(paths.clone(), window, cx)
                                 });
-                            }),
-                        );
+                            },
+                        ));
                     }
                 }
                 // 「在文件管理器中显示」：文件与文件夹都可用（定位而不打开）。
@@ -480,43 +482,45 @@ impl<'a> ScratchpadChrome<'a> {
                 if !is_folder {
                     let tag_entity = menu_entity.clone();
                     let tag_rel = rel_for_tags.clone();
-                    menu =
-                        menu.item(PopupMenuItem::new(tr("标签…")).on_click(move |_, window, app| {
+                    menu = menu.item(PopupMenuItem::new(tr("标签…")).on_click(
+                        move |_, window, app| {
                             if !tag_rel.is_empty() {
                                 tag_entity.update(app, |this, cx| {
                                     this.open_tag_dialog(window, &tag_rel, cx)
                                 });
                             }
-                        }));
+                        },
+                    ));
                 }
-                let mut menu = menu.item(
-                    PopupMenuItem::new(tr("重命名")).on_click(move |_, window, app| {
-                        rename_entity.update(app, |this, cx| {
-                            this.start_scratchpad_edit(
-                                ScratchpadEdit::Rename {
-                                    path: rename_key.clone(),
-                                },
-                                window,
-                                cx,
-                            )
+                let mut menu = menu
+                    .item(
+                        PopupMenuItem::new(tr("重命名")).on_click(move |_, window, app| {
+                            rename_entity.update(app, |this, cx| {
+                                this.start_scratchpad_edit(
+                                    ScratchpadEdit::Rename {
+                                        path: rename_key.clone(),
+                                    },
+                                    window,
+                                    cx,
+                                )
+                            });
+                        }),
+                    )
+                    .separator()
+                    .item(PopupMenuItem::new(tr("剪切")).on_click(move |_, _, app| {
+                        cut_entity.update(app, |this, cx| {
+                            this.scratchpad.borrow_mut().selected =
+                                std::iter::once(cut_key.clone()).collect();
+                            this.set_scratchpad_clipboard(ScratchpadClipboardMode::Cut, cx);
                         });
-                    }),
-                )
-                .separator()
-                .item(PopupMenuItem::new(tr("剪切")).on_click(move |_, _, app| {
-                    cut_entity.update(app, |this, cx| {
-                        this.scratchpad.borrow_mut().selected =
-                            std::iter::once(cut_key.clone()).collect();
-                        this.set_scratchpad_clipboard(ScratchpadClipboardMode::Cut, cx);
-                    });
-                }))
-                .item(PopupMenuItem::new(tr("复制")).on_click(move |_, _, app| {
-                    copy_entity.update(app, |this, cx| {
-                        this.scratchpad.borrow_mut().selected =
-                            std::iter::once(copy_key.clone()).collect();
-                        this.set_scratchpad_clipboard(ScratchpadClipboardMode::Copy, cx);
-                    });
-                }));
+                    }))
+                    .item(PopupMenuItem::new(tr("复制")).on_click(move |_, _, app| {
+                        copy_entity.update(app, |this, cx| {
+                            this.scratchpad.borrow_mut().selected =
+                                std::iter::once(copy_key.clone()).collect();
+                            this.set_scratchpad_clipboard(ScratchpadClipboardMode::Copy, cx);
+                        });
+                    }));
                 // 「粘贴」：只在剪贴板有内容时出现（避免点了没反应的入口），落点 = 本行
                 // （文件夹 → 目录内；文件 → 同级父目录，见 `scratchpad_paste_target`）。
                 if has_clip {
@@ -529,11 +533,11 @@ impl<'a> ScratchpadChrome<'a> {
                     }));
                 }
                 menu.separator()
-                .item(PopupMenuItem::new(tr("删除")).on_click(move |_, _, app| {
-                    del_entity.update(app, |this, cx| {
-                        this.delete_scratchpad_entry(del_key.clone(), cx)
-                    });
-                }))
+                    .item(PopupMenuItem::new(tr("删除")).on_click(move |_, _, app| {
+                        del_entity.update(app, |this, cx| {
+                            this.delete_scratchpad_entry(del_key.clone(), cx)
+                        });
+                    }))
             })
             .into_any_element()
         }
@@ -550,7 +554,6 @@ impl<'a> ScratchpadChrome<'a> {
         let controls_high = if ctx.is_edit_row(display) {
             true
         } else {
-            
             match (
                 ctx.real_index(display).and_then(|i| ctx.keys.get(i)),
                 &ctx.edit,
@@ -570,7 +573,11 @@ impl<'a> ScratchpadChrome<'a> {
     }
 
     /// 内联编辑行（新建 / 重命名通用；新建文件统一空白起步，无模板 chip 行）。
-    pub(super) fn render_scratchpad_edit_row(&self, depth: usize, cx: &mut Context<ScratchpadView>) -> Div {
+    pub(super) fn render_scratchpad_edit_row(
+        &self,
+        depth: usize,
+        cx: &mut Context<ScratchpadView>,
+    ) -> Div {
         let theme = cx.theme();
         let _muted = theme.colors.muted_foreground;
         let _primary = theme.colors.primary;

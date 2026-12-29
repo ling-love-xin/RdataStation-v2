@@ -10,14 +10,14 @@ use std::rc::Rc;
 
 use editor_model::command::SpecView;
 use editor_model::ids::DocumentId;
-use editor_model::lang::registry::{SQL, SQL_PROFILE};
 use editor_model::lang::HighlightPlan;
+use editor_model::lang::registry::{SQL, SQL_PROFILE};
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
 use gpui_kit::TestAppContext;
-use rds_editor_ui::body::{plan_spans, SqlDialect, TokenClass};
-use rds_editor_ui::chrome::status_bar::{SegmentAction, Slot, Tone};
+use rds_editor_ui::body::{SqlDialect, TokenClass, plan_spans};
 use rds_editor_ui::chrome::DialectChoice;
+use rds_editor_ui::chrome::status_bar::{SegmentAction, Slot, Tone};
 use rds_editor_ui::panel::{
     DocView, EditorPanel, EditorView, EditorViewEvent, HostCommand, HostCommandArgs, SessionView,
 };
@@ -142,7 +142,11 @@ fn set_dialect_switches_the_segment_and_repeating_it_is_a_noop(cx: &mut TestAppC
             Some("athena"),
             "视图上的方言跟着换"
         );
-        let left = view.read(cx).status(cx).text_for(Slot::Left).unwrap_or_default();
+        let left = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Left)
+            .unwrap_or_default();
         assert!(
             left.contains("Athena") && !left.contains("PostgreSQL"),
             "状态栏跟着换、旧方言不得残留：{left}"
@@ -185,7 +189,9 @@ fn the_document_dialect_reaches_the_highlighter(cx: &mut TestAppContext) {
         let plan = view.read(cx).body().read(cx).plan();
         assert_eq!(
             plan,
-            HighlightPlan::Sql { dialect: SqlDialect::MySql },
+            HighlightPlan::Sql {
+                dialect: SqlDialect::MySql
+            },
             "换方言必须换词法档，不能只改状态栏文案"
         );
 
@@ -198,7 +204,9 @@ fn the_document_dialect_reaches_the_highlighter(cx: &mut TestAppContext) {
         };
         assert!(hash_is_comment(plan), "MySQL 档必须把 # 着成注释");
         assert!(
-            !hash_is_comment(HighlightPlan::Sql { dialect: SqlDialect::Generic }),
+            !hash_is_comment(HighlightPlan::Sql {
+                dialect: SqlDialect::Generic
+            }),
             "标准 SQL 档不得把 # 当注释（否则这条断言证明不了方言生效）"
         );
     });
@@ -233,8 +241,15 @@ fn only_a_real_choice_announces_dialect_changed(cx: &mut TestAppContext) {
             view.read(cx).dialect().is_none(),
             "收起后方言值清空（切回 sql 由宿主按便携层重算）"
         );
-        let left = view.read(cx).status(cx).text_for(Slot::Left).unwrap_or_default();
-        assert!(!left.contains("Athena") && !left.contains("PostgreSQL"), "收起后左段不得再摆方言：{left}");
+        let left = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Left)
+            .unwrap_or_default();
+        assert!(
+            !left.contains("Athena") && !left.contains("PostgreSQL"),
+            "收起后左段不得再摆方言：{left}"
+        );
     });
 
     assert_eq!(
@@ -250,9 +265,12 @@ fn only_a_real_choice_announces_dialect_changed(cx: &mut TestAppContext) {
 /// `set_dialect` 再发命令，用户点取消就会留下"状态栏已写 Athena、正文还是 MySQL 写法"的
 /// 中间态——这条用例把两件事的顺序钉死。
 #[gpui_kit::test]
-fn picking_another_dialect_asks_the_host_to_translate_instead_of_switching(cx: &mut TestAppContext) {
+fn picking_another_dialect_asks_the_host_to_translate_instead_of_switching(
+    cx: &mut TestAppContext,
+) {
     cx.update(gpui_kit::init);
-    let seen: Rc<RefCell<Vec<(String, Option<String>, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen: Rc<RefCell<Vec<(String, Option<String>, String)>>> =
+        Rc::new(RefCell::new(Vec::new()));
     let sink_seen = Rc::clone(&seen);
     let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx)
@@ -383,7 +401,8 @@ fn confirming_a_translation_swaps_the_text_and_the_dialect_together(cx: &mut Tes
 
 /// 只读文档：正文没换成时**也不换方言**（不能出现"方言跳了、正文没换"）
 #[gpui_kit::test]
-fn a_read_only_document_refuses_the_translation_and_keeps_the_dialect(cx: &mut TestAppContext) {    cx.update(gpui_kit::init);
+fn a_read_only_document_refuses_the_translation_and_keeps_the_dialect(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(read_only_panel(), &SQL_PROFILE, "select 1;", window, cx)
             .with_dialects(choices())
@@ -429,13 +448,7 @@ fn a_range_translation_only_touches_the_selected_bytes(cx: &mut TestAppContext) 
     let end = text.len();
     let applied = cx.update(|window, cx| {
         view.update(cx, |view, view_cx| {
-            view.apply_translation_in_range(
-                (start, end),
-                "select 2;",
-                "select 3;",
-                window,
-                view_cx,
-            )
+            view.apply_translation_in_range((start, end), "select 2;", "select 3;", window, view_cx)
         })
     });
     assert!(applied, "区间对得上就应当落地");
@@ -481,9 +494,7 @@ fn a_range_translation_is_refused_once_the_range_moved(cx: &mut TestAppContext) 
 
 /// 会话快照里的连接方言必须真的流到状态栏：不一致时左段出警告色的对照段
 #[gpui_kit::test]
-fn the_connection_dialect_reaches_the_status_bar_as_a_warning_contrast(
-    cx: &mut TestAppContext,
-) {
+fn the_connection_dialect_reaches_the_status_bar_as_a_warning_contrast(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(

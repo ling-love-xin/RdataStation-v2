@@ -4,11 +4,10 @@
 use std::ops::Range;
 
 use rds_editor_services::sql::format::{
-    clamp_range, expand_to_statements, formatting_dialect, label_of, map_offset,
-    options_from_settings, plan, targets_for, transpile, transpile_source_dialect,
-    PREVIEW_SAMPLE_SQL, TARGETS,
+    PREVIEW_SAMPLE_SQL, TARGETS, clamp_range, expand_to_statements, formatting_dialect, label_of,
+    map_offset, options_from_settings, plan, targets_for, transpile, transpile_source_dialect,
 };
-use rds_sql::{split_statements, FormatOptions, IndentChar, KeywordCase, NewLineKind, SqlDialect};
+use rds_sql::{FormatOptions, IndentChar, KeywordCase, NewLineKind, SqlDialect, split_statements};
 use settings::model::SqlFormat;
 
 fn all_dialects() -> &'static [SqlDialect] {
@@ -18,13 +17,31 @@ fn all_dialects() -> &'static [SqlDialect] {
 #[test]
 fn formatting_tolerates_unknown_drivers_but_transpile_refuses() {
     assert_eq!(formatting_dialect("mysql_native"), SqlDialect::Mysql);
-    assert_eq!(formatting_dialect("clickhouse"), SqlDialect::Ansi, "排版猜错只是难看");
+    assert_eq!(
+        formatting_dialect("clickhouse"),
+        SqlDialect::Ansi,
+        "排版猜错只是难看"
+    );
     assert_eq!(formatting_dialect(""), SqlDialect::Ansi);
 
-    assert_eq!(transpile_source_dialect("postgres_native"), Some(SqlDialect::Postgres));
-    assert_eq!(transpile_source_dialect("standard-sql"), Some(SqlDialect::Ansi));
-    assert_eq!(transpile_source_dialect("clickhouse"), None, "转译猜错是把意思改掉");
-    assert_eq!(transpile_source_dialect(""), None, "未绑定连接 = 不知道源方言");
+    assert_eq!(
+        transpile_source_dialect("postgres_native"),
+        Some(SqlDialect::Postgres)
+    );
+    assert_eq!(
+        transpile_source_dialect("standard-sql"),
+        Some(SqlDialect::Ansi)
+    );
+    assert_eq!(
+        transpile_source_dialect("clickhouse"),
+        None,
+        "转译猜错是把意思改掉"
+    );
+    assert_eq!(
+        transpile_source_dialect(""),
+        None,
+        "未绑定连接 = 不知道源方言"
+    );
 }
 
 #[test]
@@ -39,7 +56,11 @@ fn whole_file_format_keeps_every_statement() {
         FormatOptions::default(),
     );
 
-    assert_eq!(split_statements(&formatted.text).len(), before, "逐条改写不许丢语句");
+    assert_eq!(
+        split_statements(&formatted.text).len(),
+        before,
+        "逐条改写不许丢语句"
+    );
     assert!(formatted.formatted > 0, "应至少排好一条");
     assert!(formatted.changes(text), "示例文本应被重排");
     assert!(formatted.selection.is_none(), "整篇格式化不设选区");
@@ -57,12 +78,7 @@ fn selection_is_expanded_to_the_whole_statement_and_stays_selected() {
     assert!(expanded.start < raw.start, "选区要向左吸附到语句起点");
     assert!(expanded.end > raw.end, "选区要向右吸附到语句终点");
 
-    let formatted = plan(
-        text,
-        raw,
-        SqlDialect::Ansi,
-        FormatOptions::default(),
-    );
+    let formatted = plan(text, raw, SqlDialect::Ansi, FormatOptions::default());
 
     let selection = formatted.selection.clone().expect("选区格式化要保持选中");
     assert_eq!(
@@ -127,9 +143,22 @@ fn cursor_maps_into_the_same_statement() {
 #[test]
 fn clamp_range_never_panics_on_out_of_bounds() {
     let text = "abc";
-    assert_eq!(clamp_range(text, Range { start: 99, end: 100 }), 3..3);
+    assert_eq!(
+        clamp_range(
+            text,
+            Range {
+                start: 99,
+                end: 100
+            }
+        ),
+        3..3
+    );
     assert_eq!(clamp_range(text, Range { start: 2, end: 99 }), 2..3);
-    assert_eq!(clamp_range(text, Range { start: 2, end: 1 }), 2..2, "逆序选区归一为空选区");
+    assert_eq!(
+        clamp_range(text, Range { start: 2, end: 1 }),
+        2..2,
+        "逆序选区归一为空选区"
+    );
 }
 
 #[test]

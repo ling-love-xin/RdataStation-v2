@@ -67,31 +67,29 @@ pub fn get_or_create_duckdb()
 }
 
 pub mod column;
-pub mod profile;
-pub mod sample;
 pub mod extremes;
 pub mod histogram;
 pub mod overlap;
+pub mod profile;
 pub mod rules;
+pub mod sample;
 
 // 重新导出常用函数
 pub use column::{
-    get_column_insight_full, get_column_insight_full_on,
-    get_column_insight_full_with_basics, get_column_insight_full_on_with_basics,
-    get_column_insights, get_column_stats_internal, get_column_stats_with_basics,
-    get_column_extremes_internal, get_column_sample_internal,
-};
-pub use profile::{
-    get_temp_table_profile, get_temp_table_profile_on,
-    compute_table_column_summary, compute_table_column_summary_on,
-    compute_dup_rows, compute_dup_rows_on,
-};
-pub use sample::{
-    compute_sample_mini_stats, compute_sample_mini_stats_on,
-    get_temp_table_sample, get_temp_table_sample_on,
-    get_table_eda_bundle,
+    get_column_extremes_internal, get_column_insight_full, get_column_insight_full_on,
+    get_column_insight_full_on_with_basics, get_column_insight_full_with_basics,
+    get_column_insights, get_column_sample_internal, get_column_stats_internal,
+    get_column_stats_with_basics,
 };
 pub use extremes::detect_extremes;
 pub use histogram::{get_column_histogram_internal, get_column_histogram_with_non_null};
 pub use overlap::compute_column_overlap;
+pub use profile::{
+    compute_dup_rows, compute_dup_rows_on, compute_table_column_summary,
+    compute_table_column_summary_on, get_temp_table_profile, get_temp_table_profile_on,
+};
 pub use rules::{execute_insight_rule, list_insight_rules, list_rules_for_column};
+pub use sample::{
+    compute_sample_mini_stats, compute_sample_mini_stats_on, get_table_eda_bundle,
+    get_temp_table_sample, get_temp_table_sample_on,
+};

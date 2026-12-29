@@ -78,8 +78,12 @@ impl VaultSource {
     pub fn hint(self) -> &'static str {
         match self {
             Self::Machine => "盐值 + 机器标识派生。换机需搬 data 目录；忘记无代价（可重建）。",
-            Self::Os => "随机密钥由 Windows DPAPI 保护，绑定本机本账户。删档即重建，旧密文将解不开。",
-            Self::Master => "随机密钥由口令（Argon2id）派生的 KEK 封装。换机拷 data 目录 + 口令即可；忘记口令不可恢复。",
+            Self::Os => {
+                "随机密钥由 Windows DPAPI 保护，绑定本机本账户。删档即重建，旧密文将解不开。"
+            }
+            Self::Master => {
+                "随机密钥由口令（Argon2id）派生的 KEK 封装。换机拷 data 目录 + 口令即可；忘记口令不可恢复。"
+            }
         }
     }
 }
@@ -251,7 +255,7 @@ fn random32() -> Result<[u8; 32], CoreError> {
 
 #[cfg(windows)]
 mod dpapi {
-    use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
     use windows_sys::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
     };
@@ -278,8 +282,7 @@ mod dpapi {
             if ok == 0 || output.pbData.is_null() {
                 return None;
             }
-            let bytes =
-                std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+            let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
             LocalFree(output.pbData as HLOCAL);
             Some(bytes)
         }
@@ -307,8 +310,7 @@ mod dpapi {
             if ok == 0 || output.pbData.is_null() {
                 return None;
             }
-            let bytes =
-                std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+            let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
             LocalFree(output.pbData as HLOCAL);
             Some(bytes)
         }
@@ -381,16 +383,16 @@ pub fn master_initialized() -> bool {
 }
 
 pub fn master_unlocked() -> bool {
-    master_cache()
-        .lock()
-        .map(|g| g.is_some())
-        .unwrap_or(false)
+    master_cache().lock().map(|g| g.is_some()).unwrap_or(false)
 }
 
 /// 首次设置主密码：生成随机 DEK，用口令派生的 KEK 封装后落盘，并留在内存缓存里。
 pub fn init_master(password: &str) -> Result<(), CoreError> {
     if password.trim().is_empty() {
-        return Err(CoreError::common(CommonError::invalid_argument("master_password", "主密码不能为空")));
+        return Err(CoreError::common(CommonError::invalid_argument(
+            "master_password",
+            "主密码不能为空",
+        )));
     }
     let dek = random32()?;
     let salt = random16()?;
@@ -413,18 +415,20 @@ pub fn init_master(password: &str) -> Result<(), CoreError> {
         .map_err(|e| CoreError::common(CommonError::Internal(format!("序列化失败: {e}"))))?;
     fs::write(&path, json)
         .map_err(|e| CoreError::common(CommonError::Internal(format!("写入主密码库失败: {e}"))))?;
-    *master_cache().lock().map_err(|_| {
-        CoreError::common(CommonError::Internal("主密码缓存锁失败".to_string()))
-    })? = Some(dek);
+    *master_cache()
+        .lock()
+        .map_err(|_| CoreError::common(CommonError::Internal("主密码缓存锁失败".to_string())))? =
+        Some(dek);
     Ok(())
 }
 
 /// 解锁主密码：读档 → Argon2id 派生 KEK → 解封 DEK → 缓存。
 pub fn unlock_master(password: &str) -> Result<(), CoreError> {
     let key = master_dek_from_file(&master_file(), password)?;
-    *master_cache().lock().map_err(|_| {
-        CoreError::common(CommonError::Internal("主密码缓存锁失败".to_string()))
-    })? = Some(key);
+    *master_cache()
+        .lock()
+        .map_err(|_| CoreError::common(CommonError::Internal("主密码缓存锁失败".to_string())))? =
+        Some(key);
     Ok(())
 }
 
@@ -445,7 +449,10 @@ pub fn master_dek_from_file(path: &Path, password: &str) -> Result<[u8; 32], Cor
     let sealed = unb64(&file.sealed_dek)?;
     let kek = argon2_kek(password, &salt, file.m_cost, file.t_cost, file.p_cost)?;
     let dek = open(&kek, &sealed).map_err(|_| {
-        CoreError::common(CommonError::invalid_argument("master_password", "主密码错误"))
+        CoreError::common(CommonError::invalid_argument(
+            "master_password",
+            "主密码错误",
+        ))
     })?;
     key_from_slice(&dek)
 }
@@ -458,9 +465,10 @@ pub fn lock_master() {
 
 fn master_key() -> Result<[u8; 32], CoreError> {
     if let Ok(guard) = master_cache().lock()
-        && let Some(key) = *guard {
-            return Ok(key);
-        }
+        && let Some(key) = *guard
+    {
+        return Ok(key);
+    }
     Err(CoreError::common(CommonError::Internal(
         "主密码库尚未解锁：请先输入主密码".to_string(),
     )))
@@ -473,14 +481,13 @@ pub(crate) fn argon2_kek(
     t_cost: u32,
     p_cost: u32,
 ) -> Result<[u8; 32], CoreError> {
-    let params = Params::new(m_cost, t_cost, p_cost, Some(32)).map_err(|e| {
-        CoreError::common(CommonError::Internal(format!("Argon2 参数非法: {e}")))
-    })?;
+    let params = Params::new(m_cost, t_cost, p_cost, Some(32))
+        .map_err(|e| CoreError::common(CommonError::Internal(format!("Argon2 参数非法: {e}"))))?;
     let hasher = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut out = [0u8; 32];
-    hasher.hash_password_into(password.as_bytes(), salt, &mut out).map_err(|e| {
-        CoreError::common(CommonError::Internal(format!("Argon2 派生失败: {e}")))
-    })?;
+    hasher
+        .hash_password_into(password.as_bytes(), salt, &mut out)
+        .map_err(|e| CoreError::common(CommonError::Internal(format!("Argon2 派生失败: {e}"))))?;
     Ok(out)
 }
 
@@ -513,9 +520,9 @@ pub(crate) fn open(key: &[u8; 32], sealed: &[u8]) -> Result<Vec<u8>, CoreError> 
         .map_err(|e| CoreError::common(CommonError::Internal(format!("Nonce init: {e}"))))?;
     let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|e| CoreError::common(CommonError::Internal(format!("AES init: {e}"))))?;
-    cipher.decrypt(&nonce, ct).map_err(|_| {
-        CoreError::common(CommonError::Internal("解密失败（密钥不匹配）".to_string()))
-    })
+    cipher
+        .decrypt(&nonce, ct)
+        .map_err(|_| CoreError::common(CommonError::Internal("解密失败（密钥不匹配）".to_string())))
 }
 
 fn random16() -> Result<[u8; 16], CoreError> {

@@ -4,8 +4,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use editor_model::contract::exec::{ChunkSink, ExecEvent, ExecRequest, ExecService};
 use editor_model::contract::BoxFuture;
+use editor_model::contract::exec::{ChunkSink, ExecEvent, ExecRequest, ExecService};
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::lang::registry;
 use editor_model::result::{Envelope, Outcome, ResultKind, Stream, StreamChunk};
@@ -123,20 +123,28 @@ fn run_once(backend: FakeBackend) -> Vec<ExecEvent> {
 #[test]
 fn 流式后端_块按到达顺序且终态在最后() {
     let events = run_once(
-        FakeBackend::new(BackendKind::Process, Outcome::Message("done".to_string())).streaming(vec![
-            stream(Stream::Stdout, "第一行\n"),
-            stream(Stream::Stderr, "警告\n"),
-            stream(Stream::Stdout, "第三行"),
-        ]),
+        FakeBackend::new(BackendKind::Process, Outcome::Message("done".to_string())).streaming(
+            vec![
+                stream(Stream::Stdout, "第一行\n"),
+                stream(Stream::Stderr, "警告\n"),
+                stream(Stream::Stdout, "第三行"),
+            ],
+        ),
     );
 
-    assert_eq!(shapes(&events), vec!["started", "chunk", "chunk", "chunk", "finished"]);
+    assert_eq!(
+        shapes(&events),
+        vec!["started", "chunk", "chunk", "chunk", "finished"]
+    );
     assert_eq!(
         chunk_texts(&events),
         vec!["第一行\n", "警告\n", "第三行"],
         "块必须按后端写入顺序原样交出"
     );
-    let finished = events.last().and_then(ExecEvent::envelope).expect("最后一条是终态");
+    let finished = events
+        .last()
+        .and_then(ExecEvent::envelope)
+        .expect("最后一条是终态");
     assert_eq!(finished.kind(), ResultKind::Message);
     assert!(finished.elapsed_ms().is_some(), "编排侧要给终态补上耗时");
 }
@@ -152,13 +160,21 @@ fn 空串块丢弃_空行保留() {
     );
 
     assert_eq!(shapes(&events), vec!["started", "chunk", "finished"]);
-    assert_eq!(chunk_texts(&events), vec!["\n"], "空行是一次真实到达，不能当空串丢掉");
+    assert_eq!(
+        chunk_texts(&events),
+        vec!["\n"],
+        "空行是一次真实到达，不能当空串丢掉"
+    );
 }
 
 #[test]
 fn 三种后端的事件形状一致() {
     let mut sequences = Vec::new();
-    for kind in [BackendKind::Connection, BackendKind::Kernel, BackendKind::Process] {
+    for kind in [
+        BackendKind::Connection,
+        BackendKind::Kernel,
+        BackendKind::Process,
+    ] {
         let events = run_once(
             FakeBackend::new(kind, Outcome::Message("ok".to_string())).streaming(vec![
                 stream(Stream::Stdout, "首批\n"),
@@ -184,7 +200,11 @@ fn 失败也落成同一形状_且终态是错误() {
     assert_eq!(finished.kind(), ResultKind::Error);
     assert!(finished.is_failure());
     // status_line 带耗时（"编译失败 · 0 ms"）；这里只断错误正文
-    assert!(finished.status_line().starts_with("编译失败"), "{}", finished.status_line());
+    assert!(
+        finished.status_line().starts_with("编译失败"),
+        "{}",
+        finished.status_line()
+    );
     assert!(finished.elapsed_ms().is_some());
 }
 
@@ -210,7 +230,11 @@ fn 后端抄错文档与句柄时以请求为准() {
     let finished = event::finished(&document, "c1", Some(99), Ok(envelope));
     let envelope = finished.envelope().expect("是终态");
 
-    assert_eq!(envelope.document().as_str(), "doc-1", "文档以请求为准，ui 才不会找错格");
+    assert_eq!(
+        envelope.document().as_str(),
+        "doc-1",
+        "文档以请求为准，ui 才不会找错格"
+    );
     assert_eq!(envelope.handle(), "c1");
     assert_eq!(envelope.elapsed_ms(), Some(7), "后端给了耗时就保留后端的");
 }
@@ -224,7 +248,9 @@ fn 结束之后的迟到块不进事件流() {
         .retain_sink(Arc::clone(&cell));
     let runtime = ExecRuntime::new(spawner.spawner()).with_backend(Arc::new(backend));
 
-    runtime.submit(request(BackendKind::Process, "c1")).expect("应受理");
+    runtime
+        .submit(request(BackendKind::Process, "c1"))
+        .expect("应受理");
     for future in spawner.take() {
         poll_to_end(future);
     }

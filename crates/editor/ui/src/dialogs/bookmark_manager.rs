@@ -107,7 +107,9 @@ pub fn open(
         let row_children = shown.iter().map(|row| {
             let line = row.line;
             let (badge, badge_color) = match row.label.as_deref() {
-                Some(label) if !label.trim().is_empty() => (truncate_label(label, MAX_LABEL_CHARS), muted),
+                Some(label) if !label.trim().is_empty() => {
+                    (truncate_label(label, MAX_LABEL_CHARS), muted)
+                }
                 _ => ("书签".to_string(), primary),
             };
             let current = row.label.clone();
@@ -182,14 +184,8 @@ pub fn open(
         });
 
         // 搜索框与表头在**有书签时**常显：无匹配那档也要留着，否则用户无法清掉查询
-        let search_block = (!rows.is_empty()).then(|| {
-            div()
-                .v_flex()
-                .w_full()
-                .gap_0()
-                .child(search)
-                .child(header)
-        });
+        let search_block =
+            (!rows.is_empty()).then(|| div().v_flex().w_full().gap_0().child(search).child(header));
 
         let list = if rows.is_empty() {
             div()
@@ -212,18 +208,10 @@ pub fn open(
                 .debug_selector(|| "editor-dialog-editor-bookmark-no-match".to_string())
                 .child("没有匹配的书签 —— 试试行号 / 说明")
         } else {
-            div()
-                .v_flex()
-                .w_full()
-                .gap_0()
-                .children(row_children)
+            div().v_flex().w_full().gap_0().children(row_children)
         };
 
-        let body = div()
-            .v_flex()
-            .w_full()
-            .children(search_block)
-            .child(list);
+        let body = div().v_flex().w_full().children(search_block).child(list);
 
         let close = Button::new("editor-bookmark-close")
             .with_variant(ButtonVariant::Ghost)

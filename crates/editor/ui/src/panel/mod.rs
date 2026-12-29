@@ -18,18 +18,18 @@ mod lifecycle;
 mod state;
 mod view;
 
-pub use dispatch::{action_of, entries, handled_action, Entry, HANDLED};
+pub use dispatch::{Entry, HANDLED, action_of, entries, handled_action};
 pub use lifecycle::{Lifecycle, Phase, RevTrace};
-pub use state::{PanelState, DEFAULT_RESULT_HEIGHT, MIN_RESULT_HEIGHT};
+pub use state::{DEFAULT_RESULT_HEIGHT, MIN_RESULT_HEIGHT, PanelState};
 pub use view::{
     CellsRun, CloseRequestSink, CommandSink, EditorView, EditorViewEvent, HostCommand,
     HostCommandArgs, Landing,
 };
 
-use editor_model::command::{self, Place, SpecView};
-use editor_model::ids::{DocumentId, LangId};
 use editor_model::channel::ExecChannel;
+use editor_model::command::{self, Place, SpecView};
 use editor_model::doc::FileFormat;
+use editor_model::ids::{DocumentId, LangId};
 use editor_model::lang::{LangProfile, LspPolicy};
 use editor_model::limits::FileTier;
 use editor_model::readonly::ReadOnly;
@@ -657,11 +657,7 @@ impl EditorPanel {
     }
 
     /// 在某项之后切一刀，把后面的成员另起一组；返回新组 id（切不出来 → `None`）
-    pub fn split_toolbar_group(
-        &mut self,
-        group: GroupId,
-        item: ToolbarItemId,
-    ) -> Option<GroupId> {
+    pub fn split_toolbar_group(&mut self, group: GroupId, item: ToolbarItemId) -> Option<GroupId> {
         self.toolbar.split_group_after(group, item)
     }
 

@@ -18,8 +18,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use editor_model::contract::svc::{KernelInfo, KernelPort};
 use editor_model::contract::ContractError;
+use editor_model::contract::svc::{KernelInfo, KernelPort};
 use editor_model::ids::{KernelRef, LangId};
 use editor_model::session::ExecTarget;
 use rds_kernel::{KernelLanguage, KernelSpec};
@@ -83,8 +83,16 @@ impl Default for WorkbenchKernels {
 impl KernelPort for WorkbenchKernels {
     fn list(&self) -> Vec<KernelInfo> {
         self.ensure_started();
-        let specs = self.specs.lock().map(|specs| specs.clone()).unwrap_or_default();
-        specs.iter().filter(|spec| spec.ready).map(project).collect()
+        let specs = self
+            .specs
+            .lock()
+            .map(|specs| specs.clone())
+            .unwrap_or_default();
+        specs
+            .iter()
+            .filter(|spec| spec.ready)
+            .map(project)
+            .collect()
     }
 
     fn restart(&self, _kernel_id: &str) -> Result<(), ContractError> {

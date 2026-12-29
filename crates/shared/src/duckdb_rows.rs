@@ -474,7 +474,10 @@ mod tests {
     fn time64_nanoseconds_keep_all_nine_digits() {
         let got = cells(
             &["t"],
-            vec![vec![Value::Time64(TimeUnit::Nanosecond, 45_296_789_123_456)]],
+            vec![vec![Value::Time64(
+                TimeUnit::Nanosecond,
+                45_296_789_123_456,
+            )]],
         );
         assert_eq!(got[0][0].as_deref(), Some("12:34:56.789123456"));
     }
@@ -495,13 +498,16 @@ mod tests {
     fn hugeint_beyond_i64_keeps_exact_decimal() {
         let got = cells(
             &["h", "uh"],
-            vec![vec![
-                Value::HugeInt(i128::MAX),
-                Value::UHugeInt(u128::MAX),
-            ]],
+            vec![vec![Value::HugeInt(i128::MAX), Value::UHugeInt(u128::MAX)]],
         );
-        assert_eq!(got[0][0].as_deref(), Some("170141183460469231731687303715884105727"));
-        assert_eq!(got[0][1].as_deref(), Some("340282366920938463463374607431768211455"));
+        assert_eq!(
+            got[0][0].as_deref(),
+            Some("170141183460469231731687303715884105727")
+        );
+        assert_eq!(
+            got[0][1].as_deref(),
+            Some("340282366920938463463374607431768211455")
+        );
     }
 
     /// 【B4d】混合列（int 与 text 共存）不许错位 / 报错：整列文本，行数不变。
@@ -547,7 +553,10 @@ mod tests {
             time_text(TimeUnit::Nanosecond, 45_296_789_123_456),
             "12:34:56.789123456"
         );
-        assert_eq!(time_text(TimeUnit::Microsecond, 45_296_789_123), "12:34:56.789123");
+        assert_eq!(
+            time_text(TimeUnit::Microsecond, 45_296_789_123),
+            "12:34:56.789123"
+        );
     }
 
     /// 容器类型也给文本，而不是空白列。

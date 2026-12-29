@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use rds_editor_services::process::env::{
-    self, CustomEnvRow, EnvDraft, EnvError, EnvKind, BUILTIN_ENVS,
+    self, BUILTIN_ENVS, CustomEnvRow, EnvDraft, EnvError, EnvKind,
 };
 use rds_kernel::{KernelLanguage, KernelLaunch, KernelSpec};
 
@@ -52,7 +52,12 @@ fn kernelspec_python_is_preferred_over_the_ks_namespace_rule() {
     // `ks:` 条目在前、旧探测条目在后：取 `ks:`（分析单元实际跑的那个解释器）
     let specs = [
         spec("python", KernelLanguage::Python, "/usr/bin/python3", true),
-        spec("ks:python3", KernelLanguage::Python, "/venv/bin/python", true),
+        spec(
+            "ks:python3",
+            KernelLanguage::Python,
+            "/venv/bin/python",
+            true,
+        ),
     ];
     assert_eq!(
         env::python_command_from_kernelspecs(&specs).as_deref(),
@@ -63,7 +68,12 @@ fn kernelspec_python_is_preferred_over_the_ks_namespace_rule() {
 #[test]
 fn not_ready_or_empty_command_specs_are_skipped() {
     let specs = [
-        spec("ks:broken", KernelLanguage::Python, "/venv/bin/python", false),
+        spec(
+            "ks:broken",
+            KernelLanguage::Python,
+            "/venv/bin/python",
+            false,
+        ),
         spec("ks:empty", KernelLanguage::Python, "", true),
         spec("ks:good", KernelLanguage::Python, "/venv2/bin/python", true),
         spec("ks:r", KernelLanguage::R, "/usr/bin/R", true),
@@ -106,7 +116,11 @@ fn catalog_falls_back_to_py_when_python_is_a_store_stub() {
     let python = catalog.get("python").expect("内置 python");
     assert_eq!(python.command, "py");
     assert_eq!(
-        catalog.record("python").expect("内置 python").version.as_deref(),
+        catalog
+            .record("python")
+            .expect("内置 python")
+            .version
+            .as_deref(),
         Some("3.11.9")
     );
 }
@@ -117,10 +131,7 @@ fn catalog_reports_not_installed_without_probing_success() {
     let catalog = env::EnvCatalog::discover(&[], &[], &probe);
     let python = catalog.get("python").expect("内置 python");
     assert!(!python.installed, "一个都没探到就是未安装");
-    assert_eq!(
-        python.command, "python",
-        "展示命令用首个候选（不是空串）"
-    );
+    assert_eq!(python.command, "python", "展示命令用首个候选（不是空串）");
     assert_eq!(catalog.resolve("python"), None, "未安装不能解析成命令");
     assert!(catalog.installed_builtins().is_empty());
 }
@@ -170,7 +181,10 @@ fn add_custom_validates_name_command_and_id() {
         command: "python3".to_string(),
         args: Vec::new(),
     };
-    assert_eq!(catalog.add_custom("custom-a", &draft, &probe), Err(EnvError::EmptyName));
+    assert_eq!(
+        catalog.add_custom("custom-a", &draft, &probe),
+        Err(EnvError::EmptyName)
+    );
 
     let draft = EnvDraft {
         name: "venv".to_string(),
@@ -178,7 +192,10 @@ fn add_custom_validates_name_command_and_id() {
         command: "  ".to_string(),
         args: Vec::new(),
     };
-    assert_eq!(catalog.add_custom("custom-a", &draft, &probe), Err(EnvError::EmptyCommand));
+    assert_eq!(
+        catalog.add_custom("custom-a", &draft, &probe),
+        Err(EnvError::EmptyCommand)
+    );
 
     let draft = EnvDraft {
         name: "venv".to_string(),
@@ -186,7 +203,9 @@ fn add_custom_validates_name_command_and_id() {
         command: "python3".to_string(),
         args: Vec::new(),
     };
-    let record = catalog.add_custom("custom-a", &draft, &probe).expect("新增");
+    let record = catalog
+        .add_custom("custom-a", &draft, &probe)
+        .expect("新增");
     assert_eq!(record.label, "venv");
     assert!(record.installed());
     assert_eq!(
@@ -227,7 +246,9 @@ fn update_reprobes_and_remove_clears_resolution() {
         command: "python3".to_string(),
         args: Vec::new(),
     };
-    catalog.add_custom("custom-a", &draft, &probe).expect("新增");
+    catalog
+        .add_custom("custom-a", &draft, &probe)
+        .expect("新增");
     assert_eq!(
         catalog.record("custom-a").expect("在").version.as_deref(),
         Some("3.12.1")
@@ -237,7 +258,9 @@ fn update_reprobes_and_remove_clears_resolution() {
         command: "python3.9".to_string(),
         ..draft
     };
-    let record = catalog.update_custom("custom-a", &changed, &probe).expect("更新");
+    let record = catalog
+        .update_custom("custom-a", &changed, &probe)
+        .expect("更新");
     assert_eq!(
         record.version.as_deref(),
         Some("3.9.18"),

@@ -324,9 +324,10 @@ pub fn create(input: CreateProjectInput) -> Result<ProjectSummary, String> {
     // `sample_drafts` 以前是死字段（只存不用）：现在真正落地成草稿箱里的一份草稿。
     // 失败不阻断创建（示例草稿只是开箱体验，缺了也能用）。
     if input.sample_drafts
-        && let Err(e) = ensure_sample_draft(&input.path) {
-            tracing::warn!("写入示例草稿失败：{e}");
-        }
+        && let Err(e) = ensure_sample_draft(&input.path)
+    {
+        tracing::warn!("写入示例草稿失败：{e}");
+    }
     if input.description.is_some() {
         // ProjectStore::create 后补写描述（保持单一写入入口）。
         // 失败不阻断创建，仅记录。
@@ -446,8 +447,8 @@ pub fn ensure_sample_data(root: &Path) -> Result<(), String> {
     std::fs::create_dir_all(&data).map_err(|e| format!("创建示例数据目录失败: {e}"))?;
 
     let sqlite_path = data.join(SAMPLE_SQLITE_FILE);
-    let sqlite =
-        rusqlite::Connection::open(&sqlite_path).map_err(|e| format!("打开示例 SQLite 失败: {e}"))?;
+    let sqlite = rusqlite::Connection::open(&sqlite_path)
+        .map_err(|e| format!("打开示例 SQLite 失败: {e}"))?;
     sqlite
         .execute_batch(SAMPLE_SQLITE_SQL)
         .map_err(|e| format!("写入示例 SQLite 失败: {e}"))?;
@@ -462,7 +463,9 @@ pub fn ensure_sample_data(root: &Path) -> Result<(), String> {
 /// - 登记后再登记成项目源（`analysis_sources`），源段可直接用。
 pub fn ensure_sample_connections(root: &Path) -> Result<(), String> {
     use engine::persistence::ProjectDatabaseManager;
-    use engine::persistence::project_connection_store::{ProjectConnection, ProjectConnectionStore};
+    use engine::persistence::project_connection_store::{
+        ProjectConnection, ProjectConnectionStore,
+    };
 
     let path = root.join("data").join(SAMPLE_SQLITE_FILE);
     if !path.is_file() {
@@ -517,7 +520,8 @@ pub fn ensure_sample_connections(root: &Path) -> Result<(), String> {
 
     // 登记成项目源（`analysis_sources`）：源段直接可用、别名稳定。
     // 登记只是意图；挂载与否是会话事实。幂等（已登记就不重复写），失败只记日志。
-    if let Err(e) = engine::analysis::registration::ensure_conn_registered(root, SAMPLE_SQLITE_CONN, name)
+    if let Err(e) =
+        engine::analysis::registration::ensure_conn_registered(root, SAMPLE_SQLITE_CONN, name)
     {
         tracing::warn!("示例连接「{name}」登记为项目源失败：{e}");
     }
@@ -535,9 +539,10 @@ pub fn ensure_sample_draft(root: &Path) -> Result<(), String> {
         return Ok(());
     }
     if let Some(parent) = draft.parent()
-        && let Err(e) = std::fs::create_dir_all(parent) {
-            return Err(format!("创建草稿箱目录失败: {e}"));
-        }
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        return Err(format!("创建草稿箱目录失败: {e}"));
+    }
     std::fs::write(&draft, SAMPLE_DRAFT_SQL).map_err(|e| format!("写入示例草稿失败: {e}"))
 }
 

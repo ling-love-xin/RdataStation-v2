@@ -452,7 +452,13 @@ fn icon_cell(icon: Option<IconName>, muted: Hsla) -> AnyElement {
 }
 
 /// 一行：组行（带成员）或独立项行；点击一律折成一次 [`ToolbarOp`] 交回调用方
-fn row_view<I, C, O>(config: CustomizeConfig, row: Row<I>, icon: &C, on_op: &O, muted: Hsla) -> AnyElement
+fn row_view<I, C, O>(
+    config: CustomizeConfig,
+    row: Row<I>,
+    icon: &C,
+    on_op: &O,
+    muted: Hsla,
+) -> AnyElement
 where
     I: ToolbarItem,
     C: Fn(I) -> Option<IconName>,
@@ -605,7 +611,13 @@ where
         .pl_3()
         .child(icon_cell(icon(item.id), muted))
         .child(text)
-        .child(eye_toggle(config, item.id, item.visible, item.fixed, on_op.clone()));
+        .child(eye_toggle(
+            config,
+            item.id,
+            item.visible,
+            item.fixed,
+            on_op.clone(),
+        ));
     el.child(more_button(
         config,
         format!("more-item-{:?}", item.id),
@@ -772,18 +784,14 @@ where
                                 },
                             )),
                     )
-                    .item(
-                        PopupMenuItem::new("往后")
-                            .disabled(last)
-                            .on_click(dispatch(
-                                &on_op,
-                                ToolbarOp::MoveItem {
-                                    group,
-                                    id: item.id,
-                                    step: Step::Next,
-                                },
-                            )),
-                    )
+                    .item(PopupMenuItem::new("往后").disabled(last).on_click(dispatch(
+                        &on_op,
+                        ToolbarOp::MoveItem {
+                            group,
+                            id: item.id,
+                            step: Step::Next,
+                        },
+                    )))
                     .item(
                         PopupMenuItem::new("移到最前")
                             .disabled(first)
@@ -835,17 +843,13 @@ where
                                 },
                             )),
                     )
-                    .item(
-                        PopupMenuItem::new("往后")
-                            .disabled(last)
-                            .on_click(dispatch(
-                                &on_op,
-                                ToolbarOp::MoveNode {
-                                    node,
-                                    step: Step::Next,
-                                },
-                            )),
-                    )
+                    .item(PopupMenuItem::new("往后").disabled(last).on_click(dispatch(
+                        &on_op,
+                        ToolbarOp::MoveNode {
+                            node,
+                            step: Step::Next,
+                        },
+                    )))
                     .item(
                         PopupMenuItem::new("移到最前")
                             .disabled(first)
@@ -870,10 +874,8 @@ where
                     );
                 if let Some(current) = item.side {
                     menu = menu.item(PopupMenuItem::Separator).item(
-                        PopupMenuItem::new(flip_label(current)).on_click(dispatch(
-                            &on_op,
-                            ToolbarOp::Flip { node },
-                        )),
+                        PopupMenuItem::new(flip_label(current))
+                            .on_click(dispatch(&on_op, ToolbarOp::Flip { node })),
                     );
                 }
             }
@@ -914,17 +916,13 @@ where
                         },
                     )),
             )
-            .item(
-                PopupMenuItem::new("往后")
-                    .disabled(last)
-                    .on_click(dispatch(
-                        &on_op,
-                        ToolbarOp::MoveNode {
-                            node,
-                            step: Step::Next,
-                        },
-                    )),
-            )
+            .item(PopupMenuItem::new("往后").disabled(last).on_click(dispatch(
+                &on_op,
+                ToolbarOp::MoveNode {
+                    node,
+                    step: Step::Next,
+                },
+            )))
             .item(
                 PopupMenuItem::new("移到最前")
                     .disabled(first)
@@ -1015,7 +1013,10 @@ where
         .disabled(checked || blocked)
         .on_click(dispatch(
             on_op,
-            ToolbarOp::SetGroupRender { group, render: value },
+            ToolbarOp::SetGroupRender {
+                group,
+                render: value,
+            },
         ))
 }
 
@@ -1151,10 +1152,7 @@ mod tests {
         // 面板 / 行 / 行内控件的 id 全由前缀拼出：一旦某处手写 format，selector 就会漂移。
         let config = config("demo-toolbar-customize", None);
         assert_eq!(config.id("panel").as_ref(), "demo-toolbar-customize-panel");
-        assert_eq!(
-            config.id("list").as_ref(),
-            "demo-toolbar-customize-list"
-        );
+        assert_eq!(config.id("list").as_ref(), "demo-toolbar-customize-list");
         assert_eq!(
             config.id("menu-more-item-Demo").as_ref(),
             "demo-toolbar-customize-menu-more-item-Demo"
@@ -1221,10 +1219,7 @@ mod tests {
         for row in rows {
             match row {
                 Row::Group {
-                    side,
-                    head,
-                    items,
-                    ..
+                    side, head, items, ..
                 } => {
                     assert!(
                         items.iter().all(|item| item.side.is_none()),

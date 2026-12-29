@@ -7,8 +7,8 @@
 //! - **场景**是容器（类比 schema），只持有「引用哪些表」；
 //! - **关系**是子表列 `dependency` 上的派生视图，只在生成时算取值范围，落库不建外键。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl MockPanel {
     // ==================== 工作集：表 ====================
@@ -295,7 +295,9 @@ impl MockPanel {
             .iter()
             .any(|scene| Some(scene.id) != except && scene.name == name)
         {
-            return Err(format!("已经有叫「{name}」的场景：场景名同时是 schema 名，不能重名"));
+            return Err(format!(
+                "已经有叫「{name}」的场景：场景名同时是 schema 名，不能重名"
+            ));
         }
         Ok(name.to_string())
     }
@@ -462,10 +464,7 @@ impl MockPanel {
                 seed: table.seed,
                 locale: table.locale.clone().unwrap_or_else(|| scene_locale.clone()),
             };
-            match self
-                .table_by_name(&table.name)
-                .map(|existing| existing.id)
-            {
+            match self.table_by_name(&table.name).map(|existing| existing.id) {
                 // 复用同名表：列与选项整体覆盖，结果作废（临时表还是上一套的）
                 Some(id) => {
                     if let Some(entry) = self.table_mut(id) {

@@ -50,7 +50,6 @@ pub(crate) mod schema;
 pub(crate) mod set;
 pub(crate) mod table;
 
-use shared::i18n::tr;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ColorName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -60,6 +59,7 @@ use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size, Theme};
 use gpui_kit::*;
+use shared::i18n::tr;
 
 use crate::insight_view::InsightView;
 use crate::model::{ColumnKind, PanelTab};

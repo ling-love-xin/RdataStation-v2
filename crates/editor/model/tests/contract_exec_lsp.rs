@@ -1,4 +1,4 @@
-﻿// 责任: editor-model 的 L1 单测（执行与语言服务契约：错误、请求/句柄/计划、事件、trait object、LSP 状态）。
+// 责任: editor-model 的 L1 单测（执行与语言服务契约：错误、请求/句柄/计划、事件、trait object、LSP 状态）。
 
 use std::sync::Mutex;
 
@@ -6,8 +6,8 @@ use rds_editor_model::contract::exec::{
     ChunkSink, ExecBackend, ExecEvent, ExecHandle, ExecPlan, ExecRequest, ExecService,
 };
 use rds_editor_model::contract::lsp::{
-    CompletionItem, CompletionKind, CompletionList, HoverInfo, LspPosition, LspService,
-    LspSession, LspStatus, ServerCaps, Signature, SignatureHelp,
+    CompletionItem, CompletionKind, CompletionList, HoverInfo, LspPosition, LspService, LspSession,
+    LspStatus, ServerCaps, Signature, SignatureHelp,
 };
 use rds_editor_model::contract::{BoxFuture, ContractError};
 use rds_editor_model::ids::{ConnRef, DocumentId, LangId};
@@ -60,7 +60,10 @@ fn contract_errors_say_whether_a_retry_is_worth_it() {
     assert_eq!(flaky.message(), "连接被重置");
 
     assert_eq!(ContractError::from("x"), ContractError::new("x"));
-    assert_eq!(ContractError::from(String::from("y")), ContractError::new("y"));
+    assert_eq!(
+        ContractError::from(String::from("y")),
+        ContractError::new("y")
+    );
 }
 
 #[test]
@@ -209,10 +212,12 @@ fn service_contract_delivers_only_new_events() {
     let service: Box<dyn ExecService> = Box::new(FakeService {
         queue: Mutex::new(Vec::new()),
     });
-    assert!(service
-        .submit(request("select 1"))
-        .expect("非空可提交")
-        .is_immediate());
+    assert!(
+        service
+            .submit(request("select 1"))
+            .expect("非空可提交")
+            .is_immediate()
+    );
     assert!(service.is_busy());
 
     let events = service.drain();
@@ -243,11 +248,13 @@ fn lsp_status_is_a_displayable_state_not_a_boolean() {
         "已降级：找不到 jedi"
     );
     assert!(!LspStatus::Off.is_ready(), "Off 不是就绪");
-    assert!(LspStatus::Ready(ServerCaps {
-        completion: true,
-        ..ServerCaps::NONE
-    })
-    .is_ready());
+    assert!(
+        LspStatus::Ready(ServerCaps {
+            completion: true,
+            ..ServerCaps::NONE
+        })
+        .is_ready()
+    );
     assert!(
         !LspStatus::Ready(ServerCaps::NONE).is_ready(),
         "握手说啥都不支持 = 不算就绪"

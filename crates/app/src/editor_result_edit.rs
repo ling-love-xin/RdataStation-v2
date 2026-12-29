@@ -19,14 +19,13 @@
 
 use editor_model::channel::ExecChannel;
 use editor_model::ids::DocumentId;
-use result_panel::changes::{row_copy_changes, CellChange};
-use result_panel::export::{table_from_sql, RowKey};
+use result_panel::changes::{CellChange, row_copy_changes};
+use result_panel::export::{RowKey, table_from_sql};
 use result_panel::rowset::{LocalRow, RowOp, RowRef};
 use result_panel::store::ResultStore;
 
 /// 判据输入（宿主每次投影前重算；都是渲染路径上现成的快照，不做 I/O）
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EditInputs {
     /// 这份结果是在哪一档通道上跑出来的
     pub channel: ExecChannel,
@@ -41,7 +40,6 @@ pub struct EditInputs {
     /// 「连接只读但编辑器可写」这种合法组合变成写库事故。
     pub connection_read_only: bool,
 }
-
 
 impl EditInputs {
     pub fn new(channel: ExecChannel) -> Self {
@@ -266,7 +264,8 @@ pub fn undo_edit(store: &mut ResultStore, document: &DocumentId) -> bool {
         return false;
     };
     match op {
-        RowOp::InsertLocal { local_id, .. } | RowOp::DuplicateLocal { local_id, .. } => {            store.mutate_local_rows(document, active, |set| {
+        RowOp::InsertLocal { local_id, .. } | RowOp::DuplicateLocal { local_id, .. } => {
+            store.mutate_local_rows(document, active, |set| {
                 set.remove_local(local_id);
             });
         }

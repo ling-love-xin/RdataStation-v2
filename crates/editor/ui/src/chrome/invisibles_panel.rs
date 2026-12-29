@@ -101,7 +101,15 @@ impl Render for InvisiblesForm {
         // 空格 / 制表符那行不是 `HiddenKind`（它归内核），单独参与筛选
         let whitespace_hit = hit(
             &query,
-            &["空格 / 制表符", "空格", "制表符", "space", "tab", "u+0020", "u+0009"],
+            &[
+                "空格 / 制表符",
+                "空格",
+                "制表符",
+                "space",
+                "tab",
+                "u+0020",
+                "u+0009",
+            ],
         );
         let kind_hits: Vec<HiddenKind> = HiddenKind::ALL
             .into_iter()
@@ -154,16 +162,11 @@ impl Render for InvisiblesForm {
         }
 
         if !kind_hits.is_empty() {
-            panel = panel.child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(format!(
-                        "换行与隐藏字符（已开 {}/{} 档）",
-                        state.hidden_count(),
-                        HiddenKind::COUNT
-                    )),
-            );
+            panel = panel.child(div().text_xs().text_color(muted).child(format!(
+                "换行与隐藏字符（已开 {}/{} 档）",
+                state.hidden_count(),
+                HiddenKind::COUNT
+            )));
             for kind in kind_hits {
                 panel = panel.child(kind_row(
                     &format!("invis-{}", kind.id()),
@@ -175,50 +178,49 @@ impl Render for InvisiblesForm {
                     {
                         let target = target.clone();
                         move |on, _window, cx| {
-                            target
-                                .update(cx, |view, view_cx| view.set_hidden_kind(kind, on, view_cx));
+                            target.update(cx, |view, view_cx| {
+                                view.set_hidden_kind(kind, on, view_cx)
+                            });
                         }
                     },
                 ));
             }
         }
 
-        panel
-            .child(Separator::horizontal())
-            .child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("invis-all-on")
-                            .with_variant(ButtonVariant::Ghost)
-                            .small()
-                            .label("全部开启")
-                            .on_click(cx.listener(|form, _, window, cx| {
-                                let target = form.target.clone();
-                                target.update(cx, |view, view_cx| {
-                                    view.set_show_whitespaces(true, window, view_cx);
-                                    view.set_all_hidden(true, view_cx);
-                                });
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("invis-all-off")
-                            .with_variant(ButtonVariant::Ghost)
-                            .small()
-                            .label("全部关闭")
-                            .on_click(cx.listener(|form, _, window, cx| {
-                                let target = form.target.clone();
-                                target.update(cx, |view, view_cx| {
-                                    view.set_show_whitespaces(false, window, view_cx);
-                                    view.set_all_hidden(false, view_cx);
-                                });
-                                cx.notify();
-                            })),
-                    ),
-            )
+        panel.child(Separator::horizontal()).child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Button::new("invis-all-on")
+                        .with_variant(ButtonVariant::Ghost)
+                        .small()
+                        .label("全部开启")
+                        .on_click(cx.listener(|form, _, window, cx| {
+                            let target = form.target.clone();
+                            target.update(cx, |view, view_cx| {
+                                view.set_show_whitespaces(true, window, view_cx);
+                                view.set_all_hidden(true, view_cx);
+                            });
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("invis-all-off")
+                        .with_variant(ButtonVariant::Ghost)
+                        .small()
+                        .label("全部关闭")
+                        .on_click(cx.listener(|form, _, window, cx| {
+                            let target = form.target.clone();
+                            target.update(cx, |view, view_cx| {
+                                view.set_show_whitespaces(false, window, view_cx);
+                                view.set_all_hidden(false, view_cx);
+                            });
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 }
 

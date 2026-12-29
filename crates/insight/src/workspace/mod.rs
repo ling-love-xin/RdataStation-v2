@@ -45,10 +45,9 @@ use workbench_shell::panel_toolbar::PanelToolbar;
 
 use crate::insight_view::{InsightEvent, InsightView};
 use crate::model::{
-    ColumnCheckState, ColumnChecker, ColumnKind, InsightPanelState, InsightSetEntry,
-    InsightTarget, MultiResultView, NULL_RATE_NOTE, TableColumnView,
-    TableProfileView, fmt_int, fmt_num, fmt_pct, fmt_rows, kurt_direction, normality_judge,
-    skew_direction,
+    ColumnCheckState, ColumnChecker, ColumnKind, InsightPanelState, InsightSetEntry, InsightTarget,
+    MultiResultView, NULL_RATE_NOTE, TableColumnView, TableProfileView, fmt_int, fmt_num, fmt_pct,
+    fmt_rows, kurt_direction, normality_judge, skew_direction,
 };
 use crate::ui;
 pub(crate) mod view;
@@ -57,8 +56,8 @@ use crate::workspace::view::{error_block, skeleton};
 mod types;
 pub use types::*;
 
-mod tab_strip;
 mod actions;
+mod tab_strip;
 
 // 以下类型已搬 types.rs：
 // - WorkspaceMode
@@ -103,7 +102,9 @@ fn target_key(t: &InsightTarget) -> String {
         ),
         // 多源目标整体是一个身份：切标签页不算换目标（否则每次切都往集合里插一条）
         InsightTarget::SourceTables {
-            sources, table_name, ..
+            sources,
+            table_name,
+            ..
         } => format!(
             "srctables:{}:{table_name}",
             sources
@@ -419,12 +420,12 @@ mod toolbar;
 // 自由函数 re-export：供各渲染子模块 `use super::*` 取用（跨模块可见性）
 // 仅 re-export 有跨模块消费的自由函数；compare_row/compare_table_header/explore_missing_weight/escape_md
 // 均只在定义模块内部使用，无需上提。
+pub use dock::focus_insight_workspace_tab;
 pub(crate) use helpers::{
     col_explore_score, column_checkers, dist_bars, divider, note_line, panel_box, pulse_dot,
     step_dot, summary_card, zone_note, zone_rows_grouped,
 };
 pub(crate) use markdown::{dist_text_bars, render_markdown_report, render_multi_result};
-pub use dock::focus_insight_workspace_tab;
 
 #[cfg(test)]
 mod tests {

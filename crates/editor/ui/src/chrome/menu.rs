@@ -45,7 +45,9 @@ impl MenuModel {
 
     /// 全部项（顺序 = 节顺序 + 节内顺序；用于"无遗漏"断言与命令面板取数）
     pub fn items(&self) -> impl Iterator<Item = &Item> {
-        self.sections.iter().flat_map(|section| section.items.iter())
+        self.sections
+            .iter()
+            .flat_map(|section| section.items.iter())
     }
 
     pub fn find(&self, id: CommandId) -> Option<&Item> {

@@ -224,10 +224,7 @@ mod tests {
     }
 
     fn tempdir() -> PathBuf {
-        let base = std::env::temp_dir().join(format!(
-            "rds-secret-store-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let base = std::env::temp_dir().join(format!("rds-secret-store-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&base).unwrap();
         base
     }

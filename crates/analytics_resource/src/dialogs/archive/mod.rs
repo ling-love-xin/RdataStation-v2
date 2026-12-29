@@ -159,7 +159,8 @@ pub fn build_inputs(
     }
     let alias = cx.new(|cx| InputState::new(window, cx).placeholder(tr("别名（可空）")));
 
-    let assertion_metric = cx.new(|cx| InputState::new(window, cx).placeholder(tr("指标名（选填）")));
+    let assertion_metric =
+        cx.new(|cx| InputState::new(window, cx).placeholder(tr("指标名（选填）")));
     let assertion_definition =
         cx.new(|cx| InputState::new(window, cx).placeholder(tr("口径定义（选填）")));
     let assertion_window =

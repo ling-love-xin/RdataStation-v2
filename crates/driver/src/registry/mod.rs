@@ -297,9 +297,10 @@ impl DriverRegistry {
     /// 清空所有注册的驱动
     pub fn clear() {
         if let Some(registry) = DRIVER_REGISTRY.get()
-            && let Ok(mut reg) = registry.write() {
-                reg.clear();
-            }
+            && let Ok(mut reg) = registry.write()
+        {
+            reg.clear();
+        }
     }
 }
 
@@ -437,7 +438,8 @@ mod tests {
         assert!(report.is_fallback(), "内核不注册 id 'mysql'，应当回退");
         assert_eq!(report.resolved, "mysql_native");
         assert_eq!(
-            factory.descriptor().id, "mysql_native",
+            factory.descriptor().id,
+            "mysql_native",
             "报告里的 resolved 必须与工厂自述一致"
         );
 

@@ -17,13 +17,12 @@ use engine::duckdb::file_source::{
     TRY_LIMIT,
 };
 use gpui_kit::base::{Disableable as _, StyledExt as _};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Icon;
 use gpui_kit::component::Theme;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::Icon;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::list::ListItem;
@@ -34,7 +33,12 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Sizable as _, Size};
-use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rems,
+};
 use shared::i18n::{tr, tr_dyn};
 
 use super::state::{Compose, ComposeTab, SourceKind, Step, Wizard, root_tail};
@@ -160,7 +164,9 @@ pub(super) fn kind_step(
             SourceKind::Database => (
                 gpui_kit::assets::IconName::Database,
                 tr("把连接里的一个库挂成 catalog，\"别名\".schema.表 直接可查。"),
-                tr("能不能挂看引擎扩展：pg / mysql_scanner / sqlite / duckdb 可直接挂；oracle 只能查、不能挂。"),
+                tr(
+                    "能不能挂看引擎扩展：pg / mysql_scanner / sqlite / duckdb 可直接挂；oracle 只能查、不能挂。",
+                ),
             ),
             SourceKind::File => (
                 gpui_kit::assets::IconName::Folder,
@@ -194,15 +200,11 @@ pub(super) fn kind_step(
                         .w_full()
                         .items_center()
                         .gap_2()
-                        .child(
-                            Icon::new(icon)
-                                .small()
-                                .text_color(if picked {
-                                    theme.colors.primary
-                                } else {
-                                    theme.colors.muted_foreground
-                                }),
-                        )
+                        .child(Icon::new(icon).small().text_color(if picked {
+                            theme.colors.primary
+                        } else {
+                            theme.colors.muted_foreground
+                        }))
                         .child(
                             Radio::new(radio_id)
                                 .checked(picked)
@@ -501,12 +503,22 @@ pub(super) fn file_step(
     );
 
     // ---------- 扫描结果 ----------
-    column = column.child(scan_section(wizard, theme, shared.clone(), state.clone(), name));
+    column = column.child(scan_section(
+        wizard,
+        theme,
+        shared.clone(),
+        state.clone(),
+        name,
+    ));
 
     // ---------- 建在哪 ----------
     // 源名 = 面板上那个源节点的显示名；schema = 这个源的对象落点。
     // 两块装进同一张卡（左名字 / 右落点，竖线分隔），各留一行极短注脚——说明不占版面。
-    column = column.child(section_title(theme, "建在哪", "一个源一个 schema，整建整删"));
+    column = column.child(section_title(
+        theme,
+        "建在哪",
+        "一个源一个 schema，整建整删",
+    ));
     let schema_pick = {
         let input_pick = schemas_input.clone();
         let shared_pick = shared.clone();
@@ -522,31 +534,29 @@ pub(super) fn file_step(
                 let shared_new = shared_pick.clone();
                 let state_new = state_pick.clone();
                 // 第一项永远是「新建」：清空输入框 = 回到按源名派生
-                let mut menu = menu.item(
-                    PopupMenuItem::new(tr("新建（按源名）")).on_click(move |_, window, cx| {
+                let mut menu = menu.item(PopupMenuItem::new(tr("新建（按源名）")).on_click(
+                    move |_, window, cx| {
                         input_new.update(cx, |input, cx| input.set_value("", window, cx));
                         state_new.borrow_mut().pin_schema("");
                         shared_new.notify_host(cx);
-                    }),
-                );
+                    },
+                ));
                 for schema in &taken {
                     let input_use = input_pick.clone();
                     let shared_use = shared_pick.clone();
                     let state_use = state_pick.clone();
                     let value = schema.clone();
                     let label = schema.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(SharedString::from(label)).on_click(
-                            move |_, window, cx| {
-                                let value_in = value.clone();
-                                input_use.update(cx, |input, cx| {
-                                    input.set_value(value_in.clone(), window, cx)
-                                });
-                                state_use.borrow_mut().pin_schema(&value);
-                                shared_use.notify_host(cx);
-                            },
-                        ),
-                    );
+                    menu = menu.item(PopupMenuItem::new(SharedString::from(label)).on_click(
+                        move |_, window, cx| {
+                            let value_in = value.clone();
+                            input_use.update(cx, |input, cx| {
+                                input.set_value(value_in.clone(), window, cx)
+                            });
+                            state_use.borrow_mut().pin_schema(&value);
+                            shared_use.notify_host(cx);
+                        },
+                    ));
                 }
                 menu
             })
@@ -850,12 +860,7 @@ fn group_table(
         ));
         // 自定义编排的组在下面展开一块摘要（原型 `#csvGroups`）：单元清单 + 其他池怎么落地
         if group.shape == Shape::Units && !group.files.is_empty() {
-            table = table.child(units_summary(
-                &group,
-                theme,
-                shared.clone(),
-                state.clone(),
-            ));
+            table = table.child(units_summary(&group, theme, shared.clone(), state.clone()));
         }
     }
     // 行与表头直接交给 `scan_section` 的整卡（表身不再自己描边，避免卡里套卡）
@@ -897,10 +902,7 @@ fn units_summary(
                 .child(
                     div()
                         .text_color(theme.colors.muted_foreground)
-                        .child(SharedString::from(format!(
-                            "{} 个文件",
-                            unit.files.len()
-                        ))),
+                        .child(SharedString::from(format!("{} 个文件", unit.files.len()))),
                 )
                 .child(
                     div()
@@ -936,7 +938,10 @@ fn units_summary(
 
     let mut pool = div().h_flex().w_full().items_center().gap_2().text_xs();
     pool = pool
-        .child(SharedString::from(format!("其他 {} 个", group.pool().len())))
+        .child(SharedString::from(format!(
+            "其他 {} 个",
+            group.pool().len()
+        )))
         .child(div().flex_1());
     for (mode, label) in [
         (PoolMode::PerFile, "每文件一表"),
@@ -1084,13 +1089,7 @@ fn group_row(
         .when(scanned == 0, |this| this.opacity(0.55))
         .when(scanned > 0, |this| {
             this.cursor_pointer().on_click(move |_, window, cx| {
-                open_pick_files_dialog(
-                    shared_files.clone(),
-                    state_files.clone(),
-                    kind,
-                    window,
-                    cx,
-                );
+                open_pick_files_dialog(shared_files.clone(), state_files.clone(), kind, window, cx);
             })
         });
     row = row.child(fcount);
@@ -1140,7 +1139,12 @@ fn group_row(
     }
 
     // 形态：同样是下拉；csv 多一项「自定义编排…」——选它不是切形态，是开门进二级弹窗。
-    let mut shapes = div().h_flex().w(px(168.0)).flex_none().items_center().gap_2();
+    let mut shapes = div()
+        .h_flex()
+        .w(px(168.0))
+        .flex_none()
+        .items_center()
+        .gap_2();
     if non_data {
         let shared_flag = shared.clone();
         let state_flag = state.clone();
@@ -1276,7 +1280,10 @@ fn group_row(
     } else if produced == 0 {
         ("—".to_string(), theme.colors.muted_foreground)
     } else {
-        (format!("{produced} 张 · {form_short}"), theme.colors.primary)
+        (
+            format!("{produced} 张 · {form_short}"),
+            theme.colors.primary,
+        )
     };
     row = row.child(
         div()
@@ -1358,9 +1365,7 @@ fn estimate_line(wizard: &Wizard, report: &ScanReport, theme: &Theme) -> impl In
         .text_size(px(10.5))
         .text_color(theme.colors.muted_foreground)
         .child(tr("合计"))
-        .child(
-            mono(report.file_count().to_string()).text_color(theme.colors.foreground),
-        )
+        .child(mono(report.file_count().to_string()).text_color(theme.colors.foreground))
         .child(tr("个文件 · 已选"))
         .child(mono(wizard.selected_files().to_string()).text_color(theme.colors.foreground))
         .child(tr("· 预计"))
@@ -1368,9 +1373,7 @@ fn estimate_line(wizard: &Wizard, report: &ScanReport, theme: &Theme) -> impl In
         .child(tr("张 · 物化"))
         .child(mono(wizard.materialized_objects().to_string()).text_color(theme.colors.info))
         .child(tr("张 · 不读"))
-        .child(
-            mono(wizard.unselected_files().to_string()).text_color(theme.colors.foreground),
-        )
+        .child(mono(wizard.unselected_files().to_string()).text_color(theme.colors.foreground))
         .child(tr("个"))
 }
 
@@ -1539,7 +1542,9 @@ pub(super) fn db_step(
             div()
                 .text_xs()
                 .text_color(theme.colors.muted_foreground)
-                .child(tr("还没有连接：先在左侧连接对话框里建一条（或连一次让它被记住）。")),
+                .child(tr(
+                    "还没有连接：先在左侧连接对话框里建一条（或连一次让它被记住）。",
+                )),
         );
     }
 
@@ -1558,7 +1563,10 @@ pub(super) fn db_step(
         let picked = wizard.db().is_some_and(|db| db.conn_id == item.id);
 
         let status = match (ability.as_ref(), gate) {
-            (None, _) => ("只能查 · 不能挂（这类源没有对应的 DuckDB 扩展）", theme.colors.muted_foreground),
+            (None, _) => (
+                "只能查 · 不能挂（这类源没有对应的 DuckDB 扩展）",
+                theme.colors.muted_foreground,
+            ),
             (Some((_, _)), Some(true)) => ("可挂 · 本项目已启用", theme.colors.success),
             (Some((_, _)), Some(false)) | (Some(_), None) => (
                 "可挂，但本项目未启用该能力：挂载时会拦一下，可一键启用",
@@ -1587,7 +1595,11 @@ pub(super) fn db_step(
         let endpoint_pick = endpoint.clone();
         let default_alias = {
             let slug = engine::duckdb::file_source::slug(&item.name);
-            if slug.is_empty() { "src_db".to_string() } else { slug }
+            if slug.is_empty() {
+                "src_db".to_string()
+            } else {
+                slug
+            }
         };
         // 右侧结论 pill（原型 `.pill.ok / .pill.warn`）：能不能挂一眼可见
         let pill = match (ability.as_ref(), gate) {
@@ -1595,10 +1607,7 @@ pub(super) fn db_step(
                 .small()
                 .rounded_full()
                 .child(tr("只能查 · 不能挂")),
-            (Some(_), Some(true)) => Tag::success()
-                .small()
-                .rounded_full()
-                .child(tr("可直接挂")),
+            (Some(_), Some(true)) => Tag::success().small().rounded_full().child(tr("可直接挂")),
             _ => Tag::warning()
                 .small()
                 .rounded_full()
@@ -1672,13 +1681,13 @@ pub(super) fn db_step(
                     } else {
                         theme.colors.muted_foreground
                     })
-                    .child(tr(if item.connected { "已连接" } else { "未连接（挂载时用已保存凭据）" })),
+                    .child(tr(if item.connected {
+                        "已连接"
+                    } else {
+                        "未连接（挂载时用已保存凭据）"
+                    })),
             )
-            .child(
-                div()
-                    .text_color(status.1)
-                    .child(tr(status.0)),
-            );
+            .child(div().text_color(status.1).child(tr(status.0)));
         meta = meta.child(div().flex_1());
         row = row.child(meta);
         list = list.child(row);
@@ -1696,7 +1705,9 @@ pub(super) fn db_step(
         div()
             .text_xs()
             .text_color(theme.colors.muted_foreground)
-            .child(tr("这个清单只影响面板可见性：DuckDB 的 ATTACH 按整库挂载，不能按 schema 裁剪。")),
+            .child(tr(
+                "这个清单只影响面板可见性：DuckDB 的 ATTACH 按整库挂载，不能按 schema 裁剪。",
+            )),
     );
 
     column = column.child(section_title(theme, "catalog 别名", "唯一 · 可改"));
@@ -1827,9 +1838,11 @@ pub(super) fn ensure_map_inputs(
             continue;
         }
         let input = match placeholder {
-            Some(placeholder) => {
-                cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
-            }
+            Some(placeholder) => cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .default_value(value)
+            }),
             None => cx.new(|cx| InputState::new(window, cx).default_value(value)),
         };
         inputs.borrow_mut().insert(key, input);
@@ -1878,50 +1891,54 @@ pub(super) fn mapping_step(
         .gap_3()
         .overflow_hidden()
         .child(map_stages(wizard, theme, shared.clone(), state.clone()))
-        .child(div().v_flex().w_full().flex_1().min_h(px(0.0)).child(
-            h_resizable("add-source-map-split")
-                .child(
-                    resizable_panel()
-                        .size(px(200.0))
-                        .size_range(px(150.0)..px(380.0))
-                        .child(map_target_rail(
-                            wizard,
-                            theme,
-                            shared.clone(),
-                            state.clone(),
-                        )),
-                )
-                .child(resizable_panel().child(
-                    div()
-                        .v_flex()
-                        .size_full()
-                        .min_w(px(0.0))
-                        .min_h(px(0.0))
-                        .gap_2()
-                        .px_2()
-                        .child(map_bar(wizard, theme))
-                        .child(map_issues(wizard, theme))
-                        .child(map_columns(
-                            wizard,
-                            theme,
-                            shared.clone(),
-                            state.clone(),
-                            inputs,
-                        )),
-                ))
-                .child(
-                    resizable_panel()
-                        .size(px(260.0))
-                        .size_range(px(200.0)..px(460.0))
-                        .child(map_params(
-                            wizard,
-                            theme,
-                            shared.clone(),
-                            state.clone(),
-                            inputs,
-                        )),
-                ),
-        ))
+        .child(
+            div().v_flex().w_full().flex_1().min_h(px(0.0)).child(
+                h_resizable("add-source-map-split")
+                    .child(
+                        resizable_panel()
+                            .size(px(200.0))
+                            .size_range(px(150.0)..px(380.0))
+                            .child(map_target_rail(
+                                wizard,
+                                theme,
+                                shared.clone(),
+                                state.clone(),
+                            )),
+                    )
+                    .child(
+                        resizable_panel().child(
+                            div()
+                                .v_flex()
+                                .size_full()
+                                .min_w(px(0.0))
+                                .min_h(px(0.0))
+                                .gap_2()
+                                .px_2()
+                                .child(map_bar(wizard, theme))
+                                .child(map_issues(wizard, theme))
+                                .child(map_columns(
+                                    wizard,
+                                    theme,
+                                    shared.clone(),
+                                    state.clone(),
+                                    inputs,
+                                )),
+                        ),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size(px(260.0))
+                            .size_range(px(200.0)..px(460.0))
+                            .child(map_params(
+                                wizard,
+                                theme,
+                                shared.clone(),
+                                state.clone(),
+                                inputs,
+                            )),
+                    ),
+            ),
+        )
         .child(map_probe_msg(wizard, theme, shared, state, inputs))
 }
 
@@ -1935,7 +1952,12 @@ fn map_stages(
     shared: Shared,
     state: Rc<RefCell<Wizard>>,
 ) -> impl IntoElement {
-    let files: usize = wizard.draft.groups.iter().map(|group| group.files.len()).sum();
+    let files: usize = wizard
+        .draft
+        .groups
+        .iter()
+        .map(|group| group.files.len())
+        .sum();
     let (l0_detail, l0_frac) = if wizard.scanning {
         (tr("扫描中…").to_string(), 0.35)
     } else if wizard.scan.is_some() {
@@ -1946,10 +1968,7 @@ fn map_stages(
     let (done, plan) = wizard.probe_progress();
     let (l1_detail, l1_frac) = match plan {
         0 => (tr("未开始").to_string(), 0.0),
-        _ if wizard.probing => (
-            format!("已探 {done}/{plan} 组"),
-            done as f32 / plan as f32,
-        ),
+        _ if wizard.probing => (format!("已探 {done}/{plan} 组"), done as f32 / plan as f32),
         _ => (format!("已探 {done}/{plan} 组"), 1.0),
     };
 
@@ -2048,11 +2067,15 @@ fn stage_bit(
                 .bg(theme.colors.border)
                 .overflow_hidden()
                 .child(
-                    div().h_full().w(px(filled)).rounded_full().bg(if frac >= 0.999 {
-                        theme.colors.success
-                    } else {
-                        theme.colors.primary
-                    }),
+                    div()
+                        .h_full()
+                        .w(px(filled))
+                        .rounded_full()
+                        .bg(if frac >= 0.999 {
+                            theme.colors.success
+                        } else {
+                            theme.colors.primary
+                        }),
                 ),
         )
         .child(
@@ -2230,10 +2253,7 @@ fn map_target_rail(
                     .font_family(theme.mono_font_family.clone())
                     .text_size(px(9.5))
                     .text_color(theme.colors.muted_foreground)
-                    .child(SharedString::from(format!(
-                        "{}",
-                        wizard.targets().len()
-                    ))),
+                    .child(SharedString::from(format!("{}", wizard.targets().len()))),
             ),
     );
     if wizard.targets().is_empty() {
@@ -2307,12 +2327,10 @@ fn map_target_rail(
                     )
                     .child(
                         // 徽标按内容宽度摆：包一层 `h_flex`，别让 `v_flex` 把它拉成整行色条
-                        div().h_flex().mt_0p5().child(
-                            badge
-                                .small()
-                                .rounded_full()
-                                .child(badge_text.clone()),
-                        ),
+                        div()
+                            .h_flex()
+                            .mt_0p5()
+                            .child(badge.small().rounded_full().child(badge_text.clone())),
                     ),
             );
         let selected = index == wizard.map_sel;
@@ -2438,16 +2456,13 @@ fn map_columns(
                 .h_flex()
                 .justify_center()
                 .child(
-                    Checkbox::new(SharedString::from(format!(
-                        "map-keep:{}:{src}",
-                        kind.key()
-                    )))
-                    .small()
-                    .checked(keep)
-                    .on_click(move |checked, _window, cx| {
-                        state_keep.borrow_mut().set_map_keep(kind, &src, *checked);
-                        shared_keep.notify_host(cx);
-                    }),
+                    Checkbox::new(SharedString::from(format!("map-keep:{}:{src}", kind.key())))
+                        .small()
+                        .checked(keep)
+                        .on_click(move |checked, _window, cx| {
+                            state_keep.borrow_mut().set_map_keep(kind, &src, *checked);
+                            shared_keep.notify_host(cx);
+                        }),
                 ),
         );
 
@@ -2569,7 +2584,11 @@ fn map_columns_frame(
 }
 
 /// 列映射页脚（原型 `.mapbar` 第二行）：只看冲突 + 一句"这里只做什么"。
-fn map_columns_footer(theme: &Theme, shared: &Shared, state: &Rc<RefCell<Wizard>>) -> impl IntoElement {
+fn map_columns_footer(
+    theme: &Theme,
+    shared: &Shared,
+    state: &Rc<RefCell<Wizard>>,
+) -> impl IntoElement {
     let only = state.borrow().only_conflict();
     map_columns_footer_with(only, theme, shared, state)
 }
@@ -2634,55 +2653,50 @@ fn map_type_pick(
         types.insert(0, current.clone());
     }
 
-    let label = picked
-        .clone()
-        .unwrap_or_else(|| tr("原样").to_string());
+    let label = picked.clone().unwrap_or_else(|| tr("原样").to_string());
     let current = picked.clone();
     let shared_pick = shared.clone();
     let state_pick = state.clone();
     let src_owned = src.to_string();
-    Button::new(SharedString::from(format!(
-        "map-ty:{}:{src}",
-        kind.key()
-    )))
-    .outline()
-    .small()
-    .dropdown_caret(true)
-    .label(SharedString::from(label))
-    .dropdown_menu(move |menu, _, _| {
-        let mut menu = menu;
-        // 「原样」= 不 CAST，按 reader 推断出来的类型原样出
-        let shared_none = shared_pick.clone();
-        let state_none = state_pick.clone();
-        let src_none = src_owned.clone();
-        let none_picked = current.is_none();
-        menu = menu.item(
-            PopupMenuItem::new(tr("原样（不 CAST）"))
-                .checked(none_picked)
-                .on_click(move |_, _, cx| {
-                    state_none.borrow_mut().set_map_type(kind, &src_none, None);
-                    shared_none.notify_host(cx);
-                }),
-        );
-        for ty in types.iter() {
-            let shared_ty = shared_pick.clone();
-            let state_ty = state_pick.clone();
-            let src_ty = src_owned.clone();
-            let ty_owned = ty.clone();
-            let checked = current.as_deref() == Some(ty.as_str());
+    Button::new(SharedString::from(format!("map-ty:{}:{src}", kind.key())))
+        .outline()
+        .small()
+        .dropdown_caret(true)
+        .label(SharedString::from(label))
+        .dropdown_menu(move |menu, _, _| {
+            let mut menu = menu;
+            // 「原样」= 不 CAST，按 reader 推断出来的类型原样出
+            let shared_none = shared_pick.clone();
+            let state_none = state_pick.clone();
+            let src_none = src_owned.clone();
+            let none_picked = current.is_none();
             menu = menu.item(
-                PopupMenuItem::new(SharedString::from(ty.clone()))
-                    .checked(checked)
+                PopupMenuItem::new(tr("原样（不 CAST）"))
+                    .checked(none_picked)
                     .on_click(move |_, _, cx| {
-                        state_ty
-                            .borrow_mut()
-                            .set_map_type(kind, &src_ty, Some(&ty_owned));
-                        shared_ty.notify_host(cx);
+                        state_none.borrow_mut().set_map_type(kind, &src_none, None);
+                        shared_none.notify_host(cx);
                     }),
             );
-        }
-        menu
-    })
+            for ty in types.iter() {
+                let shared_ty = shared_pick.clone();
+                let state_ty = state_pick.clone();
+                let src_ty = src_owned.clone();
+                let ty_owned = ty.clone();
+                let checked = current.as_deref() == Some(ty.as_str());
+                menu = menu.item(
+                    PopupMenuItem::new(SharedString::from(ty.clone()))
+                        .checked(checked)
+                        .on_click(move |_, _, cx| {
+                            state_ty
+                                .borrow_mut()
+                                .set_map_type(kind, &src_ty, Some(&ty_owned));
+                            shared_ty.notify_host(cx);
+                        }),
+                );
+            }
+            menu
+        })
 }
 
 /// 映射步底部的「消息」区：一张卡，头是状态标题 + 试查动作，身是可滚动的消息流。
@@ -2777,17 +2791,12 @@ pub(super) fn map_probe_msg(
         .overflow_y_scrollbar()
         .text_size(px(10.5));
 
-    let mut line = div()
-        .h_flex()
-        .items_center()
-        .w_full()
-        .gap_1()
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.colors.foreground)
-                .child(SharedString::from(message)),
-        );
+    let mut line = div().h_flex().items_center().w_full().gap_1().child(
+        div()
+            .text_size(px(11.0))
+            .text_color(theme.colors.foreground)
+            .child(SharedString::from(message)),
+    );
 
     // 冲突数可点：弹窗按表分组列明细（`only_conflict` 只管列表过滤，这里给的是全量）
     if conflicts > 0 {
@@ -3026,20 +3035,15 @@ fn map_params(
             let state_toggle = state.clone();
             let key = spec.key.to_string();
             line = line.child(
-                Checkbox::new(SharedString::from(format!(
-                    "map-par:{}:{key}",
-                    kind.key()
-                )))
-                .small()
-                .checked(value == "true")
-                .label(tr(spec.label))
-                .on_click(move |checked, _window, cx| {
-                    let value = if *checked { "true" } else { "false" };
-                    state_toggle
-                        .borrow_mut()
-                        .set_group_param(kind, &key, value);
-                    shared_toggle.notify_host(cx);
-                }),
+                Checkbox::new(SharedString::from(format!("map-par:{}:{key}", kind.key())))
+                    .small()
+                    .checked(value == "true")
+                    .label(tr(spec.label))
+                    .on_click(move |checked, _window, cx| {
+                        let value = if *checked { "true" } else { "false" };
+                        state_toggle.borrow_mut().set_group_param(kind, &key, value);
+                        shared_toggle.notify_host(cx);
+                    }),
             );
         } else {
             // 标签带内核参数名（原型 `label · key`）：面板上只放这一行，能力面说明在注解里
@@ -3072,18 +3076,17 @@ fn map_params(
                                 let value_item = (*option).to_string();
                                 let label = SharedString::from(*option);
                                 let checked = current == value_item;
-                                menu = menu.item(
-                                    PopupMenuItem::new(label)
-                                        .checked(checked)
-                                        .on_click(move |_, _, cx| {
+                                menu =
+                                    menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                                        move |_, _, cx| {
                                             state_item.borrow_mut().set_group_param(
                                                 kind,
                                                 &key_item,
                                                 &value_item,
                                             );
                                             shared_item.notify_host(cx);
-                                        }),
-                                );
+                                        },
+                                    ));
                             }
                             menu
                         }),
@@ -3141,7 +3144,10 @@ pub(super) fn check_step(
             .map(|db| format!("catalog `{}` · {}", db.alias, db.conn_label))
             .unwrap_or_default()
     } else {
-        format!("{objects} 张对象 · {files} 个文件 · schema `{}`", wizard.draft.schema)
+        format!(
+            "{objects} 张对象 · {files} 个文件 · schema `{}`",
+            wizard.draft.schema
+        )
     };
     let mut toolbar = div()
         .h_flex()
@@ -3225,11 +3231,7 @@ pub(super) fn check_step(
                         .text_color(theme.colors.muted_foreground)
                         .child(SharedString::from(format!("{}", index + 1))),
                 )
-                .child(
-                    Tag::secondary()
-                        .small()
-                        .child(SharedString::from(keyword)),
-                )
+                .child(Tag::secondary().small().child(SharedString::from(keyword)))
                 .child(
                     div()
                         .flex_1()
@@ -3259,11 +3261,12 @@ pub(super) fn check_step(
     );
 
     // ---------- 2. 校验结果 ----------
-    let mut check = div()
-        .v_flex()
-        .w_full()
-        .gap_1()
-        .child(section_title(theme, "校验", "引用、列、可读性"));
+    let mut check =
+        div()
+            .v_flex()
+            .w_full()
+            .gap_1()
+            .child(section_title(theme, "校验", "引用、列、可读性"));
     if issues.is_empty() {
         check = check.child(
             div()
@@ -3272,11 +3275,7 @@ pub(super) fn check_step(
                 .items_center()
                 .gap_2()
                 .text_xs()
-                .child(
-                    Tag::success()
-                        .small()
-                        .child(tr("通过")),
-                )
+                .child(Tag::success().small().child(tr("通过")))
                 .child(
                     div()
                         .text_color(theme.colors.muted_foreground)
@@ -3291,11 +3290,12 @@ pub(super) fn check_step(
     column = column.child(check);
 
     // ---------- 3. 代价（视图 / 物化 的差别就落在这里，不再单开一行说明） ----------
-    let mut cost = div()
-        .v_flex()
-        .w_full()
-        .gap_1()
-        .child(section_title(theme, "代价", "实时 vs 快照"));
+    let mut cost =
+        div()
+            .v_flex()
+            .w_full()
+            .gap_1()
+            .child(section_title(theme, "代价", "实时 vs 快照"));
     if db_mode {
         cost = cost.child(
             div()
@@ -3312,11 +3312,7 @@ pub(super) fn check_step(
                     .items_center()
                     .gap_2()
                     .text_xs()
-                    .child(
-                        Tag::secondary()
-                            .small()
-                            .child(tr("视图")),
-                    )
+                    .child(Tag::secondary().small().child(tr("视图")))
                     .child(div().child(SharedString::from(format!(
                         "{} 张 · 只存定义，每次查询读原文件（0 行落库）",
                         objects.saturating_sub(materialized)
@@ -3329,11 +3325,7 @@ pub(super) fn check_step(
                     .items_center()
                     .gap_2()
                     .text_xs()
-                    .child(
-                        Tag::secondary()
-                            .small()
-                            .child(tr("物化")),
-                    )
+                    .child(Tag::secondary().small().child(tr("物化")))
                     .child(div().child(SharedString::from(format!(
                         "{materialized} 张 · 建时快照，数据复制进分析库（占空间）"
                     )))),
@@ -3503,7 +3495,9 @@ pub(super) fn run_step(
             div()
                 .text_xs()
                 .text_color(theme.colors.muted_foreground)
-                .child(tr("执行完按库里真实存在的对象收口；数据对象面板会立刻刷出这一行。")),
+                .child(tr(
+                    "执行完按库里真实存在的对象收口；数据对象面板会立刻刷出这一行。",
+                )),
         );
     }
 
@@ -3515,7 +3509,11 @@ pub(super) fn run_step(
         buttons = buttons.child(
             Button::new("add-source-run")
                 .primary()
-                .label(tr(if wizard.run.is_some() { "重试" } else { "执行" }))
+                .label(tr(if wizard.run.is_some() {
+                    "重试"
+                } else {
+                    "执行"
+                }))
                 .disabled(!wizard.can_run())
                 .on_click(move |_, window, cx| {
                     run_now(&shared_run, &state_run, &editor_run, window, cx);
@@ -3577,7 +3575,9 @@ fn run_now(
                 &db.conn_label,
                 Some(&db.alias),
             ) {
-                state.borrow_mut().finish_run(false, reason, Vec::new(), None);
+                state
+                    .borrow_mut()
+                    .finish_run(false, reason, Vec::new(), None);
                 shared.notify_host(cx);
                 return;
             }
@@ -3589,11 +3589,13 @@ fn run_now(
             ) {
                 Ok(alias) => {
                     // 凭据勾选：登记行在上一步才保证存在，所以写在这里、且失败不推翻挂载。
-                    if let Err(reason) = crate::components::data_objects_load::remember_source_secret(
-                        shared,
-                        &db.conn_id,
-                        remember_secret,
-                    ) {
+                    if let Err(reason) =
+                        crate::components::data_objects_load::remember_source_secret(
+                            shared,
+                            &db.conn_id,
+                            remember_secret,
+                        )
+                    {
                         shared.say_error(format!("已挂载，但凭据没记住：{reason}"), cx);
                     }
                     shared.mark_data_objects_dirty(cx);
@@ -3606,7 +3608,9 @@ fn run_now(
                     );
                 }
                 Err(reason) => {
-                    state.borrow_mut().finish_run(false, reason, Vec::new(), None);
+                    state
+                        .borrow_mut()
+                        .finish_run(false, reason, Vec::new(), None);
                 }
             }
             shared.notify_host(cx);
@@ -3632,9 +3636,12 @@ fn run_now(
             watch_run(job, state.clone(), shared.clone(), cx);
         }
         _ => {
-            state
-                .borrow_mut()
-                .finish_run(false, tr("还没选完：回到第 1 步").to_string(), Vec::new(), None);
+            state.borrow_mut().finish_run(
+                false,
+                tr("还没选完：回到第 1 步").to_string(),
+                Vec::new(),
+                None,
+            );
             shared.notify_host(cx);
         }
     }
@@ -3700,20 +3707,18 @@ pub(super) fn placeholder_step(step: Step, theme: &Theme) -> impl IntoElement {
         .rounded_md()
         .border_1()
         .border_color(theme.colors.border)
-        .child(
-            div()
-                .text_sm()
-                .child(SharedString::from(format!(
-                    "第 {} 步 · {}",
-                    step.index(),
-                    tr(step.title())
-                ))),
-        )
+        .child(div().text_sm().child(SharedString::from(format!(
+            "第 {} 步 · {}",
+            step.index(),
+            tr(step.title())
+        ))))
         .child(
             div()
                 .text_xs()
                 .text_color(theme.colors.muted_foreground)
-                .child(tr("这一步的正文还没接入（下一步实现里落地）：现在可以返回上一步改配置。")),
+                .child(tr(
+                    "这一步的正文还没接入（下一步实现里落地）：现在可以返回上一步改配置。",
+                )),
         )
 }
 
@@ -3910,9 +3915,9 @@ fn try_read_now(state: Rc<RefCell<Wizard>>, shared: Shared, kind: GroupKind, cx:
     state.borrow_mut().mark_trying(tr("正在试查…"));
     shared.notify_host(cx);
 
-    let task = cx.background_executor().spawn(async move {
-        engine::duckdb::file_source::try_read(&draft, kind, TRY_LIMIT)
-    });
+    let task = cx
+        .background_executor()
+        .spawn(async move { engine::duckdb::file_source::try_read(&draft, kind, TRY_LIMIT) });
     cx.spawn(async move |cx| {
         let outcome = task.await;
         cx.update(move |cx| {
@@ -4141,9 +4146,11 @@ impl Render for PickFilesShell {
                         .checked(on)
                         .label(SharedString::from(root_tail(path)))
                         .on_click(move |checked, window, cx| {
-                            state_toggle
-                                .borrow_mut()
-                                .set_file_selected(kind, &path_toggle, *checked);
+                            state_toggle.borrow_mut().set_file_selected(
+                                kind,
+                                &path_toggle,
+                                *checked,
+                            );
                             shared_toggle.notify_host(cx);
                             window.refresh();
                         }),
@@ -4280,9 +4287,8 @@ pub fn open_compose_dialog(
                 ComposeTab::Pool => None,
             })
         };
-        let unit_input = current_unit.map(|(index, name)| {
-            unit_input(&unit_inputs, index, &name, window, cx)
-        });
+        let unit_input =
+            current_unit.map(|(index, name)| unit_input(&unit_inputs, index, &name, window, cx));
 
         let theme = cx.theme();
         let wizard = state.borrow();
@@ -4401,7 +4407,11 @@ fn compose_tab_bar(
         let state_click = state.clone();
         let inputs_click = inputs.clone();
         let button = Button::new(SharedString::from(format!("compose-tab-{index}"))).small();
-        let button = if picked { button.secondary() } else { button.ghost() };
+        let button = if picked {
+            button.secondary()
+        } else {
+            button.ghost()
+        };
         row = row.child(
             button
                 .label(SharedString::from(format!(
@@ -4411,7 +4421,9 @@ fn compose_tab_bar(
                 )))
                 .on_click(move |_, _window, cx| {
                     commit_unit_names(&state_click, &inputs_click, cx);
-                    state_click.borrow_mut().compose_set_tab(ComposeTab::Unit(index));
+                    state_click
+                        .borrow_mut()
+                        .compose_set_tab(ComposeTab::Unit(index));
                     shared_click.notify_host(cx);
                 }),
         );
@@ -4530,9 +4542,7 @@ fn compose_unit_page(
                         .icon(gpui_kit::assets::IconName::X)
                         .on_click(move |_, _window, cx| {
                             commit_unit_names(&state_move, &inputs_move, cx);
-                            state_move
-                                .borrow_mut()
-                                .compose_move_to_pool(index, &moved);
+                            state_move.borrow_mut().compose_move_to_pool(index, &moved);
                             shared_move.notify_host(cx);
                         }),
                 ),
@@ -4543,7 +4553,9 @@ fn compose_unit_page(
         div()
             .text_xs()
             .text_color(theme.colors.muted_foreground)
-            .child(tr("点 × 把文件移回「其他」；一个单元至少留 1 个文件，全移走等于删掉这个单元。")),
+            .child(tr(
+                "点 × 把文件移回「其他」；一个单元至少留 1 个文件，全移走等于删掉这个单元。",
+            )),
     );
     column
 }
@@ -4742,9 +4754,7 @@ fn unit_input(
     if let Some(input) = cache.borrow().get(&index).cloned() {
         return input;
     }
-    let input = cx.new(|cx| {
-        InputState::new(window, cx).default_value(name.to_string())
-    });
+    let input = cx.new(|cx| InputState::new(window, cx).default_value(name.to_string()));
     cache.borrow_mut().insert(index, input.clone());
     input
 }

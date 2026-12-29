@@ -101,14 +101,18 @@ pub fn submit_unmount(schema: String) -> u64 {
 
 /// 取走某个任务号的回执（取走即出队）。
 pub fn take_for(job: u64) -> Option<(String, bool)> {
-    let mut outcomes = OUTCOMES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut outcomes = OUTCOMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let index = outcomes.iter().position(|(id, _, _)| *id == job)?;
     let (_, note, ok) = outcomes.remove(index);
     Some((note, ok))
 }
 
 fn push(job: u64, note: String, ok: bool) {
-    let mut outcomes = OUTCOMES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut outcomes = OUTCOMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     outcomes.push((job, note, ok));
 }
 
@@ -209,7 +213,6 @@ pub fn unmount(schema: &str) -> Result<String, String> {
     ))
 }
 
-
 /// 改内置源的**显示名**（`project` / `global`）。
 ///
 /// 内置源平常不写登记（schema 是保留字，资产来自登记册 / 全局库），但"改名字"需要一个
@@ -258,7 +261,8 @@ pub fn plan(
 ) -> Result<(String, Vec<BuiltinPlanItem>), String> {
     let assets = match schema {
         PROJECT_SCHEMA => {
-            let root = project_root.ok_or_else(|| "没有打开项目：`project` 源要用项目根".to_string())?;
+            let root =
+                project_root.ok_or_else(|| "没有打开项目：`project` 源要用项目根".to_string())?;
             project_assets(root, scope)?
         }
         GLOBAL_SCHEMA => global_assets(scope)?,
@@ -306,9 +310,11 @@ fn project_assets(root: &Path, scope: BuiltinScope) -> Result<Vec<BuiltinAsset>,
         }];
         if scope == BuiltinScope::AllVersions {
             // 历史版本按需物化（只读）：`version_file` 命中不了就跳过这一版
-            if let Ok(Some(copy)) =
-                rt.block_on(analytics_resource::version_file(root.to_path_buf(), &row.id, row.version))
-                && let Some(text) = copy.to_str()
+            if let Ok(Some(copy)) = rt.block_on(analytics_resource::version_file(
+                root.to_path_buf(),
+                &row.id,
+                row.version,
+            )) && let Some(text) = copy.to_str()
                 && text != files[0].path
             {
                 files.insert(
@@ -397,7 +403,10 @@ fn table_asset_expr(analytics_table: &str) -> Option<String> {
 }
 
 /// 项目资产的实际可读路径：有副本读副本，引用型读源位置，都没有就 `None`。
-fn project_payload_path(root: &Path, row: &analytics_resource::AnalyticsResource) -> Option<String> {
+fn project_payload_path(
+    root: &Path,
+    row: &analytics_resource::AnalyticsResource,
+) -> Option<String> {
     if let Some(rel) = row.file_rel_path.as_deref() {
         let copy = ProjectPaths::new(root).resources_dir().join(rel);
         if copy.is_file() {
@@ -444,9 +453,17 @@ mod tests {
         ));
         // 没登记过 = 默认（只取最新版）
         assert_eq!(saved_scope(&root, PROJECT_SCHEMA), BuiltinScope::default());
-        remember_scope(&root, PROJECT_SCHEMA, BuiltinScope::AllVersions, Some("项目文件"))
-            .expect("首次落行应成功");
-        assert_eq!(saved_scope(&root, PROJECT_SCHEMA), BuiltinScope::AllVersions);
+        remember_scope(
+            &root,
+            PROJECT_SCHEMA,
+            BuiltinScope::AllVersions,
+            Some("项目文件"),
+        )
+        .expect("首次落行应成功");
+        assert_eq!(
+            saved_scope(&root, PROJECT_SCHEMA),
+            BuiltinScope::AllVersions
+        );
         // 第二次只更新偏好，不新落一行
         remember_scope(&root, PROJECT_SCHEMA, BuiltinScope::MergeAll, None).expect("更新应成功");
         assert_eq!(saved_scope(&root, PROJECT_SCHEMA), BuiltinScope::MergeAll);

@@ -11,8 +11,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use editor_model::contract::svc::{HistoryEntry, HistoryPort};
 use editor_model::contract::ContractError;
+use editor_model::contract::svc::{HistoryEntry, HistoryPort};
 use editor_model::history::{HistoryItem, HistoryQuery};
 use gpui_kit::{App, TestAppContext};
 use rds_editor_ui::history::{HistoryPanel, HistoryReplay};
@@ -93,7 +93,12 @@ impl HistoryPort for FakeHistory {
 
     fn set_favorite(&self, id: &str, on: bool) -> Result<(), ContractError> {
         self.favorites.borrow_mut().push((id.to_string(), on));
-        if let Some(item) = self.items.borrow_mut().iter_mut().find(|item| item.id == id) {
+        if let Some(item) = self
+            .items
+            .borrow_mut()
+            .iter_mut()
+            .find(|item| item.id == id)
+        {
             item.is_favorite = on;
             return Ok(());
         }
@@ -158,7 +163,10 @@ fn open(
     cx: &mut TestAppContext,
     port: Arc<dyn HistoryPort>,
     replay: Option<HistoryReplay>,
-) -> (gpui_kit::Entity<HistoryPanel>, &mut gpui_kit::VisualTestContext) {
+) -> (
+    gpui_kit::Entity<HistoryPanel>,
+    &mut gpui_kit::VisualTestContext,
+) {
     cx.update(gpui_kit::init);
     cx.add_window_view(move |window, cx| {
         let panel = HistoryPanel::new(port, window, cx);
@@ -197,33 +205,46 @@ fn filters_are_handed_to_the_port_verbatim(cx: &mut TestAppContext) {
     });
     let last = fake.pages.borrow().last().cloned().unwrap();
     assert_eq!(last.db_type.as_deref(), Some("mysql"));
-    assert_eq!(panel.read_with(cx, |panel, _| panel.item_count_for_test()), 2);
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.item_count_for_test()),
+        2
+    );
 
     // 关键词：同样原样交出
-    panel.update(cx, |panel, cx| {
-        panel.set_keyword("users".to_string(), cx)
-    });
+    panel.update(cx, |panel, cx| panel.set_keyword("users".to_string(), cx));
     let last = fake.pages.borrow().last().cloned().unwrap();
     assert_eq!(last.keyword.as_deref(), Some("users"));
     assert_eq!(last.db_type.as_deref(), Some("mysql"), "两条件并存");
-    assert_eq!(panel.read_with(cx, |panel, _| panel.item_count_for_test()), 1);
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.item_count_for_test()),
+        1
+    );
 }
 
 /// 双击重放：整条原文 + 当时的连接 id 交给宿主（不是预览文本）
 #[gpui_kit::test]
 fn replay_hands_the_whole_sql_and_its_connection(cx: &mut TestAppContext) {
-    let fake = fixture(vec![item("rec-1", "SELECT\n  * FROM t", Some("mysql"), None)]);
+    let fake = fixture(vec![item(
+        "rec-1",
+        "SELECT\n  * FROM t",
+        Some("mysql"),
+        None,
+    )]);
     let seen: Rc<RefCell<Vec<(String, Option<String>)>>> = Rc::new(RefCell::new(Vec::new()));
     let sink = seen.clone();
     let replay: HistoryReplay = Rc::new(move |sql: &str, conn: Option<&str>, _app: &mut App| {
-        sink.borrow_mut().push((sql.to_string(), conn.map(str::to_string)));
+        sink.borrow_mut()
+            .push((sql.to_string(), conn.map(str::to_string)));
     });
     let (panel, cx) = open(cx, Arc::clone(&fake.port), Some(replay));
 
     panel.update(cx, |panel, cx| panel.replay_at(0, cx));
     let seen = seen.borrow();
     assert_eq!(seen.len(), 1, "双击只重放一次");
-    assert_eq!(seen[0].0, "SELECT\n  * FROM t", "重放送的是整条原文，不是预览");
+    assert_eq!(
+        seen[0].0, "SELECT\n  * FROM t",
+        "重放送的是整条原文，不是预览"
+    );
     assert_eq!(seen[0].1.as_deref(), Some("conn-1"));
 }
 
@@ -280,7 +301,10 @@ fn clearing_empties_the_panel(cx: &mut TestAppContext) {
 
     panel.update(cx, |panel, cx| panel.clear_all(cx));
     assert_eq!(*fake.cleared.borrow(), 1);
-    assert_eq!(panel.read_with(cx, |panel, _| panel.item_count_for_test()), 0);
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.item_count_for_test()),
+        0
+    );
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.empty_text()),
         "暂无历史记录——执行过的 SQL 会出现在这里"
@@ -297,9 +321,7 @@ fn the_empty_text_tells_three_different_truths(cx: &mut TestAppContext) {
         "暂无历史记录——执行过的 SQL 会出现在这里"
     );
 
-    panel.update(cx, |panel, cx| {
-        panel.set_keyword("nothing".to_string(), cx)
-    });
+    panel.update(cx, |panel, cx| panel.set_keyword("nothing".to_string(), cx));
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.empty_text()),
         "没有匹配「nothing」的历史"
@@ -316,7 +338,10 @@ fn load_more_continues_from_the_loaded_offset(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx, Arc::clone(&fake.port), None);
     draw(cx);
 
-    assert_eq!(panel.read_with(cx, |panel, _| panel.item_count_for_test()), 200);
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.item_count_for_test()),
+        200
+    );
     assert!(panel.read_with(cx, |panel, _| panel.has_more_for_test()));
 
     panel.update(cx, |panel, cx| panel.load_more(cx));
@@ -346,7 +371,10 @@ fn a_new_revision_makes_the_panel_reload(cx: &mut TestAppContext) {
     panel.update(cx, |panel, cx| panel.poll_for_test(cx));
 
     assert_eq!(fake.pages.borrow().len(), loaded + 1, "版本变了才重读");
-    assert_eq!(panel.read_with(cx, |panel, _| panel.item_count_for_test()), 2);
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.item_count_for_test()),
+        2
+    );
 
     // 版本没再变：一次 tick 不再读盘
     let loaded = fake.pages.borrow().len();
@@ -359,15 +387,26 @@ fn a_new_revision_makes_the_panel_reload(cx: &mut TestAppContext) {
 fn the_panel_renders_a_frame(cx: &mut TestAppContext) {
     let fake = fixture(vec![
         item("rec-1", "SELECT 1", Some("mysql"), None),
-        item("bad-1", "SELECT nope", Some("mysql"), Some("no such column: nope")),
+        item(
+            "bad-1",
+            "SELECT nope",
+            Some("mysql"),
+            Some("no such column: nope"),
+        ),
     ]);
     let (panel, cx) = open(cx, Arc::clone(&fake.port), None);
     draw(cx);
-    assert_eq!(panel.read_with(cx, |panel, _| panel.item_count_for_test()), 2);
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.item_count_for_test()),
+        2
+    );
 
     panel.update(cx, |panel, cx| panel.clear_all(cx));
     draw(cx);
-    assert_eq!(panel.read_with(cx, |panel, _| panel.item_count_for_test()), 0);
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.item_count_for_test()),
+        0
+    );
 }
 
 /// 星标：走端口写；成功后**就地**改这一行（不重载，翻页与勾选不丢）；「只看收藏」交给端口筛
@@ -457,7 +496,9 @@ fn a_port_without_favorites_reports_the_refusal(cx: &mut TestAppContext) {
     panel.update(cx, |panel, cx| panel.toggle_favorite(0, cx));
     let error = panel.read_with(cx, |panel, _| panel.error_for_test());
     assert!(
-        error.as_deref().is_some_and(|text| text.contains("不支持收藏")),
+        error
+            .as_deref()
+            .is_some_and(|text| text.contains("不支持收藏")),
         "要说明端口不支持，而不是点一下没反应：{error:?}"
     );
     assert!(

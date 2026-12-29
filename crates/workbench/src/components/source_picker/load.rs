@@ -17,10 +17,10 @@ use std::rc::Rc;
 
 use database::model::{NavFolder, NavNodeKind, NavPath};
 use database::navigator_service::NavigatorService;
-use scratchpad::ScratchpadEntry;
 use gpui_kit::Window;
+use scratchpad::ScratchpadEntry;
 
-use super::db::{catalog_level, schema_rows, table_rows, CatalogLevel};
+use super::db::{CatalogLevel, catalog_level, schema_rows, table_rows};
 use super::{NodeId, PickerState};
 use crate::panels::Shared;
 
@@ -89,10 +89,7 @@ async fn tables_under(
             schema: schema.to_string(),
             folder,
         };
-        let Ok(children) = svc
-            .load_children(conn_id, &folder_path, None, false)
-            .await
-        else {
+        let Ok(children) = svc.load_children(conn_id, &folder_path, None, false).await else {
             continue;
         };
         for node in children {
@@ -282,6 +279,9 @@ mod tests {
         assert!(!db.exists(), "读清单不该把库创建出来");
 
         let _ = std::fs::remove_dir_all(&root);
-        assert!(collect_analysis_tables(None).is_empty(), "没有项目就没有清单");
+        assert!(
+            collect_analysis_tables(None).is_empty(),
+            "没有项目就没有清单"
+        );
     }
 }

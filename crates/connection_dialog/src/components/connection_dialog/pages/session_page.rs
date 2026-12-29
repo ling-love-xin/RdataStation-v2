@@ -210,7 +210,9 @@ pub(crate) fn session_page_ui<H: 'static>(
                 .pt_1()
                 .text_xs()
                 .text_color(theme.colors.muted_foreground)
-                .child(tr("以上两项没有消费点，暂不发布；接上后在此逐个解锁（不做假开关）")),
+                .child(tr(
+                    "以上两项没有消费点，暂不发布；接上后在此逐个解锁（不做假开关）",
+                )),
         );
 
     div()

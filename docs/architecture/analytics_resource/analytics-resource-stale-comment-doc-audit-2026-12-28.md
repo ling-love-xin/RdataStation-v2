@@ -85,21 +85,35 @@
 | `analytics-resource-prototype.autofix-backup-*.html`（2 份，228KB） | 10-22 | 编辑器自动修复备份 | **直接删除** |
 | `analytics-resource-group-design-notes.md` | 11-25 | 讨论纪要，自己已标“未落代码” | 保留，加“纪要，未实施” |
 
-## 4. 建议执行（3 刀，一刀一 commit）
+## 4. 执行结果（2026-12-28，只动注释与文档）
 
-1. **刀 1（P0，纯注释/文档，不改行为）**：A1–A9 + B1–B9。
-   文件：`src/jobs/version.rs`、`src/resource_host/mod.rs`、`src/present/{rows,detail}.rs`、`src/detail_view/actions.rs`、`src/model/kind.rs`、`src/global/{delete,sql}.rs`、`Cargo.toml`、`README.md`。
-   验证：`cargo check -p rds-analytics-resource`（注释改动不应有编译差异）+ `git diff --check`。
-2. **刀 2（C1/C2）**：7 份死链 banner 统一替换；`table-asset-snapshot-design.md`、`global-file-asset-design.md`、`duckdb-ownership-m6-slimming.md`、`file-asset-cas-design.md` 加“已被 12-10 修订取代 / 未实现”头；architecture D2/D4 回写。
-3. **刀 3（C3，需拍板）**：删 2 份 autofix 备份；过程审计/计划移 `docs/reports/`；模块入口与 architecture 去重。
+按“只允许动注释和文档”的口径执行，未改任何逻辑：
 
-## 5. 待拍板
+1. **刀 1（注释）**：A1–A9 全部落地，另补 4 处同一旧口径的注释
+   （`resource_view/mod.rs:230`、`resource_host/detail_actions.rs:448`、`jobs/global.rs:82`、`:214` 的“表型复制旧表 / 文件型复制旧副本”）。
+   文件：`src/jobs/{version,global}.rs`、`src/resource_host/{mod,detail_actions}.rs`、`src/present/{rows,detail}.rs`、
+   `src/model/kind.rs`、`src/global/{delete,sql}.rs`、`src/resource_view/mod.rs`、`Cargo.toml`。
+2. **刀 2（README）**：B1–B9 全部落地；§7 标题改为“一版一份不可变快照”，并重写表型 `KeepVersions`、
+   `purge_global`、`restore_global_table_version`、表型升级四行。
+3. **刀 3（docs）**：7 份死链 banner 换成“历史快照 + 现状指向 `table-asset-snapshot-design.md` / `file-asset-cas-design.md` / crate README”；
+   `table-asset-snapshot-design.md` 加 12-10 修订头并就地划掉“不导出 parquet”、全局 `rds_archive` 两处；
+   `global-file-asset-design.md` 加“已被取代”头（含 §8.1.2 DROP）；`duckdb-ownership-m6-slimming.md` 加“历史草案”头；
+   `file-asset-cas-design.md` §7.1 的显式裁剪标“未实现”；architecture 的 D2 / D4 / §385 D4 就地回写。
 
-1. 刀 3 的**删除**是否放行（2 份 autofix 备份）；移动 `docs/reports/` 是否可接受（移动后旧链接会断，但仓库内没有链接引用它们）。
-2. `analytics-resource-architecture.md` 是否回写 D2/D4（改“裁决书”正文），还是只在头部标“已被现实现取代”。
-3. 是否需要顺手补一份《资产库版本模型（现状）》放进本目录，作为 README §5 的展开——现在“版本怎么设计”散在 README 五段里，没有单一权威文档。
+**未执行（保持现状，理由）**：
+
+- autofix 备份（2 份 html）在 `main` 上**本就不存在**（只出现在 `feat/doc-result-workspace` 的工作树里，且未被跟踪），无需删除。
+- 过程审计 / 已执行计划**未移动**到 `docs/reports/`：`docs/architecture/README.md`、`i18n.md`、`ui-constraints.md` 等多处引用这些文件名，移动会让引用断链。
+- UI 文案（`detail_view/actions.rs:180` 的 `tr(...)`、`dialogs/version/render.rs:348`）未改：属产品文案，不是注释。
+- `analytics-resource-prototype.html` / `showcase.html` 未做逐行比对。
+
+## 5. 仍建议后续处理
+
+1. `analytics-resource-architecture.md` 的正文（§2.2 / §5.2）仍按 11-12 的模型展开，本次只在裁决摘要里回写；若要正文级回写需另开一刀。
+2. 模块入口 `docs/architecture/analytics_resource/README.md` 与 `analytics-resource-architecture.md` 内容重复度高，建议后续合并为“入口 + 裁决史”两份。
+3. UI 文案里的“历史版本的表仍在全局库 / 会复制旧表”与“副本已裁剪”建议随下一次界面改动一起改（需要过 UI 评审，不属于本次范围）。
 
 ## 6. 未覆盖
 
 - `analytics-resource-prototype.html`、`prototypes/*.html`、`showcase.html` 三个大 HTML 未逐行比对（只按标题与版本号判断）；若要做像素级核对需另开。
-- `crates/analytics_resource/tests/panel_window.rs` 中 2 处“副本已裁剪”用例注释属**存量内容标记**语境，未列为改错；若同意统一措辞可并入刀 1。
+- `crates/analytics_resource/tests/panel_window.rs` 中 2 处“副本已裁剪”用例注释属**存量内容标记**语境，未列为改错。

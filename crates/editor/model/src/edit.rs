@@ -105,7 +105,8 @@ fn write_line(out: &mut String, line: &str, prefix: &str, commented: bool) {
     out.push_str(&line[..indent]);
     if commented {
         let rest = &line[indent + prefix.len()..];
-        out.push_str(rest.strip_prefix(' ').unwrap_or(rest));    } else {
+        out.push_str(rest.strip_prefix(' ').unwrap_or(rest));
+    } else {
         out.push_str(prefix);
         out.push(' ');
         out.push_str(&line[indent..]);

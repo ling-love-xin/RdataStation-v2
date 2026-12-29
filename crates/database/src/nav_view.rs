@@ -1032,11 +1032,13 @@ impl NavView {
         let Some(item) = self.nav_selected() else {
             return;
         };
-        if item.has_children && !item.expanded
-            && let Some(path) = item.path {
-                self.toggle_nav_node(&item.conn_id, &item.key, path, cx);
-                cx.notify();
-            }
+        if item.has_children
+            && !item.expanded
+            && let Some(path) = item.path
+        {
+            self.toggle_nav_node(&item.conn_id, &item.key, path, cx);
+            cx.notify();
+        }
     }
 
     /// ←：折叠选中节点（已展开）。
@@ -1044,11 +1046,13 @@ impl NavView {
         let Some(item) = self.nav_selected() else {
             return;
         };
-        if item.has_children && item.expanded
-            && let Some(path) = item.path {
-                self.toggle_nav_node(&item.conn_id, &item.key, path, cx);
-                cx.notify();
-            }
+        if item.has_children
+            && item.expanded
+            && let Some(path) = item.path
+        {
+            self.toggle_nav_node(&item.conn_id, &item.key, path, cx);
+            cx.notify();
+        }
     }
 
     /// Enter / F4：打开选中节点的属性面板（无属性定位时为无操作）。

@@ -78,7 +78,13 @@ pub struct DiffLine {
 
 impl DiffLine {
     pub fn is_change(&self) -> bool {
-        !matches!(self, Self { kind: DiffLineKind::Unchanged, .. })
+        !matches!(
+            self,
+            Self {
+                kind: DiffLineKind::Unchanged,
+                ..
+            }
+        )
     }
 }
 

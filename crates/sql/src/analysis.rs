@@ -447,7 +447,6 @@ pub fn data_type_label(data_type: &DataType) -> String {
     }
 }
 
-
 // ===========================================================================
 // 3. 列级血缘（需要表目录）
 // ===========================================================================
@@ -745,9 +744,11 @@ fn deep_column_lineage(
     // 一轮只接一个节点：接完可能露出更深一层的 CTE 引用，循环直到没有可接的
     let mut done: Vec<usize> = Vec::new();
     loop {
-        let next = lineage.nodes.iter().enumerate().position(|(index, node)| {
-            !done.contains(&index) && penetrable(node, &aliases)
-        });
+        let next = lineage
+            .nodes
+            .iter()
+            .enumerate()
+            .position(|(index, node)| !done.contains(&index) && penetrable(node, &aliases));
         let Some(index) = next else { break };
         done.push(index);
 
@@ -820,12 +821,7 @@ fn own_cte_bodies(sql: &str, inner: Dialect) -> Vec<(String, String)> {
     select
         .ctes
         .iter()
-        .map(|cte| {
-            (
-                cte.name.to_lowercase(),
-                generate(cte.query.as_ref(), inner),
-            )
-        })
+        .map(|cte| (cte.name.to_lowercase(), generate(cte.query.as_ref(), inner)))
         .collect()
 }
 
@@ -890,7 +886,10 @@ fn splice(lineage: &mut ColumnLineage, at: usize, upstream: ColumnLineage) {
         let mut root = upstream.nodes[0].clone();
         root.kind = ColumnNodeKind::Expression;
         lineage.nodes.push(root);
-        lineage.edges.push(ColumnEdge { from: at, to: start });
+        lineage.edges.push(ColumnEdge {
+            from: at,
+            to: start,
+        });
         anchor = start;
     }
     for node in upstream.nodes.iter().skip(1) {
@@ -1310,7 +1309,11 @@ fn plan_step_label(step: &sqlglot_rust::Step) -> String {
             group_by,
             aggregations,
             ..
-        } => format!("Aggregate({} 组 / {} 聚合)", group_by.len(), aggregations.len()),
+        } => format!(
+            "Aggregate({} 组 / {} 聚合)",
+            group_by.len(),
+            aggregations.len()
+        ),
         Step::Sort { order_by, .. } => format!("Sort({} 键)", order_by.len()),
         Step::Join { join_type, .. } => format!("Join({join_type:?})"),
         Step::Limit { .. } => "Limit".to_string(),

@@ -20,7 +20,7 @@
 //! 「挂没挂」仍不是本模块的事：那是运行态事实（`duckdb_databases()` 里有没有这个别名），
 //! 对账在面板与重放（`federation::bootstrap`）里做。
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
@@ -156,8 +156,9 @@ pub fn set_analysis_alias(
     };
     if changed == 0 {
         // 全局连接：登记行在（或刚被删）就是它该有的状态，没有列可写。
-        let has_own_row =
-            crate::persistence::attach_sources::find_by_conn(conn, conn_id).unwrap_or(None).is_some();
+        let has_own_row = crate::persistence::attach_sources::find_by_conn(conn, conn_id)
+            .unwrap_or(None)
+            .is_some();
         if has_own_row || alias.is_none() {
             return Ok(());
         }
@@ -354,7 +355,8 @@ pub fn list_in_project(
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let conn = Connection::open(&path).map_err(|e| storage_err("open_project_db", e.to_string()))?;
+    let conn =
+        Connection::open(&path).map_err(|e| storage_err("open_project_db", e.to_string()))?;
     list(&conn)
 }
 
@@ -371,7 +373,8 @@ pub fn publish_project(
         publish_primary(None);
         return Ok(Vec::new());
     }
-    let conn = Connection::open(&path).map_err(|e| storage_err("open_project_db", e.to_string()))?;
+    let conn =
+        Connection::open(&path).map_err(|e| storage_err("open_project_db", e.to_string()))?;
     let rows = list(&conn)?;
     let primary = primary(&conn)?;
     publish_from_connections(&conn);
@@ -474,14 +477,20 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].connection_id.as_deref(), Some("G_conn_shop"));
 
-        assert_eq!(analysis_alias_of(&c, "G_conn_shop").as_deref(), Some("g_shop"));
+        assert_eq!(
+            analysis_alias_of(&c, "G_conn_shop").as_deref(),
+            Some("g_shop")
+        );
 
         // 没有列可写，但行在 = 标识成立，不应当报失败
         set_analysis_alias(&c, "G_conn_shop", Some("g_shop")).expect("全局连接标识不该报错");
         set_analysis_alias(&c, "G_conn_shop", None).expect("清标识按幂等收尾");
 
         publish_from_connections(&c);
-        assert_eq!(alias_for_connection("G_conn_shop").as_deref(), Some("g_shop"));
+        assert_eq!(
+            alias_for_connection("G_conn_shop").as_deref(),
+            Some("g_shop")
+        );
         assert!(is_registered("G_conn_shop"));
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -99,12 +99,19 @@ mod tests {
     fn a_query_becomes_a_tree_rooted_at_the_last_operator() {
         let state = analyze("SELECT a, SUM(b) AS s FROM t WHERE a > 1 GROUP BY a ORDER BY s DESC");
         assert_eq!(state.kind, SqlPanelKind::Explain);
-        assert!(state.problem.is_none(), "简单查询不该降级：{:?}", state.problem);
+        assert!(
+            state.problem.is_none(),
+            "简单查询不该降级：{:?}",
+            state.problem
+        );
         let plan = state.plan.expect("应有计划树");
         assert!(plan.steps.len() >= 3, "至少 Scan / Aggregate / Sort");
         assert_eq!(plan.steps[0].depth, 0, "根算子排第一行");
         assert!(
-            state.detail.as_deref().is_some_and(|m| m.starts_with("graph TD")),
+            state
+                .detail
+                .as_deref()
+                .is_some_and(|m| m.starts_with("graph TD")),
             "源码档与树同源，要能复制"
         );
         assert!(state.summary.contains("个算子"));
@@ -115,8 +122,14 @@ mod tests {
         let state = analyze("CREATE TABLE t (id INT)");
         assert!(state.is_empty(), "没有算子就没有可摆的东西");
         let problem = state.problem.expect("空态必须给原因");
-        assert!(problem.contains("查询语句"), "要说清为什么不支持：{problem}");
-        assert!(problem.contains("执行计划"), "要指向真实计划的那条路：{problem}");
+        assert!(
+            problem.contains("查询语句"),
+            "要说清为什么不支持：{problem}"
+        );
+        assert!(
+            problem.contains("执行计划"),
+            "要指向真实计划的那条路：{problem}"
+        );
     }
 
     #[test]
@@ -152,6 +165,9 @@ mod tests {
             .map(|step| depths[step.id])
             .collect();
         assert_eq!(scans.len(), 2, "JOIN 两侧各一个 Scan");
-        assert!(scans.iter().all(|depth| *depth >= 1), "Scan 是叶子：{scans:?}");
+        assert!(
+            scans.iter().all(|depth| *depth >= 1),
+            "Scan 是叶子：{scans:?}"
+        );
     }
 }

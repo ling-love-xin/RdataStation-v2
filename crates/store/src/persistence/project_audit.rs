@@ -17,7 +17,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 use shared::crypto;
 use shared::error::{CoreError, StorageError};
@@ -281,9 +281,7 @@ fn walk_json(
                     format!("{path}.{key}")
                 };
                 let is_secret_key = SECRET_KEYS.contains(&key.as_str());
-                if is_secret_key
-                    && let Some(s) = value.as_str()
-                {
+                if is_secret_key && let Some(s) = value.as_str() {
                     if !s.trim().is_empty() {
                         let status =
                             classify_json_field(s, ctx.project_key.as_ref(), ctx.legacy_keys);
@@ -325,8 +323,7 @@ fn scan_json_table(
         .map_err(|e| store_err("query_json_audit", format!("{table}: {e}")))?;
 
     for row in rows {
-        let (id, raw) =
-            row.map_err(|e| store_err("row_json_audit", format!("{table}: {e}")))?;
+        let (id, raw) = row.map_err(|e| store_err("row_json_audit", format!("{table}: {e}")))?;
         let raw = raw.trim();
         if raw.is_empty() {
             continue;
@@ -435,10 +432,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let p = std::env::temp_dir().join(format!(
-            "rds_audit_{tag}_{}_{nanos}",
-            std::process::id()
-        ));
+        let p =
+            std::env::temp_dir().join(format!("rds_audit_{tag}_{}_{nanos}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
     }
@@ -450,10 +445,8 @@ mod tests {
 
         let project_ct = project_vault::encrypt_for_project(&root, "proj-pw").unwrap();
         let imported_old = [9u8; 32];
-        let legacy_ct =
-            crypto::encrypt_password_with_key(&imported_old, "legacy-pw").unwrap();
-        let unknown_ct =
-            crypto::encrypt_password_with_key(&[3u8; 32], "unknown-pw").unwrap();
+        let legacy_ct = crypto::encrypt_password_with_key(&imported_old, "legacy-pw").unwrap();
+        let unknown_ct = crypto::encrypt_password_with_key(&[3u8; 32], "unknown-pw").unwrap();
 
         conn.execute(
             "INSERT INTO connections VALUES ('c_proj','项目库',?1)",
@@ -516,11 +509,7 @@ mod tests {
         );
 
         // 展示名带到明细，但任何 finding 都不含口令值。
-        let legacy_finding = report
-            .findings
-            .iter()
-            .find(|f| f.id == "c_legacy")
-            .unwrap();
+        let legacy_finding = report.findings.iter().find(|f| f.id == "c_legacy").unwrap();
         assert_eq!(legacy_finding.label.as_deref(), Some("旧库"));
         let debug = format!("{report:?}");
         assert!(!debug.contains("legacy-pw"), "报告不得泄露明文：{debug}");

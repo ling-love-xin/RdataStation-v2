@@ -736,21 +736,57 @@ mod tests {
 
     #[test]
     fn driver_implementations_share_fingerprint_within_family() {
-        let mysql_legacy = network("mysql", "db.internal", Some(3306), None, "orders", "-", "app_ro");
-        let mysql_native =
-            network("mysql_native", "db.internal", Some(3306), None, "orders", "-", "app_ro");
+        let mysql_legacy = network(
+            "mysql",
+            "db.internal",
+            Some(3306),
+            None,
+            "orders",
+            "-",
+            "app_ro",
+        );
+        let mysql_native = network(
+            "mysql_native",
+            "db.internal",
+            Some(3306),
+            None,
+            "orders",
+            "-",
+            "app_ro",
+        );
         assert_eq!(
             mysql_legacy.fingerprint(),
             mysql_native.fingerprint(),
             "mysql 与 mysql_native 必须同指纹（同一物理库、同一族）"
         );
 
-        let pg_legacy =
-            network("postgres", "db.internal", Some(5432), None, "orders", "-", "app_ro");
-        let pg_native =
-            network("postgres_native", "db.internal", Some(5432), None, "orders", "-", "app_ro");
-        let pg_plugin =
-            network("postgresql", "db.internal", Some(5432), None, "orders", "-", "app_ro");
+        let pg_legacy = network(
+            "postgres",
+            "db.internal",
+            Some(5432),
+            None,
+            "orders",
+            "-",
+            "app_ro",
+        );
+        let pg_native = network(
+            "postgres_native",
+            "db.internal",
+            Some(5432),
+            None,
+            "orders",
+            "-",
+            "app_ro",
+        );
+        let pg_plugin = network(
+            "postgresql",
+            "db.internal",
+            Some(5432),
+            None,
+            "orders",
+            "-",
+            "app_ro",
+        );
         assert_eq!(pg_legacy.fingerprint(), pg_native.fingerprint());
         assert_eq!(
             pg_legacy.fingerprint(),
@@ -795,7 +831,10 @@ mod tests {
             identity.cache_file_name(),
             Some(cache_file_name(&fingerprint))
         );
-        assert_eq!(cache_file_name("0123456789abcdef"), "0123456789abcdef.sqlite");
+        assert_eq!(
+            cache_file_name("0123456789abcdef"),
+            "0123456789abcdef.sqlite"
+        );
     }
 
     // ==================== 接线桥：identity_from_url ====================

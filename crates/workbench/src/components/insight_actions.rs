@@ -8,14 +8,12 @@
 //! 回执一律走状态栏（`Shared::say`）：导出是「菜单一点、对话框一关」的动作，
 //! 结果说在状态栏够了，不往 280px 的面板里再塞一行提示。
 
-use shared::i18n::tr;
 use gpui_kit::{App, Context, Entity, Subscription, Window};
+use shared::i18n::tr;
 // `open_alert_dialog` 是 WindowExt 提供的方法（gpui-component 的扩展 trait）
 use gpui_kit::component::WindowExt as _;
 
-use analytics_resource::model::{
-    ArchiveBinding, ArchiveKind, ArchiveRequest, PayloadMode,
-};
+use analytics_resource::model::{ArchiveBinding, ArchiveKind, ArchiveRequest, PayloadMode};
 use insight::insight_view::InsightView;
 use insight::{InsightEvent, InsightService, SampleSource, SchemaExportFormat};
 

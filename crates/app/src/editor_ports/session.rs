@@ -1,4 +1,4 @@
-﻿// 责任: 全局库 `editor_contexts` 行 ↔ 新栈 `SavedDoc` 快照的双向映射，加一个薄的读写口。
+// 责任: 全局库 `editor_contexts` 行 ↔ 新栈 `SavedDoc` 快照的双向映射，加一个薄的读写口。
 //
 // 边界：
 //   - **只搬文档事实**：正文 / 光标 / 选区 / schema / 缩进 / 通道 / 连接绑定 / 模式。
@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use editor_model::channel::ExecChannel;
 use editor_model::lang::registry::{PLAIN, SQL};
-use editor_model::recovery::{SavedDoc, DEFAULT_TAB_SIZE};
+use editor_model::recovery::{DEFAULT_TAB_SIZE, SavedDoc};
 use editor_model::spec::DocSpec;
 use engine::persistence::workbench_context_store::{EditorContext, WorkbenchContextStore};
 
@@ -262,7 +262,10 @@ mod tests {
     fn a_row_becomes_a_snapshot_without_the_result_columns() {
         let doc = saved_from_row(row("sql"));
         assert_eq!(doc.key, "d:/proj/a.sql");
-        assert_eq!(doc.path.as_deref(), Some(std::path::Path::new("d:/proj/a.sql")));
+        assert_eq!(
+            doc.path.as_deref(),
+            Some(std::path::Path::new("d:/proj/a.sql"))
+        );
         assert_eq!(doc.content, "select 1");
         assert_eq!(doc.cursor, 3);
         assert_eq!(doc.selection, Some((0, 3)));

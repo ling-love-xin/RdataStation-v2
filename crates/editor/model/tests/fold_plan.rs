@@ -34,7 +34,10 @@ fn a_parenthesis_group_over_lines_folds_from_open_to_close() {
 #[test]
 fn groups_closed_on_one_line_do_not_fold() {
     assert_eq!(lines("SELECT (1) AS x", &sql()), []);
-    assert_eq!(lines("SELECT count(*) FROM t WHERE a IN (1, 2)", &sql()), []);
+    assert_eq!(
+        lines("SELECT count(*) FROM t WHERE a IN (1, 2)", &sql()),
+        []
+    );
     assert_eq!(lines("SELECT CASE WHEN a THEN 1 END AS x", &sql()), []);
 }
 
@@ -125,9 +128,15 @@ fn oversized_text_is_not_scanned() {
 #[test]
 fn candidates_are_unique_and_ordered() {
     // `(` 与 CASE 同行开、同行收 → 两个相同候选，收口后只留一条
-    assert_eq!(lines("SELECT (CASE a\n  WHEN 1 THEN 2\nEND)", &sql()), [(0, 2)]);
+    assert_eq!(
+        lines("SELECT (CASE a\n  WHEN 1 THEN 2\nEND)", &sql()),
+        [(0, 2)]
+    );
     // 两组括号：0→2 与 2→4，按起始行升序
-    assert_eq!(lines("SELECT (\n  1\n), (\n  2\n) FROM t", &sql()), [(0, 2), (2, 4)]);
+    assert_eq!(
+        lines("SELECT (\n  1\n), (\n  2\n) FROM t", &sql()),
+        [(0, 2), (2, 4)]
+    );
 }
 
 #[test]
@@ -233,12 +242,16 @@ fn a_region_marker_pair_folds_the_lines_between_them() {
     let text = "-- region 取数\nSELECT 1;\nSELECT 2;\n-- endregion";
     assert_eq!(lines(text, &sql_regions()), [(0, 3)]);
     // 名字可以没有，也可以两边不一致（VS Code 也不校验）
-    assert_eq!(lines("--region\nSELECT 1;\n-- endregion 别的名字", &sql_regions()), [(0, 2)]);
+    assert_eq!(
+        lines("--region\nSELECT 1;\n-- endregion 别的名字", &sql_regions()),
+        [(0, 2)]
+    );
 }
 
 #[test]
 fn regions_nest_and_pair_on_a_stack() {
-    let text = "-- region 外\nSELECT 1;\n-- region 内\nSELECT 2;\n-- endregion\nSELECT 3;\n-- endregion";
+    let text =
+        "-- region 外\nSELECT 1;\n-- region 内\nSELECT 2;\n-- endregion\nSELECT 3;\n-- endregion";
     assert_eq!(lines(text, &sql_regions()), [(0, 6), (2, 4)]);
 }
 
@@ -254,7 +267,11 @@ fn half_a_region_produces_no_candidate() {
 #[test]
 fn region_markers_in_every_line_comment_style_are_recognised() {
     let sql_text = "  -- region\n  SELECT 1;\n  -- endregion";
-    assert_eq!(lines(sql_text, &sql_regions()), [(0, 2)], "带缩进的标记也认");
+    assert_eq!(
+        lines(sql_text, &sql_regions()),
+        [(0, 2)],
+        "带缩进的标记也认"
+    );
     let code_text = "# region\nx = 1\n# endregion";
     assert_eq!(lines(code_text, &FoldPlan::CODE), [(0, 2)]);
     let rust_text = "// region\nfn f() {}\n// endregion";
@@ -265,7 +282,11 @@ fn region_markers_in_every_line_comment_style_are_recognised() {
 fn markers_inside_a_multi_line_string_or_comment_do_not_count() {
     // Python docstring 里贴着一段示例：那两行不是标记
     let text = "doc = \"\"\"\n# region\nb\n# endregion\n\"\"\"";
-    assert_eq!(lines(text, &FoldPlan::CODE), [(0, 4)], "只留 docstring 自身那条");
+    assert_eq!(
+        lines(text, &FoldPlan::CODE),
+        [(0, 4)],
+        "只留 docstring 自身那条"
+    );
     // SQL 里同样的情形（`'` 跨行字符串）
     let quoted = "x = '\n-- region\n-- endregion\n'";
     let found = lines(quoted, &sql_regions());
@@ -364,4 +385,3 @@ fn empty_overrides_change_nothing() {
         "EMPTY 覆盖必须与不带覆盖一字不差"
     );
 }
-

@@ -273,11 +273,16 @@ pub enum FetchMode {
 pub enum FetchOp {
     First,
     /// 无游标通道的无状态续取（可能因上层写入而看到不同的行，需在 `Applied` 里如实记录）。
-    Next { offset: u64 },
+    Next {
+        offset: u64,
+    },
     /// 无状态窗口续取（半开区间 `[lo, hi)`）：驱动自己跳掉前 `lo` 行、交付 `hi-lo` 行。
     /// 与 [`FetchOp::Next`] 是同一件事的两种表达（`Next{offset}` ≡ `Range{lo: offset, hi: offset+page}`），
     /// 都**不依赖**服务端游标；跳过行的扫描代价由驱动如实计进 `scanned_hint`。
-    Range { lo: u64, hi: u64 },
+    Range {
+        lo: u64,
+        hi: u64,
+    },
 }
 
 /// 一次取数的完整意图。
@@ -521,7 +526,8 @@ mod tests {
 
     /// 能力必须绑客户端库版本：空版本等于「一年后没人知道当时是什么行为」。
     #[test]
-    fn every_entry_names_the_client_library_version() {        for entry in FETCH_CAPABILITY_TABLE.iter() {
+    fn every_entry_names_the_client_library_version() {
+        for entry in FETCH_CAPABILITY_TABLE.iter() {
             assert!(
                 !entry.driver_version.trim().is_empty(),
                 "{} 缺客户端库版本",
@@ -546,9 +552,9 @@ mod tests {
     fn limit_matches_the_implemented_channel() {
         let cases = [
             ("postgres_native", LimitImpl::ServerSide), // execute_paged: bind + query_portal
-            ("sqlite", LimitImpl::ClientSideStop),       // execute_paged: Rows 读到 n+1
+            ("sqlite", LimitImpl::ClientSideStop),      // execute_paged: Rows 读到 n+1
             ("mysql_native", LimitImpl::ClientSideStop), // execute_paged: query_iter 读到 n+1
-            ("duckdb", LimitImpl::ClientSideStop),       // execute_paged: Rows 读到 n+1
+            ("duckdb", LimitImpl::ClientSideStop),      // execute_paged: Rows 读到 n+1
         ];
         for (id, expected) in cases {
             let entry = caps_for(id).unwrap_or_else(|| panic!("{id} 未声明"));
@@ -564,8 +570,7 @@ mod tests {
                 assert!(
                     entry.acceptance.verified,
                     "{} 声称了 {:?} 却没有真机证据",
-                    entry.driver_id,
-                    entry.caps.limit
+                    entry.driver_id, entry.caps.limit
                 );
             }
         }

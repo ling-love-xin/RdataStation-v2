@@ -1,10 +1,10 @@
 //! 列卡展开体：规则开关 + 警告块 + 五区 Tab + 当前区内容 + 检查器汇总 + SQL 入口。
 
-use shared::i18n::tr;
 use super::*;
 use gpui_kit::assets::IconName as AssetsIconName;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
+use shared::i18n::tr;
 
 impl super::super::InsightWorkspacePanel {
     /// 列卡展开体（折叠行在 folded.rs）。

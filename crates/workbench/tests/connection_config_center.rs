@@ -13,8 +13,8 @@ use std::rc::Rc;
 use gpui_kit::component::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    point, AppContext as _, Context, ElementId, Entity, IntoElement, Render, SharedString,
-    TestAppContext, VisualTestContext, Window,
+    AppContext as _, Context, ElementId, Entity, IntoElement, Render, SharedString, TestAppContext,
+    VisualTestContext, Window, point,
 };
 
 use connection_dialog::ManagerKind;

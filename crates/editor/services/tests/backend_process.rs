@@ -13,9 +13,7 @@ fn request(handle: &str, script: &str) -> ExecRequest {
     ExecRequest::new(
         DocumentId::new("doc-1"),
         handle,
-        ExecTarget::Process(
-            RunSpec::new("cmd").with_args(["/C", script]),
-        ),
+        ExecTarget::Process(RunSpec::new("cmd").with_args(["/C", script])),
         LangId::new("plain"),
         "",
     )
@@ -131,7 +129,12 @@ async fn live_timeout_change_applies_to_the_next_run() {
         .run(request("p5", "echo hi"), silent())
         .await
         .expect("应跑完");
-    assert_eq!(quick.kind(), ResultKind::Stream, "实际: {:?}", quick.outcome());
+    assert_eq!(
+        quick.kind(),
+        ResultKind::Stream,
+        "实际: {:?}",
+        quick.outcome()
+    );
 }
 
 #[cfg(windows)]
@@ -154,7 +157,10 @@ async fn cancel_stops_the_in_flight_request_and_queued_runs_are_not_faked() {
     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
     assert!(backend.cancel(&handle), "已经在跑的必须受理");
 
-    let envelope = running.await.expect("任务不该 panic").expect("取消也是结论");
+    let envelope = running
+        .await
+        .expect("任务不该 panic")
+        .expect("取消也是结论");
     assert_eq!(
         envelope.kind(),
         ResultKind::Cancelled,

@@ -1,6 +1,6 @@
 // 责任: editor-model 的 L1 单测（缩进规则：检测 / 转换 / 裁剪行尾空白）。
 
-use rds_editor_model::indent::{trim_trailing_whitespace, IndentRules};
+use rds_editor_model::indent::{IndentRules, trim_trailing_whitespace};
 
 #[test]
 fn detect_tab_indent() {
@@ -48,7 +48,10 @@ fn convert_spaces_to_tabs_uses_div_and_remainder() {
 
 #[test]
 fn convert_preserves_body_and_newlines() {
-    assert_eq!(IndentRules::new(4, true).convert("select 1;\n"), "select 1;\n");
+    assert_eq!(
+        IndentRules::new(4, true).convert("select 1;\n"),
+        "select 1;\n"
+    );
     // 最后一行没有换行也原样保留
     assert_eq!(IndentRules::new(4, false).convert("  z"), "  z");
     // CRLF 的 \r 属于行尾，不参与缩进

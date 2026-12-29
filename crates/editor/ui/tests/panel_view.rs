@@ -29,7 +29,7 @@ use gpui_kit::{App, TestAppContext, Window};
 use rds_editor_ui::body::Refusal;
 use rds_editor_ui::chrome::status_bar::Slot;
 use rds_editor_ui::panel::{
-    handled_action, DocView, EditorPanel, EditorView, HostCommand, Landing, SessionView,
+    DocView, EditorPanel, EditorView, HostCommand, Landing, SessionView, handled_action,
 };
 
 fn sql_panel(read_only: bool, dirty: bool) -> EditorPanel {
@@ -58,19 +58,31 @@ fn draw(cx: &mut gpui_kit::VisualTestContext) {
 fn a_pushed_lock_reaches_the_kernel_and_the_badge(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "select 1;", window, cx)
+        EditorView::new(
+            sql_panel(false, false),
+            &SQL_PROFILE,
+            "select 1;",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
     cx.update(|_window, cx| {
         assert!(!view.read(cx).body().read(cx).read_only(), "初始可编辑");
-        let right = view.read(cx).status(cx).text_for(Slot::Right).expect("右段");
+        let right = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Right)
+            .expect("右段");
         assert!(!right.contains("只读"), "可编辑时不摆只读徽标：{right}");
     });
 
     // 上锁（项目维度）→ 内核立刻不可编辑，工具栏锁按下且不可点（tooltip 给原因）
     cx.update(|_window, cx| {
-        view.update(cx, |view, cx| view.set_lock(ReadOnly::NONE.with_project(true), cx));
+        view.update(cx, |view, cx| {
+            view.set_lock(ReadOnly::NONE.with_project(true), cx)
+        });
     });
     draw(cx);
     cx.update(|_window, cx| {
@@ -78,11 +90,18 @@ fn a_pushed_lock_reaches_the_kernel_and_the_badge(cx: &mut TestAppContext) {
             view.read(cx).body().read(cx).read_only(),
             "只读位必须落到内核，否则正文还能敲字"
         );
-        let right = view.read(cx).status(cx).text_for(Slot::Right).expect("右段");
+        let right = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Right)
+            .expect("右段");
         assert!(!right.contains("只读"), "状态栏不重复只读事实：{right}");
         let cluster = view.read(cx).right_cluster();
         assert!(cluster.locked(), "项目锁 → 锁按钮按下");
-        assert!(!cluster.lock_clickable(), "项目锁不是用户能解的，按钮必须置灰");
+        assert!(
+            !cluster.lock_clickable(),
+            "项目锁不是用户能解的，按钮必须置灰"
+        );
         assert!(
             cluster.lock_tooltip().contains("项目只读模式"),
             "tooltip 要说清是哪一维锁着：{}",
@@ -96,8 +115,15 @@ fn a_pushed_lock_reaches_the_kernel_and_the_badge(cx: &mut TestAppContext) {
     });
     draw(cx);
     cx.update(|_window, cx| {
-        assert!(!view.read(cx).body().read(cx).read_only(), "解锁后正文恢复可编辑");
-        let right = view.read(cx).status(cx).text_for(Slot::Right).expect("右段");
+        assert!(
+            !view.read(cx).body().read(cx).read_only(),
+            "解锁后正文恢复可编辑"
+        );
+        let right = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Right)
+            .expect("右段");
         assert!(!right.contains("只读"), "徽标随解锁撤掉：{right}");
         assert!(!view.read(cx).right_cluster().locked(), "锁按钮随解锁抬起");
     });
@@ -138,11 +164,7 @@ fn a_snapshot_restores_text_caret_and_selection(cx: &mut TestAppContext) {
         assert_eq!(selection, 0..7, "选区必须是快照里的字节区间");
         // 内核是**单光标**语义：有选区时光标落在选区末端（`set_selected_range` 的 end），
         // 快照里那个独立 cursor 只在"无选区"时才决定落点——与旧 `restore_session` 同一次序。
-        assert_eq!(
-            view.cursor_position(cx),
-            (0, 7),
-            "有选区时光标跟选区末端走"
-        );
+        assert_eq!(view.cursor_position(cx), (0, 7), "有选区时光标跟选区末端走");
     });
 }
 
@@ -181,7 +203,13 @@ fn a_snapshot_without_a_selection_puts_the_caret_where_it_was(cx: &mut TestAppCo
             (1, 0),
             "光标 9 必须落成第 2 行行首（0 起）"
         );
-        let selection = view.read(cx).body().read(cx).state().read(cx).selected_range();
+        let selection = view
+            .read(cx)
+            .body()
+            .read(cx)
+            .state()
+            .read(cx)
+            .selected_range();
         assert!(selection.is_empty(), "没选区的快照不该恢复出选区");
     });
 }
@@ -190,7 +218,13 @@ fn a_snapshot_without_a_selection_puts_the_caret_where_it_was(cx: &mut TestAppCo
 fn panel_mounts_in_a_window_and_draws(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;", window, cx)
+        EditorView::new(
+            sql_panel(false, false),
+            &SQL_PROFILE,
+            "SELECT 1;",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
@@ -255,8 +289,14 @@ fn toolbar_click_and_fire_share_the_same_sink(cx: &mut TestAppContext) {
         }
     };
     let (view, cx) = cx.add_window_view(move |window, cx| {
-        EditorView::new(sql_panel(false, true), &SQL_PROFILE, "SELECT 1;", window, cx)
-            .with_command_sink(sink)
+        EditorView::new(
+            sql_panel(false, true),
+            &SQL_PROFILE,
+            "SELECT 1;",
+            window,
+            cx,
+        )
+        .with_command_sink(sink)
     });
     draw(cx);
 
@@ -286,8 +326,14 @@ fn panel_landing_splits_local_commands_from_host_commands(cx: &mut TestAppContex
         }
     };
     let (view, cx) = cx.add_window_view(move |window, cx| {
-        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "select 1;\n", window, cx)
-            .with_command_sink(sink)
+        EditorView::new(
+            sql_panel(false, false),
+            &SQL_PROFILE,
+            "select 1;\n",
+            window,
+            cx,
+        )
+        .with_command_sink(sink)
     });
     draw(cx);
 
@@ -295,9 +341,13 @@ fn panel_landing_splits_local_commands_from_host_commands(cx: &mut TestAppContex
     cx.update(|window, cx| {
         view.update(cx, |view, view_cx| {
             let state = view.body().read(view_cx).state().clone();
-            state.update(view_cx, |state, inner| state.set_selected_range(0..9, inner));
+            state.update(view_cx, |state, inner| {
+                state.set_selected_range(0..9, inner)
+            });
         });
-        let landing = view.update(cx, |view, view_cx| view.handle("edit.toggle-comment", window, view_cx));
+        let landing = view.update(cx, |view, view_cx| {
+            view.handle("edit.toggle-comment", window, view_cx)
+        });
         assert_eq!(landing, Landing::Done, "注释必须由面板就地完成");
     });
     cx.update(|_window, cx| {
@@ -315,7 +365,9 @@ fn panel_landing_splits_local_commands_from_host_commands(cx: &mut TestAppContex
 
     // 宿主类（保存 / 执行）交注入出口，落点如实回报
     cx.update(|window, cx| {
-        let landing = view.update(cx, |view, view_cx| view.handle("run.execute", window, view_cx));
+        let landing = view.update(cx, |view, view_cx| {
+            view.handle("run.execute", window, view_cx)
+        });
         assert_eq!(landing, Landing::Host);
     });
     assert_eq!(fired.borrow().as_slice(), ["run.execute"]);
@@ -331,11 +383,16 @@ fn panel_landing_splits_local_commands_from_host_commands(cx: &mut TestAppContex
             "切换必须落到面板书签集合（光标在 0 行）"
         );
     });
-    assert_eq!(fired.borrow().as_slice(), ["run.execute"], "书签不得绕道宿主");
+    assert_eq!(
+        fired.borrow().as_slice(),
+        ["run.execute"],
+        "书签不得绕道宿主"
+    );
     // 表外标签：未路由
     cx.update(|window, cx| {
-        let landing =
-            view.update(cx, |view, view_cx| view.handle("no.such-action", window, view_cx));
+        let landing = view.update(cx, |view, view_cx| {
+            view.handle("no.such-action", window, view_cx)
+        });
         assert_eq!(landing, Landing::Unrouted);
     });
 }
@@ -344,7 +401,13 @@ fn panel_landing_splits_local_commands_from_host_commands(cx: &mut TestAppContex
 fn read_only_refuses_comment_edits_and_leaves_text_untouched(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(true, false), &SQL_PROFILE, "select 1;\n", window, cx)
+        EditorView::new(
+            sql_panel(true, false),
+            &SQL_PROFILE,
+            "select 1;\n",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
@@ -367,7 +430,13 @@ fn read_only_refuses_comment_edits_and_leaves_text_untouched(cx: &mut TestAppCon
 fn host_action_without_sink_reports_no_host_instead_of_silence(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "select 1;\n", window, cx)
+        EditorView::new(
+            sql_panel(false, false),
+            &SQL_PROFILE,
+            "select 1;\n",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
@@ -380,8 +449,9 @@ fn host_action_without_sink_reports_no_host_instead_of_silence(cx: &mut TestAppC
 #[gpui_kit::test]
 fn edits_land_in_the_kernel_and_read_back(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let (view, cx) =
-        cx.add_window_view(|window, cx| EditorView::new(sql_panel(false, false), &SQL_PROFILE, "", window, cx));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "", window, cx)
+    });
     draw(cx);
 
     cx.update(|_window, cx| assert_eq!(view.read(cx).text(cx), ""));
@@ -396,7 +466,13 @@ fn edits_land_in_the_kernel_and_read_back(cx: &mut TestAppContext) {
 fn read_only_document_reaches_the_kernel(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(true, false), &SQL_PROFILE, "SELECT 1;", window, cx)
+        EditorView::new(
+            sql_panel(true, false),
+            &SQL_PROFILE,
+            "SELECT 1;",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
@@ -410,7 +486,10 @@ fn read_only_document_reaches_the_kernel(cx: &mut TestAppContext) {
         // 用户裁决：只读事实只在工具栏锁上表达，状态栏不重复（两处都写会模糊"谁说了算"）
         let status = v.status(cx);
         assert!(
-            !status.text_for(Slot::Right).unwrap_or_default().contains("只读"),
+            !status
+                .text_for(Slot::Right)
+                .unwrap_or_default()
+                .contains("只读"),
             "只读文档的状态栏不得再摆只读徽标"
         );
         assert!(
@@ -424,7 +503,13 @@ fn read_only_document_reaches_the_kernel(cx: &mut TestAppContext) {
 fn status_bar_reports_executor_and_shape(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;", window, cx)
+        EditorView::new(
+            sql_panel(false, false),
+            &SQL_PROFILE,
+            "SELECT 1;",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
@@ -472,7 +557,10 @@ fn reveal_lands_the_caret_on_the_line_and_scrolls_it_into_view(cx: &mut TestAppC
         );
         // 状态栏读的是内核同一份行列（界面按 1 基显示）
         let right = view.status(cx).text_for(Slot::Right).unwrap_or_default();
-        assert!(right.contains("Ln 201, Col 1"), "状态栏要显示内核行列：{right}");
+        assert!(
+            right.contains("Ln 201, Col 1"),
+            "状态栏要显示内核行列：{right}"
+        );
     });
 }
 
@@ -480,7 +568,13 @@ fn reveal_lands_the_caret_on_the_line_and_scrolls_it_into_view(cx: &mut TestAppC
 fn bookmark_toggle_writes_panel_state_and_leaves_the_document_alone(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
+        EditorView::new(
+            sql_panel(false, false),
+            &SQL_PROFILE,
+            "SELECT 1;\n",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
@@ -544,7 +638,9 @@ fn bookmark_navigation_cycles_and_reveals_the_target_line(cx: &mut TestAppContex
     cx.update(|_window, cx| {
         view.update(cx, |view, view_cx| {
             let state = view.body().read(view_cx).state().clone();
-            state.update(view_cx, |state, inner| state.set_selected_range(0..1, inner));
+            state.update(view_cx, |state, inner| {
+                state.set_selected_range(0..1, inner)
+            });
         });
     });
 
@@ -602,7 +698,9 @@ fn bookmark_navigation_pins_the_note_of_the_target_line(cx: &mut TestAppContext)
     cx.update(|_window, cx| {
         view.update(cx, |view, view_cx| {
             let state = view.body().read(view_cx).state().clone();
-            state.update(view_cx, |state, inner| state.set_selected_range(0..1, inner));
+            state.update(view_cx, |state, inner| {
+                state.set_selected_range(0..1, inner)
+            });
         });
     });
 
@@ -647,7 +745,13 @@ fn a_keystroke_reaches_the_new_stack_through_the_action_type(cx: &mut TestAppCon
         )]);
     });
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
+        EditorView::new(
+            sql_panel(false, false),
+            &SQL_PROFILE,
+            "SELECT 1;\n",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
@@ -679,7 +783,13 @@ fn replacing_the_whole_text_is_one_undo_step(cx: &mut TestAppContext) {
 
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
+        EditorView::new(
+            sql_panel(false, false),
+            &SQL_PROFILE,
+            "SELECT 1;\n",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
@@ -690,7 +800,10 @@ fn replacing_the_whole_text_is_one_undo_step(cx: &mut TestAppContext) {
     });
     assert!(applied, "可写文档必须写进去");
     draw(cx);
-    assert_eq!(cx.update(|_window, cx| view.read(cx).text(cx)), "SELECT 2;\n");
+    assert_eq!(
+        cx.update(|_window, cx| view.read(cx).text(cx)),
+        "SELECT 2;\n"
+    );
 
     // 焦点落进内核，`ctrl-z` 才走到 `InputState` 的撤销动作
     cx.update(|window, cx| {
@@ -712,7 +825,13 @@ fn replacing_the_whole_text_is_one_undo_step(cx: &mut TestAppContext) {
 fn a_read_only_view_refuses_the_whole_text_replacement(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(true, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
+        EditorView::new(
+            sql_panel(true, false),
+            &SQL_PROFILE,
+            "SELECT 1;\n",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
@@ -730,7 +849,8 @@ fn a_read_only_view_refuses_the_whole_text_replacement(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn bookmark_note_dialog_opens_on_the_cursor_line_and_saves_the_label(cx: &mut TestAppContext) {    use gpui_kit::component::Root;
+fn bookmark_note_dialog_opens_on_the_cursor_line_and_saves_the_label(cx: &mut TestAppContext) {
+    use gpui_kit::component::Root;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, Entity};
 
@@ -745,9 +865,8 @@ fn bookmark_note_dialog_opens_on_the_cursor_line_and_saves_the_label(cx: &mut Te
     let slot: Rc<RefCell<Option<Entity<EditorView>>>> = Rc::new(RefCell::new(None));
     let slot_in = slot.clone();
     let (_root, cx) = cx.add_window_view(move |window, cx| {
-        let view = cx.new(|cx| {
-            EditorView::new(sql_panel(false, false), &SQL_PROFILE, text, window, cx)
-        });
+        let view =
+            cx.new(|cx| EditorView::new(sql_panel(false, false), &SQL_PROFILE, text, window, cx));
         *slot_in.borrow_mut() = Some(view.clone());
         Root::new(view, window, cx)
     });
@@ -794,7 +913,9 @@ fn bookmark_note_dialog_opens_on_the_cursor_line_and_saves_the_label(cx: &mut Te
 
     // 清空说明 = 书签退化成纯行号标记（书签留着，说明没了）
     cx.update(|_window, cx| {
-        let applied = view.update(cx, |view, view_cx| view.apply_bookmark_note(2, "   ", view_cx));
+        let applied = view.update(cx, |view, view_cx| {
+            view.apply_bookmark_note(2, "   ", view_cx)
+        });
         assert!(applied, "把已有的说明清空是真实改动");
         let view = view.read(cx);
         assert_eq!(view.panel().state().bookmark_note(2), None, "说明必须清掉");
@@ -818,7 +939,13 @@ fn bookmark_note_dialog_opens_on_the_cursor_line_and_saves_the_label(cx: &mut Te
 fn bookmark_note_rejects_overlong_text_and_ignores_noops(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
+        EditorView::new(
+            sql_panel(false, false),
+            &SQL_PROFILE,
+            "SELECT 1;\n",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
@@ -830,19 +957,30 @@ fn bookmark_note_rejects_overlong_text_and_ignores_noops(cx: &mut TestAppContext
         });
         assert!(!applied, "超长说明必须拒绝，而不是静默截断");
         let view = view.read(cx);
-        assert_eq!(view.panel().state().bookmark_note(0), None, "拒绝时状态一动不动");
-        assert!(!view.panel().state().has_bookmark(0), "拒绝时不得顺手打书签");
+        assert_eq!(
+            view.panel().state().bookmark_note(0),
+            None,
+            "拒绝时状态一动不动"
+        );
+        assert!(
+            !view.panel().state().has_bookmark(0),
+            "拒绝时不得顺手打书签"
+        );
     });
 
     // 同值重复保存（含首尾空白差异）都是无改动
     cx.update(|_window, cx| {
-        assert!(view.update(cx, |view, view_cx| view.apply_bookmark_note(0, "abc", view_cx)));
+        assert!(view.update(cx, |view, view_cx| {
+            view.apply_bookmark_note(0, "abc", view_cx)
+        }));
         assert!(
-            !view.update(cx, |view, view_cx| view.apply_bookmark_note(0, "abc", view_cx)),
+            !view.update(cx, |view, view_cx| view
+                .apply_bookmark_note(0, "abc", view_cx)),
             "同值不算改动"
         );
         assert!(
-            !view.update(cx, |view, view_cx| view.apply_bookmark_note(0, "  abc  ", view_cx)),
+            !view.update(cx, |view, view_cx| view
+                .apply_bookmark_note(0, "  abc  ", view_cx)),
             "只差首尾空白也不算改动"
         );
     });
@@ -891,7 +1029,10 @@ fn bookmark_gutter_marks_follow_the_toggle_command(cx: &mut TestAppContext) {
     goto(cx, 2);
     toggle(cx);
     cx.update(|_window, cx| {
-        assert!(view.read(cx).panel().state().has_bookmark(2), "状态里必须有第 2 行");
+        assert!(
+            view.read(cx).panel().state().has_bookmark(2),
+            "状态里必须有第 2 行"
+        );
     });
     assert_eq!(
         marks(cx),
@@ -902,14 +1043,24 @@ fn bookmark_gutter_marks_follow_the_toggle_command(cx: &mut TestAppContext) {
     // 2) 再加第 0 行 → 两条记号按行号升序（`BTreeSet` 的序）
     goto(cx, 0);
     toggle(cx);
-    assert_eq!(marks(cx), vec![0..9, 20..29], "多书签必须都画上，且按行号升序");
+    assert_eq!(
+        marks(cx),
+        vec![0..9, 20..29],
+        "多书签必须都画上，且按行号升序"
+    );
 
     // 3) 摘掉第 2 行 → 只剩第 0 行（不是"只加不减"）
     goto(cx, 2);
     toggle(cx);
     cx.update(|_window, cx| {
-        assert!(!view.read(cx).panel().state().has_bookmark(2), "第 2 行必须撤掉");
-        assert!(view.read(cx).panel().state().has_bookmark(0), "第 0 行必须留着");
+        assert!(
+            !view.read(cx).panel().state().has_bookmark(2),
+            "第 2 行必须撤掉"
+        );
+        assert!(
+            view.read(cx).panel().state().has_bookmark(0),
+            "第 0 行必须留着"
+        );
     });
     assert_eq!(marks(cx), vec![0..9], "撤掉的记号不得留残迹");
 
@@ -981,7 +1132,13 @@ fn toolbar_bookmark_toggle_follows_the_cursor(cx: &mut TestAppContext) {
 fn indent_starts_at_two_spaces_and_follows_an_explicit_change(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;\n", window, cx)
+        EditorView::new(
+            sql_panel(false, false),
+            &SQL_PROFILE,
+            "SELECT 1;\n",
+            window,
+            cx,
+        )
     });
 
     cx.update(|_window, cx| {
@@ -999,7 +1156,11 @@ fn indent_starts_at_two_spaces_and_follows_an_explicit_change(cx: &mut TestAppCo
     });
     cx.update(|_window, cx| {
         let indent = view.read(cx).indent(cx);
-        assert_eq!((indent.tab_size(), indent.hard_tabs()), (4, true), "宽度与制表符都要改到位");
+        assert_eq!(
+            (indent.tab_size(), indent.hard_tabs()),
+            (4, true),
+            "宽度与制表符都要改到位"
+        );
     });
 }
 
@@ -1034,15 +1195,26 @@ fn a_snapshot_restores_indent_but_a_missing_column_keeps_the_current_one(cx: &mu
     cx.update(|_window, cx| {
         let indent = view.read(cx).indent(cx);
         assert_eq!(indent.tab_size(), 4, "快照里的宽度必须落回视图");
-        assert!(!indent.hard_tabs(), "快照没写这一列 → 保留现状（空格缩进），不被默认值顶掉");
+        assert!(
+            !indent.hard_tabs(),
+            "快照没写这一列 → 保留现状（空格缩进），不被默认值顶掉"
+        );
     });
 
-    let blank = SavedDoc { tab_size: None, hard_tabs: None, ..snapshot.clone() };
+    let blank = SavedDoc {
+        tab_size: None,
+        hard_tabs: None,
+        ..snapshot.clone()
+    };
     cx.update(|window, cx| {
         view.update(cx, |view, cx| view.restore(&blank, window, cx));
     });
     cx.update(|_window, cx| {
-        assert_eq!(view.read(cx).indent(cx).tab_size(), 4, "「没存过」不等于「存过默认值」：不得被重置");
+        assert_eq!(
+            view.read(cx).indent(cx).tab_size(),
+            4,
+            "「没存过」不等于「存过默认值」：不得被重置"
+        );
     });
 }
 
@@ -1051,12 +1223,21 @@ fn a_snapshot_restores_indent_but_a_missing_column_keeps_the_current_one(cx: &mu
 fn status_bar_names_the_execution_channel_and_follows_a_switch(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;", window, cx)
+        EditorView::new(
+            sql_panel(false, false),
+            &SQL_PROFILE,
+            "SELECT 1;",
+            window,
+            cx,
+        )
     });
 
     let center = |cx: &mut gpui_kit::VisualTestContext| {
         cx.update(|_window, cx| {
-            view.read(cx).status(cx).text_for(Slot::Center).unwrap_or_default()
+            view.read(cx)
+                .status(cx)
+                .text_for(Slot::Center)
+                .unwrap_or_default()
         })
     };
 
@@ -1080,12 +1261,26 @@ fn status_bar_names_the_execution_channel_and_follows_a_switch(cx: &mut TestAppC
 fn status_bar_names_the_bound_schema_and_drops_it_when_unbound(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(false, false), &SQL_PROFILE, "SELECT 1;", window, cx)
+        EditorView::new(
+            sql_panel(false, false),
+            &SQL_PROFILE,
+            "SELECT 1;",
+            window,
+            cx,
+        )
     });
 
     cx.update(|_window, cx| {
-        assert_eq!(view.read(cx).schema(), None, "新建文档不绑 schema（用连接默认）");
-        let text = view.read(cx).status(cx).text_for(Slot::Center).unwrap_or_default();
+        assert_eq!(
+            view.read(cx).schema(),
+            None,
+            "新建文档不绑 schema（用连接默认）"
+        );
+        let text = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Center)
+            .unwrap_or_default();
         assert!(!text.contains("schema"), "没绑 schema 时不得占中段：{text}");
     });
 
@@ -1094,7 +1289,11 @@ fn status_bar_names_the_bound_schema_and_drops_it_when_unbound(cx: &mut TestAppC
     });
     cx.update(|_window, cx| {
         assert_eq!(view.read(cx).schema(), Some("sales"), "名字要掐掉空白再落");
-        let text = view.read(cx).status(cx).text_for(Slot::Center).unwrap_or_default();
+        let text = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Center)
+            .unwrap_or_default();
         assert!(text.contains("schema sales"), "绑定了就必须点名：{text}");
     });
 
@@ -1102,8 +1301,16 @@ fn status_bar_names_the_bound_schema_and_drops_it_when_unbound(cx: &mut TestAppC
         view.update(cx, |view, cx| view.set_schema(Some("   ".into()), cx));
     });
     cx.update(|_window, cx| {
-        assert_eq!(view.read(cx).schema(), None, "空白串等于没绑（回到连接默认）");
-        let text = view.read(cx).status(cx).text_for(Slot::Center).unwrap_or_default();
+        assert_eq!(
+            view.read(cx).schema(),
+            None,
+            "空白串等于没绑（回到连接默认）"
+        );
+        let text = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Center)
+            .unwrap_or_default();
         assert!(!text.contains("schema"), "解绑后不得再有残留：{text}");
     });
 }
@@ -1136,12 +1343,26 @@ fn a_snapshot_restores_the_schema_but_a_missing_column_keeps_the_current_binding
         view.update(cx, |view, cx| view.restore(&snapshot, window, cx));
     });
     cx.update(|_window, cx| {
-        assert_eq!(view.read(cx).schema(), Some("reporting"), "快照里的 schema 必须落回面板");
-        let text = view.read(cx).status(cx).text_for(Slot::Center).unwrap_or_default();
-        assert!(text.contains("schema reporting"), "恢复后状态栏要看得见：{text}");
+        assert_eq!(
+            view.read(cx).schema(),
+            Some("reporting"),
+            "快照里的 schema 必须落回面板"
+        );
+        let text = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Center)
+            .unwrap_or_default();
+        assert!(
+            text.contains("schema reporting"),
+            "恢复后状态栏要看得见：{text}"
+        );
     });
 
-    let blank = SavedDoc { schema: None, ..snapshot.clone() };
+    let blank = SavedDoc {
+        schema: None,
+        ..snapshot.clone()
+    };
     cx.update(|window, cx| {
         view.update(cx, |view, cx| view.restore(&blank, window, cx));
     });
@@ -1178,9 +1399,16 @@ fn a_snapshot_restores_the_toolbar_layout_but_a_missing_or_broken_code_keeps_the
 
     // 用户排过的布局：把「全部运行」藏掉（与默认序的编码串必然不同）
     let mut arranged = ToolbarLayout::default_layout();
-    assert!(arranged.set_visible(ToolbarItemId::ExecAll, false), "这一项必须可藏");
+    assert!(
+        arranged.set_visible(ToolbarItemId::ExecAll, false),
+        "这一项必须可藏"
+    );
     let code = arranged.encode();
-    assert_ne!(code, ToolbarLayout::default_layout().encode(), "夹具前提：两份编码必须不同");
+    assert_ne!(
+        code,
+        ToolbarLayout::default_layout().encode(),
+        "夹具前提：两份编码必须不同"
+    );
 
     let snapshot = SavedDoc {
         key: "d:/proj/i.sql".into(),
@@ -1208,11 +1436,17 @@ fn a_snapshot_restores_the_toolbar_layout_but_a_missing_or_broken_code_keeps_the
     });
 
     // 「没存过」与「解不开」都不得把现有布局重置成默认序
-    let missing = SavedDoc { toolbar: None, ..snapshot.clone() };
+    let missing = SavedDoc {
+        toolbar: None,
+        ..snapshot.clone()
+    };
     cx.update(|window, cx| {
         view.update(cx, |view, cx| view.restore(&missing, window, cx));
     });
-    let broken = SavedDoc { toolbar: Some("zzz".into()), ..snapshot.clone() };
+    let broken = SavedDoc {
+        toolbar: Some("zzz".into()),
+        ..snapshot.clone()
+    };
     cx.update(|window, cx| {
         view.update(cx, |view, cx| view.restore(&broken, window, cx));
     });
@@ -1238,6 +1472,10 @@ fn a_snapshot_restores_the_toolbar_layout_but_a_missing_or_broken_code_keeps_the
         view.update(cx, |view, cx| view.set_toolbar_layout(moved.clone(), cx));
     });
     cx.update(|_window, cx| {
-        assert_eq!(view.read(cx).toolbar_layout(), &moved, "回写口写进去的必须是读到的那一份");
+        assert_eq!(
+            view.read(cx).toolbar_layout(),
+            &moved,
+            "回写口写进去的必须是读到的那一份"
+        );
     });
 }

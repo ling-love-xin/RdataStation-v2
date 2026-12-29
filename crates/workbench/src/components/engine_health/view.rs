@@ -13,6 +13,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use super::format::{chip_text, clock_text, human_bytes, percent_text};
+use super::sections;
+use super::ui;
+use crate::view::WorkbenchView;
 use engine::duckdb::health::EngineSnapshot;
 use engine::duckdb::instance::SessionRole;
 use gpui_kit::assets::IconName as CatalogIcon;
@@ -24,10 +28,6 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::*;
 use shared::i18n::tr;
-use super::format::{chip_text, clock_text, human_bytes, percent_text};
-use super::sections;
-use super::ui;
-use crate::view::WorkbenchView;
 
 /// 一次采样的结果（引擎没起 / 采到了 / 采样失败）。
 pub(super) enum Probe {
@@ -314,7 +314,11 @@ pub(super) fn set_timeout_ms(entity: Entity<EngineHealthView>, ms: i64, app: &mu
         return;
     }
     settings::SettingsService::set_statement_timeout_ms(ms, app);
-    note(&entity, format!("语句超时已改为 {}", timeout_label(ms)), app);
+    note(
+        &entity,
+        format!("语句超时已改为 {}", timeout_label(ms)),
+        app,
+    );
 }
 
 pub(super) fn set_temp_gb(entity: Entity<EngineHealthView>, gb: i64, app: &mut App) {
@@ -339,7 +343,11 @@ pub(super) fn apply_custom_memory(entity: Entity<EngineHealthView>, app: &mut Ap
     let raw = entity.read(app).mem_input.read(app).value();
     match raw.trim().parse::<i64>() {
         Ok(mb) => set_memory_mb(entity, mb, app),
-        Err(_) => note(&entity, format!("「{}」不是整数（单位 MB）", raw.trim()), app),
+        Err(_) => note(
+            &entity,
+            format!("「{}」不是整数（单位 MB）", raw.trim()),
+            app,
+        ),
     }
 }
 
@@ -347,7 +355,11 @@ pub(super) fn apply_custom_temp(entity: Entity<EngineHealthView>, app: &mut App)
     let raw = entity.read(app).temp_input.read(app).value();
     match raw.trim().parse::<i64>() {
         Ok(gb) => set_temp_gb(entity, gb, app),
-        Err(_) => note(&entity, format!("「{}」不是整数（单位 GB）", raw.trim()), app),
+        Err(_) => note(
+            &entity,
+            format!("「{}」不是整数（单位 GB）", raw.trim()),
+            app,
+        ),
     }
 }
 
@@ -515,11 +527,6 @@ pub(super) fn small_icon(icon: CatalogIcon, color: Hsla) -> impl IntoElement {
 }
 
 /// 面板处置按钮的统一构造（小号 = 28px 高）。
-pub(super) fn panel_button(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-) -> Button {
-    Button::new(ElementId::Name(id.into()))
-        .small()
-        .label(label)
+pub(super) fn panel_button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Button {
+    Button::new(ElementId::Name(id.into())).small().label(label)
 }

@@ -9,11 +9,10 @@ use super::nav_type_badge;
 use super::{
     EnqueueOutcome, NavBadgeStatus, NavViewState, RevealTarget, StagedOp, insight_schema_target,
     key_in_subtree, nav_badge_pulses, nav_data_target, nav_forget_attempt, nav_kind_icon,
-    nav_load_is_retry, nav_object_type_label, nav_order_members, nav_relative_time,
-    nav_reorder, nav_scope_tooltip, nav_search_hit_property, nav_search_hit_ref,
-    nav_search_query_ready, nav_selection_is_persistable, nav_step, nav_type_label,
-    nav_type_short_label, nav_view_data_sql, parse_nav_search, search_hit_row_id,
-    search_hit_row_key,
+    nav_load_is_retry, nav_object_type_label, nav_order_members, nav_relative_time, nav_reorder,
+    nav_scope_tooltip, nav_search_hit_property, nav_search_hit_ref, nav_search_query_ready,
+    nav_selection_is_persistable, nav_step, nav_type_label, nav_type_short_label,
+    nav_view_data_sql, parse_nav_search, search_hit_row_id, search_hit_row_key,
 };
 use crate::commands::NavClearSearch;
 use crate::model::{NavFolder, NavNode, NavNodeKind, NavPath, NavSource, ObjectKind, ObjectRef};
@@ -23,7 +22,9 @@ use property::PropertyKind;
 use std::collections::HashSet;
 use std::time::{Duration, SystemTime};
 // 窗口级验收要用的两个 trait（显式导入，不通配：`use gpui_kit::*` 会把 `test` 宏带进来）。
-use gpui_kit::{AppContext as _, Focusable as _, ParentElement as _, Pixels, Styled as _, point, px};
+use gpui_kit::{
+    AppContext as _, Focusable as _, ParentElement as _, Pixels, Styled as _, point, px,
+};
 
 /// 定位验收用的最小宿主：只回答定位路径真会问到的两件事（是否已连 / 项目根）。
 ///
@@ -903,7 +904,11 @@ fn nav_group_rename_edits_in_place(cx: &mut gpui_kit::TestAppContext) {
     // 注意 `debug_bounds` 按选择器存最后画到的那个元素：`nav-row-group` 会同时命中
     // 「未分组」头。所以这里**不**拿它的 y 当基准，只用它的**行高**（同一档 22），
     // 再借紧跟其后的连接行定位「组头那一行到哪儿结束」。
-    let header_h = cx.debug_bounds("nav-row-group").expect("分组头应被画出").size.height;
+    let header_h = cx
+        .debug_bounds("nav-row-group")
+        .expect("分组头应被画出")
+        .size
+        .height;
     let conn_row = cx.debug_bounds("nav-row-conn").expect("连接行应被画出");
     let edit = cx
         .debug_bounds("nav-group-rename")
@@ -946,11 +951,7 @@ fn nav_group_rename_edits_in_place(cx: &mut gpui_kit::TestAppContext) {
             state.focus_handle(cx).is_focused(window),
             "打开重命名后焦点要落在输入框上（否则按不进字 = 不可选中）"
         );
-        assert_eq!(
-            state.value().to_string(),
-            name,
-            "输入框要预填当前组名"
-        );
+        assert_eq!(state.value().to_string(), name, "输入框要预填当前组名");
         assert_eq!(
             state.selected_range(),
             0..name.len(),

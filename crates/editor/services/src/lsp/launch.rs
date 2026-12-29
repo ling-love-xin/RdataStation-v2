@@ -97,11 +97,7 @@ fn has_directory(program: &str) -> bool {
 
 /// PATH 的分隔符（Windows `;`，其余 `:`）
 fn path_separator() -> char {
-    if cfg!(windows) {
-        ';'
-    } else {
-        ':'
-    }
+    if cfg!(windows) { ';' } else { ':' }
 }
 
 /// 在给定 PATH / PATHEXT 里找程序（不执行、不读文件内容）
@@ -121,7 +117,10 @@ pub fn find_program(program: &str, path_var: &str, path_ext: &str) -> Result<Pat
     }
 
     let mut extensions: Vec<String> = Vec::new();
-    for ext in path_ext.split(path_separator()).filter(|ext| !ext.is_empty()) {
+    for ext in path_ext
+        .split(path_separator())
+        .filter(|ext| !ext.is_empty())
+    {
         extensions.push(if ext.starts_with('.') {
             ext.to_ascii_lowercase()
         } else {
@@ -131,11 +130,17 @@ pub fn find_program(program: &str, path_var: &str, path_ext: &str) -> Result<Pat
     // 先试原样（unix 无 PATHEXT，或程序名本身已带扩展名）
     extensions.insert(0, String::new());
     if let Some(extension) = program.rsplit_once('.').map(|(_, ext)| format!(".{ext}"))
-        && !extensions.iter().any(|known| known.eq_ignore_ascii_case(&extension)) {
-            extensions.push(extension.to_ascii_lowercase());
-        }
+        && !extensions
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(&extension))
+    {
+        extensions.push(extension.to_ascii_lowercase());
+    }
 
-    for dir in path_var.split(path_separator()).filter(|dir| !dir.trim().is_empty()) {
+    for dir in path_var
+        .split(path_separator())
+        .filter(|dir| !dir.trim().is_empty())
+    {
         for extension in &extensions {
             let candidate = Path::new(dir).join(format!("{program}{extension}"));
             if candidate.is_file() {
@@ -225,7 +230,9 @@ impl RestartPolicy {
         if restarts == 0 {
             return 0;
         }
-        let factor = 1u64.checked_shl(restarts.saturating_sub(1)).unwrap_or(u64::MAX);
+        let factor = 1u64
+            .checked_shl(restarts.saturating_sub(1))
+            .unwrap_or(u64::MAX);
         self.base_delay_ms
             .saturating_mul(factor)
             .min(self.max_delay_ms)

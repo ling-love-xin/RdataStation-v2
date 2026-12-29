@@ -38,11 +38,7 @@ pub fn install(draft: &Draft, replace: bool) -> Result<Vec<InstalledObject>, Str
 /// 与 [`install`] 只差一处对账口径：对象清单不再拿 `plan()` 比，而是执行完按
 /// `information_schema` 的真实枚举收口——**手改后建了什么，登记的就是什么**。
 /// 事务边界与 [`install`] 相同：整源一个事务，失败整源回滚。
-pub fn run_sql(
-    schema: &str,
-    sql: &str,
-    replace: bool,
-) -> Result<Vec<InstalledObject>, String> {
+pub fn run_sql(schema: &str, sql: &str, replace: bool) -> Result<Vec<InstalledObject>, String> {
     crate::duckdb::file_source::lock::with_schema(schema, || {
         let _mount = crate::duckdb::accel::mount_lock();
         with_memory_connection(|conn| run_sql_with(conn, schema, sql, replace))
@@ -140,12 +136,12 @@ pub(super) fn install_with(
     ensure_files_exist(draft)?;
     // excel 组要扩展在位：`LOAD` 失败就当场说清，别等 `CREATE VIEW` 落到
     // `read_xlsx` 才抛一个用户看不懂的 Catalog Error。
-    if draft.group(crate::duckdb::file_source::model::GroupKind::Excel).is_some() {
-        crate::duckdb::extensions::ensure(
-            conn,
-            crate::duckdb::extensions::ExtensionAbility::Excel,
-        )
-        .map_err(|error| format!("excel 扩展不可用，先到扩展页启用：{error}"))?;
+    if draft
+        .group(crate::duckdb::file_source::model::GroupKind::Excel)
+        .is_some()
+    {
+        crate::duckdb::extensions::ensure(conn, crate::duckdb::extensions::ExtensionAbility::Excel)
+            .map_err(|error| format!("excel 扩展不可用，先到扩展页启用：{error}"))?;
     }
     // 写了 `encoding` 就必须要 encodings：码表在扩展里，内核没有内置清单。
     if draft.uses_encoding() {
@@ -503,7 +499,11 @@ mod tests {
         let b = csv(&dir, "b.csv");
         let conn = memory();
 
-        let mut draft = draft_with("src_mat", vec![a.clone(), b.clone()], DataForm::Materialized);
+        let mut draft = draft_with(
+            "src_mat",
+            vec![a.clone(), b.clone()],
+            DataForm::Materialized,
+        );
         draft.groups[0].shape = crate::duckdb::file_source::model::Shape::PerFile;
         let objects = install_with(&conn, &draft, false).expect("install tables");
         assert_eq!(objects.len(), 2);
@@ -564,7 +564,10 @@ mod tests {
         )
         .expect("seed schemas");
         let objects = list_source_objects_with(&conn).expect("list");
-        let schemas: Vec<&str> = objects.iter().map(|object| object.schema.as_str()).collect();
+        let schemas: Vec<&str> = objects
+            .iter()
+            .map(|object| object.schema.as_str())
+            .collect();
         // `src_a` 一表一视图 + `src` 一张表；`srccache` / `hand_made` 不算文件源
         assert_eq!(objects.len(), 3, "{schemas:?}");
         assert!(!schemas.contains(&"srccache"), "{schemas:?}");

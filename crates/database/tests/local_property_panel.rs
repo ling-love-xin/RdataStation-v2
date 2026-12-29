@@ -137,7 +137,12 @@ async fn panel_case(driver: &str, ddl_needle: &str, ext: &str) {
 
     // ② 列 / 索引 / 数据三个核心分区仍在（第 12 刀的声明补齐不该挤掉任何一项）
     let columns = section(&table, "列").expect("表必须有列分区");
-    assert_eq!(columns.table.rows.len(), 2, "a / b 两列：{:?}", columns.table.rows);
+    assert_eq!(
+        columns.table.rows.len(),
+        2,
+        "a / b 两列：{:?}",
+        columns.table.rows
+    );
     let indexes = section(&table, "索引").expect("表必须有索引分区");
     assert!(
         !indexes.table.rows.is_empty(),

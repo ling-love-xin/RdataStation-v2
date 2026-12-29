@@ -84,7 +84,9 @@ use crate::models::{
     ColumnDataType, ColumnDef, ColumnDependency, GeneratorConfig, Locale, MockExportFormat,
     ScenarioTemplate, TemplateTable, UserGenerator,
 };
-use crate::persistence::{MockRunLog, StoredGenerator, StoredScene, StoredTable, StoredTableColumn, WorksetSnapshot};
+use crate::persistence::{
+    MockRunLog, StoredGenerator, StoredScene, StoredTable, StoredTableColumn, WorksetSnapshot,
+};
 use crate::schema_map::ColumnMapper;
 use crate::ui;
 
@@ -138,9 +140,8 @@ pub(crate) use pure::{
 };
 pub(crate) use style::{
     ActionKind, TOOLTIP_DELAY, button, card_divider, card_note, card_title, confidence_tag,
-    danger_icon_button,
-    data_type_tag, dropdown_button, error_line, hint_line, icon_button, info_hint_icon,
-    kv, row_card, row_card_interactive, row_card_selected, section, success_line,
+    danger_icon_button, data_type_tag, dropdown_button, error_line, hint_line, icon_button,
+    info_hint_icon, kv, row_card, row_card_interactive, row_card_selected, section, success_line,
     text_hint, warning_line,
 };
 
@@ -152,8 +153,7 @@ pub(crate) use detail::{ParamWidget, PreviewSnapshot, PreviewTableDelegate};
 pub(crate) use generator_search::search_generators;
 #[cfg(test)]
 pub(crate) use panel::{
-    HistoryReply, JobRowScope, ScenarioRelation, TableStatus,
-    builtin_scenario_choices,
+    HistoryReply, JobRowScope, ScenarioRelation, TableStatus, builtin_scenario_choices,
 };
 #[cfg(test)]
 pub(crate) use pure::work_week_text;

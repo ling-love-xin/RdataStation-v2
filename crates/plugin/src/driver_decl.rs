@@ -124,9 +124,10 @@ fn form_fields(driver: &ContributesDriver) -> Value {
             o.insert("type".into(), Value::from(kind));
             o.insert("required".into(), Value::from(required));
             if key == "port"
-                && let Some(port) = driver.default_port {
-                    o.insert("default".into(), Value::from(port));
-                }
+                && let Some(port) = driver.default_port
+            {
+                o.insert("default".into(), Value::from(port));
+            }
             Value::Object(o)
         })
         .collect();

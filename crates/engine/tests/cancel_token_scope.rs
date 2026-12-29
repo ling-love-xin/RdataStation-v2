@@ -84,8 +84,14 @@ async fn remove_only_removes_own_entry() {
     let second_token = manager.create_cancel_token(&second, &conn).await;
 
     manager.remove_cancel_token(&first).await;
-    assert!(!manager.cancel_request(&first).await, "已结束的请求不该还能命中");
-    assert!(manager.cancel_request(&second).await, "并发的第二个请求必须仍然有效");
+    assert!(
+        !manager.cancel_request(&first).await,
+        "已结束的请求不该还能命中"
+    );
+    assert!(
+        manager.cancel_request(&second).await,
+        "并发的第二个请求必须仍然有效"
+    );
     assert!(!first_token.is_cancelled(), "删登记不等于取消");
     assert!(second_token.is_cancelled());
 }
@@ -103,7 +109,10 @@ async fn connection_teardown_clears_its_tokens() {
 
     manager.remove_cancel_tokens_for_connection(&conn_a).await;
 
-    assert!(!manager.cancel_request(&a1).await, "conn-a 的令牌必须已清除");
+    assert!(
+        !manager.cancel_request(&a1).await,
+        "conn-a 的令牌必须已清除"
+    );
     assert!(manager.cancel_request(&b1).await, "conn-b 的令牌必须保留");
     assert!(b1_token.is_cancelled());
 }

@@ -293,7 +293,8 @@ impl SettingsService {
         cx.refresh_windows();
     }
     /// 读取自定义开块关键字列表（折叠用；逗号分隔）。未注册全局时退到出厂默认。
-    pub fn fold_open_keywords(cx: &App) -> String {        match cx.try_global::<Settings>() {
+    pub fn fold_open_keywords(cx: &App) -> String {
+        match cx.try_global::<Settings>() {
             Some(settings) => settings.editor.fold_open_keywords.clone(),
             None => crate::model::Editor::default().fold_open_keywords,
         }

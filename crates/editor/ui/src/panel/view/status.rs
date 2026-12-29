@@ -19,11 +19,11 @@ use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Theme};
 use gpui_kit::*;
 
 use super::EditorView;
+use crate::chrome::STATUS_BAR_HEIGHT;
 use crate::chrome::dialect_picker;
 use crate::chrome::language_picker;
 use crate::chrome::status_bar::{self, CursorSpot, Slot, Tone};
 use crate::chrome::status_popup::{self, StatusPopup};
-use crate::chrome::STATUS_BAR_HEIGHT;
 
 impl EditorView {
     /// 本帧状态栏（光标行列取内核 `cursor_position`，换算是内核的事）
@@ -97,20 +97,18 @@ impl EditorView {
             selection: align_target
                 .and_then(|range| self.body.read(cx).summary_of(cx, range))
                 .or_else(|| self.body.read(cx).selection_summary(cx))
-                .map(|summary| {
-                    crate::chrome::status_bar::SelectionStat {
-                        start: CursorSpot {
-                            line: (summary.start_line as u32).saturating_add(1),
-                            column: (summary.start_col as u32).saturating_add(1),
-                        },
-                        end: CursorSpot {
-                            line: (summary.end_line as u32).saturating_add(1),
-                            column: (summary.end_col as u32).saturating_add(1),
-                        },
-                        lines: summary.lines,
-                        longest_line_chars: summary.longest_line_chars,
-                        chars: summary.chars,
-                    }
+                .map(|summary| crate::chrome::status_bar::SelectionStat {
+                    start: CursorSpot {
+                        line: (summary.start_line as u32).saturating_add(1),
+                        column: (summary.start_col as u32).saturating_add(1),
+                    },
+                    end: CursorSpot {
+                        line: (summary.end_line as u32).saturating_add(1),
+                        column: (summary.end_col as u32).saturating_add(1),
+                    },
+                    lines: summary.lines,
+                    longest_line_chars: summary.longest_line_chars,
+                    chars: summary.chars,
                 }),
             // 右段数据徽标：缩进取内核那份规则（与自动缩进同一个对象），
             // 大小取磁盘字节数（不是内存文本长度）；生产环境标记新栈还没有来源，暂不摆
@@ -446,9 +444,7 @@ impl EditorView {
                     content = content.child(segment.text.clone());
                     let mut badge = div()
                         .flex_none()
-                        .debug_selector({
-                            move || format!("status-badge-{index}")
-                        })
+                        .debug_selector(move || format!("status-badge-{index}"))
                         .child(content)
                         .text_color(tone_color(segment.tone, theme));
                     if Some(index) == ellipsis_at {
@@ -467,17 +463,20 @@ impl EditorView {
 /// 由内核的 `input::*` 绑定直接生效，这两条只是同一能力的可见入口）
 impl EditorView {
     pub fn add_cursor_above(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.body.update(cx, |body, cx| body.add_cursor_above(window, cx));
+        self.body
+            .update(cx, |body, cx| body.add_cursor_above(window, cx));
         cx.notify();
     }
 
     pub fn add_cursor_below(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.body.update(cx, |body, cx| body.add_cursor_below(window, cx));
+        self.body
+            .update(cx, |body, cx| body.add_cursor_below(window, cx));
         cx.notify();
     }
 
     pub fn collapse_cursors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.body.update(cx, |body, cx| body.collapse_cursors(window, cx));
+        self.body
+            .update(cx, |body, cx| body.collapse_cursors(window, cx));
         cx.notify();
     }
 
@@ -493,7 +492,8 @@ impl EditorView {
         end: usize,
         cx: &mut Context<Self>,
     ) -> crate::body::colsel::BlockSelect {
-        self.body.update(cx, |body, cx| body.select_block(start, end, cx))
+        self.body
+            .update(cx, |body, cx| body.select_block(start, end, cx))
     }
 }
 

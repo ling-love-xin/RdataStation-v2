@@ -78,13 +78,6 @@ async fn dropped_transaction_is_healed_on_next_use() {
         .expect("丢弃事务后下一次查询应成功（自愈 ROLLBACK）");
     let rows = count.to_rows();
     // `to_rows()` 给的是 `Value`，这里要的是它的显示口径（`0`）
-    let cell = rows
-        .first()
-        .and_then(|r| r.first())
-        .map(|v| v.to_string());
-    assert_eq!(
-        cell.as_deref(),
-        Some("0"),
-        "未提交的写入必须被回滚掉"
-    );
+    let cell = rows.first().and_then(|r| r.first()).map(|v| v.to_string());
+    assert_eq!(cell.as_deref(), Some("0"), "未提交的写入必须被回滚掉");
 }

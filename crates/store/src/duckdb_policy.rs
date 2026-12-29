@@ -382,13 +382,21 @@ mod tests {
     fn legacy_alias_policy_reads_as_canonical() {
         let dir = temp_dir("legacy-alias");
         let path = dir.join("engine_extensions.policy");
-        std::fs::write(&path, "allow = [\"mysql\", \"postgres\", \"sqlite\", \"excel\"]\n")
-            .expect("写老格式");
+        std::fs::write(
+            &path,
+            "allow = [\"mysql\", \"postgres\", \"sqlite\", \"excel\"]\n",
+        )
+        .expect("写老格式");
 
         let policy = load_engine(&path).expect("读").expect("有内容");
         assert_eq!(
             policy.allow,
-            vec!["mysql_scanner", "postgres_scanner", "sqlite_scanner", "excel"]
+            vec![
+                "mysql_scanner",
+                "postgres_scanner",
+                "sqlite_scanner",
+                "excel"
+            ]
         );
         assert!(policy.allows("mysql_scanner"), "真名必须被允许");
         assert!(policy.allows("mysql"), "别名也必须被允许（同一扩展）");
@@ -480,10 +488,7 @@ mod tests {
         // 文件不存在：先取默认白名单，再追加
         let policy = enable_engine(&path, "oracle_scanner").expect("启用");
         assert!(policy.allows("oracle_scanner"));
-        assert!(
-            policy.allows("postgres"),
-            "启用新能力不该把默认白名单冲掉"
-        );
+        assert!(policy.allows("postgres"), "启用新能力不该把默认白名单冲掉");
 
         // 幂等：重复启用不产生第二行，也不重排
         let before = policy.allow.clone();

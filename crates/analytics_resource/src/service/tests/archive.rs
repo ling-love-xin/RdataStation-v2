@@ -492,7 +492,11 @@ async fn t132_file_meta_roundtrip_and_single_active_lease() {
         "取回应把 manifest 里的完整 FileMeta 交回"
     );
     // 批量活跃租约（刷新快照用）：一次查完整张表，按资源 id 建映射。
-    let active = service.store().active_leases().await.expect("active leases");
+    let active = service
+        .store()
+        .active_leases()
+        .await
+        .expect("active leases");
     let lease = active.get(&first.resource_id).expect("该资产应有活跃取回");
     assert_eq!(lease.base_version, 1, "租约基准是取回时的版本");
     assert!(
@@ -529,7 +533,10 @@ async fn t132_file_meta_roundtrip_and_single_active_lease() {
 
     let mut rearchive = archive_req(&copy, "meta.sql", Some(&first.resource_id));
     rearchive.binding.promoted_from = Some("scratchpad/meta（工作副本）.sql".to_string());
-    let second = service.archive(rearchive).await.expect("meta-only rearchive");
+    let second = service
+        .archive(rearchive)
+        .await
+        .expect("meta-only rearchive");
     assert_eq!(second.version, 2, "元数据变化也产生新版本");
     assert!(!copy.exists(), "再归档消费工作副本");
     let v2 = service
@@ -565,7 +572,10 @@ async fn alive_display_name_is_unique_across_archive_and_rename() {
         error.to_string().contains("显示名"),
         "拒绝理由要说明名字冲突，实际：{error}"
     );
-    assert!(second_draft.exists(), "名字检查必须先于消费草稿，失败不能吃掉文件");
+    assert!(
+        second_draft.exists(),
+        "名字检查必须先于消费草稿，失败不能吃掉文件"
+    );
 
     // 改名同样不能把两条存活资产变成同名。
     let third_draft = write_draft(&dir, "third.sql", b"select 3;").await;

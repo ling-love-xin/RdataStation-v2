@@ -44,9 +44,7 @@ use std::time::{Duration, Instant};
 
 use tokio::task::JoinHandle;
 
-use super::host::{
-    HostApiError, HostApiHandler, HOST_SSH_CLOSE_TUNNEL, HOST_SSH_OPEN_TUNNEL,
-};
+use super::host::{HOST_SSH_CLOSE_TUNNEL, HOST_SSH_OPEN_TUNNEL, HostApiError, HostApiHandler};
 use super::host_provider::DefaultHostProvider;
 use super::secret_store::SecretStore;
 use super::supervisor::{SidecarSupervisor, SupervisorEvent};
@@ -293,10 +291,8 @@ async fn dispatch_event(
             tracing::warn!(%session_id, %reason, "插件会话失效");
             let facility = manager.notifier().or_else(|| notifier.cloned());
             if let Some(facility) = facility {
-                let params = issue_notification(
-                    "插件会话中断",
-                    &format!("会话 {session_id}：{reason}"),
-                );
+                let params =
+                    issue_notification("插件会话中断", &format!("会话 {session_id}：{reason}"));
                 if let Err(e) = facility.notify(&params) {
                     tracing::debug!(error = ?e, "插件会话失效通知下发失败");
                 }
@@ -388,7 +384,10 @@ mod tests {
         let from_loop: Arc<dyn crate::sidecar::host::HostCredentialPrompt> = Arc::new(Noop);
         let loop_ = PluginRuntimeLoop::new(Arc::clone(&manager), Duration::from_millis(1))
             .with_credential_prompt(Arc::clone(&from_loop));
-        assert!(Arc::ptr_eq(&loop_.credential_prompt.clone().unwrap(), &from_loop));
+        assert!(Arc::ptr_eq(
+            &loop_.credential_prompt.clone().unwrap(),
+            &from_loop
+        ));
 
         // ② manager 后注入的（装配方晚一步接 UI 通道也生效）
         let from_manager: Arc<dyn crate::sidecar::host::HostCredentialPrompt> = Arc::new(Noop);
@@ -445,7 +444,10 @@ mod tests {
                 params: &crate::sidecar::host::NotifyParams,
             ) -> Result<crate::sidecar::host::NotifyResult, crate::sidecar::host::HostApiError>
             {
-                self.0.lock().unwrap().push(format!("{:?}|{}|{}", params.level, params.title, params.body));
+                self.0.lock().unwrap().push(format!(
+                    "{:?}|{}|{}",
+                    params.level, params.title, params.body
+                ));
                 Ok(crate::sidecar::host::NotifyResult::default())
             }
         }
@@ -498,7 +500,10 @@ mod tests {
         let seen = rec.0.lock().unwrap().clone();
         assert_eq!(seen.len(), 2, "{seen:?}");
         assert_eq!(seen[0], "Error|插件会话中断|会话 s1：进程崩溃");
-        assert_eq!(seen[1], "Error|插件进程异常|com.example.ext（实例 0）：连续心跳失败");
+        assert_eq!(
+            seen[1],
+            "Error|插件进程异常|com.example.ext（实例 0）：连续心跳失败"
+        );
     }
 
     /// 反向请求端到端（duplex 对端）：插件发 host.log → 循环分发 → 对端收到

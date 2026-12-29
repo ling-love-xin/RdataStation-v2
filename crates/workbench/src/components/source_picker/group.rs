@@ -51,8 +51,7 @@ pub fn group_of(kind: SourceKind) -> SourceGroup {
         SourceKind::Connected => SourceGroup::Database,
         // 结果集与洞察产物都是引擎里的本地临时表（同一台内存单例），并入 DuckDB 组
         SourceKind::ResultSet | SourceKind::InsightSample => SourceGroup::DuckDb,
-        SourceKind::Analysis | SourceKind::Scratchpad
-        | SourceKind::External => SourceGroup::File,
+        SourceKind::Analysis | SourceKind::Scratchpad | SourceKind::External => SourceGroup::File,
     }
 }
 

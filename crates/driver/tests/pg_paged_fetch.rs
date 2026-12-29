@@ -11,8 +11,8 @@
 //! 需要真机：`RDS_TEST_PG_URL`（本机 55432）。未设置时整靶跳过。
 
 use rds_driver::fetch::{
-    Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page,
-    PageSink, PageRows,
+    Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan, Flow, LimitImpl, Page, PageRows,
+    PageSink,
 };
 use rds_driver::native::postgres_native::PostgresNativeDatabase;
 use rds_driver::traits::Database;
@@ -38,17 +38,13 @@ impl PageSink for RecordingSink {
         match &page.rows {
             PageRows::Arrow(batches) => {
                 self.rows.extend(batches.iter().map(|b| b.num_rows()));
-                self.first_cells.push(
-                    batches
-                        .first()
-                        .filter(|b| b.num_rows() > 0)
-                        .and_then(|b| {
-                            b.column(0)
-                                .as_any()
-                                .downcast_ref::<arrow::array::Int64Array>()
-                                .map(|a| a.value(0).to_string())
-                        }),
-                );
+                self.first_cells
+                    .push(batches.first().filter(|b| b.num_rows() > 0).and_then(|b| {
+                        b.column(0)
+                            .as_any()
+                            .downcast_ref::<arrow::array::Int64Array>()
+                            .map(|a| a.value(0).to_string())
+                    }));
             }
             PageRows::Values(rows) => {
                 self.rows.push(rows.len());

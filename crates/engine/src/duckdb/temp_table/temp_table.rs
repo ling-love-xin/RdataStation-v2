@@ -247,7 +247,10 @@ pub fn drop_temp_table(
         "DROP TABLE IF EXISTS {}",
         super::temp_schema::qualified(name)
     );
-    sql.push_str(&format!("; DROP TABLE IF EXISTS memory.main.{}", quote_ident(name)));
+    sql.push_str(&format!(
+        "; DROP TABLE IF EXISTS memory.main.{}",
+        quote_ident(name)
+    ));
     conn.execute_batch(&sql).map_err(|e| {
         CoreError::common(CommonError::General(format!("删除临时表 {name} 失败: {e}")))
     })?;
@@ -264,7 +267,11 @@ pub fn drop_temp_table(
 ///
 /// 撞名按**覆盖**语义（表层不做"收养"：同名 = 同一张表）；登记册同步换名并保留原 owner，
 /// 关文档 / 按档收批的凭据不变。旧名没登记时按 `Query` 档补登记，别让表变成无人认领。
-pub fn rename_temp_table(conn: &Connection, old_name: &str, new_name: &str) -> Result<(), CoreError> {
+pub fn rename_temp_table(
+    conn: &Connection,
+    old_name: &str,
+    new_name: &str,
+) -> Result<(), CoreError> {
     if old_name == new_name {
         return Ok(());
     }
@@ -755,10 +762,7 @@ impl TempTableManager {
                 continue;
             }
             let matches = if prefixes.is_empty() {
-                registry
-                    .owner_of(&name)
-                    .as_deref()
-                    == Some(source.default_owner())
+                registry.owner_of(&name).as_deref() == Some(source.default_owner())
             } else {
                 prefixes.iter().any(|prefix| name.starts_with(prefix))
             };
@@ -820,10 +824,7 @@ impl TempTableManager {
     /// 且不在登记表（任何 owner）内，才 DROP；在册表（哪怕带旧前缀）一律不动。
     ///
     /// 落点限定 `memory` 的 `main` / `rds_tmp`：ATTACH 进来的文件库表不是临时表，绝不误伤。
-    pub fn drop_legacy_prefix_orphans(
-        &self,
-        conn: &Connection,
-    ) -> Result<Vec<String>, CoreError> {
+    pub fn drop_legacy_prefix_orphans(&self, conn: &Connection) -> Result<Vec<String>, CoreError> {
         const LEGACY_PREFIXES: &[&str] = &["tmp_q_", "tmp_l_"];
         let sql = SqlEngine::build_select(
             "information_schema.tables",
@@ -863,7 +864,6 @@ impl TempTableManager {
         dropped.sort();
         Ok(dropped)
     }
-
 
     /// 全局临时表上限数量
     #[allow(dead_code)]
@@ -985,16 +985,20 @@ mod tests {
             nullable: true,
         }];
         // 孤儿旧前缀（未登记）→ 应被兜底清掉；在册旧前缀 → 保留；其它前缀 / 无关表 → 保留
-        for name in ["tmp_q_orphan", "tmp_l_orphan", "tmp_q_kept", "tmp_i_keep", "plain"] {
+        for name in [
+            "tmp_q_orphan",
+            "tmp_l_orphan",
+            "tmp_q_kept",
+            "tmp_i_keep",
+            "plain",
+        ] {
             conn.execute_batch(&SqlEngine::build_create_table(name, &cols, false))
                 .expect("建表");
         }
         let manager = TempTableManager::new(50);
         manager.register("tmp_q_kept", "process");
 
-        let dropped = manager
-            .drop_legacy_prefix_orphans(&conn)
-            .expect("兜底清理");
+        let dropped = manager.drop_legacy_prefix_orphans(&conn).expect("兜底清理");
         assert_eq!(
             dropped,
             ["tmp_l_orphan".to_string(), "tmp_q_orphan".to_string()],
@@ -1030,10 +1034,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|value| value.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "rds_tt_attached_{}_{unique}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("rds_tt_attached_{}_{unique}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("临时目录");
         let file_db = dir.join("other.duckdb");
@@ -1083,7 +1085,10 @@ mod tests {
         manager.register("tmp_i_col_amount_20260512143030", "test");
         manager.register("tmp_i_col_price_20260512143031", "test");
         // Query 去前缀，不再有 tmp_q_ 名；这里只验证前缀原语对带前缀档的匹配
-        manager.register("orders_20260512143025", TempTableSource::Query.default_owner());
+        manager.register(
+            "orders_20260512143025",
+            TempTableSource::Query.default_owner(),
+        );
 
         assert_eq!(manager.count_by_prefix("tmp_i_"), 2);
         assert_eq!(manager.count_by_prefix("tmp_q_"), 0);
@@ -1096,7 +1101,10 @@ mod tests {
         let manager = TempTableManager::new(50);
 
         // Query 去前缀：身份按登记表 owner（`process`），不靠前缀
-        manager.register("orders_20260512143025", TempTableSource::Query.default_owner());
+        manager.register(
+            "orders_20260512143025",
+            TempTableSource::Query.default_owner(),
+        );
         manager.register("tmp_i_col_amount_20260512143030", "test");
         manager.register("tmp_i_col_price_20260512143031", "test");
         manager.register("tmp_m_users_20260512143030", "test");
@@ -1119,7 +1127,10 @@ mod tests {
 
         manager.register("tmp_i_table1_20260512143030", "test");
         manager.register("tmp_i_table2_20260512143031", "test");
-        manager.register("table3_20260512143025", TempTableSource::Query.default_owner());
+        manager.register(
+            "table3_20260512143025",
+            TempTableSource::Query.default_owner(),
+        );
 
         let cleaned = manager.cleanup_by_prefix("tmp_i_");
         assert_eq!(cleaned.len(), 2);
@@ -1130,7 +1141,10 @@ mod tests {
     fn test_cleanup_all() {
         let manager = TempTableManager::new(50);
 
-        manager.register("test1_20260512143025", TempTableSource::Query.default_owner());
+        manager.register(
+            "test1_20260512143025",
+            TempTableSource::Query.default_owner(),
+        );
         manager.register("tmp_m_test2_20260512143030", "test");
         manager.register("tmp_p_test3_20260512143035", "test");
 

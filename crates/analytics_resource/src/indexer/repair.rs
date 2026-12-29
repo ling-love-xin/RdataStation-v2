@@ -32,7 +32,13 @@ impl<'a> IndexRepair<'a> {
         });
         // 补登绕过 `archive_new`，也是显示名唯一必须收口的一处：同名存活资产
         // 已经存在时，再补登一条会让列表出现两条无法区分的同名资产。
-        if let Some(holder) = self.store.alive_by_name(&display_name).await?.into_iter().next() {
+        if let Some(holder) = self
+            .store
+            .alive_by_name(&display_name)
+            .await?
+            .into_iter()
+            .next()
+        {
             return Err(repair_err(
                 "adopt_file",
                 &format!(
@@ -45,23 +51,23 @@ impl<'a> IndexRepair<'a> {
         self.store
             .insert_archive_with_event(
                 NewArchiveInput {
-                                structured: false,
-                resource_type: kind.as_db_str().to_string(),
-                name: display_name,
-                alias: None,
-                kind,
-                content_hash,
-                // 补登是文件型修复路径：没有分析配方与规模可填（不编造）。
-                definition_sql: None,
-                row_count: None,
-                column_count: None,
-                file_rel_path: rel_path.to_string(),
-                // 补登的文件就在 `resources/` 下（copy 语义）；不做 reference。
-                payload_mode: crate::model::PayloadMode::Copy,
-                source_path: None,
-                file_size,
-                binding: ArchiveBinding::default(),
-                scope: "project".to_string(),
+                    structured: false,
+                    resource_type: kind.as_db_str().to_string(),
+                    name: display_name,
+                    alias: None,
+                    kind,
+                    content_hash,
+                    // 补登是文件型修复路径：没有分析配方与规模可填（不编造）。
+                    definition_sql: None,
+                    row_count: None,
+                    column_count: None,
+                    file_rel_path: rel_path.to_string(),
+                    // 补登的文件就在 `resources/` 下（copy 语义）；不做 reference。
+                    payload_mode: crate::model::PayloadMode::Copy,
+                    source_path: None,
+                    file_size,
+                    binding: ArchiveBinding::default(),
+                    scope: "project".to_string(),
                 },
                 Some("索引修复：补登未登记本体"),
             )

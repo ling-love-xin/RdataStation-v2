@@ -68,8 +68,8 @@ fn fetch_facts_land_on_the_entry_verbatim() {
 
 #[test]
 fn fresh_table_stays_unknown_instead_of_pretending_client_side() {
-    let envelope = Envelope::new("doc-1", "run-2", Some(35), Outcome::Table(table(false)))
-        .with_meta(meta());
+    let envelope =
+        Envelope::new("doc-1", "run-2", Some(35), Outcome::Table(table(false))).with_meta(meta());
     let entry = entry_of(envelope).expect("表格要落结果条目");
     assert_eq!(
         entry.fetch,
@@ -80,8 +80,8 @@ fn fresh_table_stays_unknown_instead_of_pretending_client_side() {
 
 #[test]
 fn a_table_envelope_becomes_a_result_entry_with_null_kept_apart_from_empty_text() {
-    let envelope = Envelope::new("doc-1", "run-1", Some(35), Outcome::Table(table(true)))
-        .with_meta(meta());
+    let envelope =
+        Envelope::new("doc-1", "run-1", Some(35), Outcome::Table(table(true))).with_meta(meta());
     let entry = entry_of(envelope).expect("表格要落结果条目");
 
     assert_eq!(entry.sql, "select id, name, note from t");
@@ -113,8 +113,8 @@ fn an_error_envelope_becomes_a_failed_entry_that_keeps_where_it_ran() {
     let mut meta = meta();
     meta.affected_rows = None;
     meta.has_more = false;
-    let envelope = Envelope::new("doc-2", "run-2", Some(7), Outcome::Error("boom".into()))
-        .with_meta(meta);
+    let envelope =
+        Envelope::new("doc-2", "run-2", Some(7), Outcome::Error("boom".into())).with_meta(meta);
     let entry = entry_of(envelope).expect("失败也要落条目（结果区要画错误卡）");
 
     assert_eq!(entry.error.as_deref(), Some("boom"));
@@ -127,10 +127,7 @@ fn an_error_envelope_becomes_a_failed_entry_that_keeps_where_it_ran() {
 
 #[test]
 fn stream_message_and_cancel_do_not_land_in_the_result_slot() {
-    for outcome in [
-        Outcome::Message("已复制 12 行".into()),
-        Outcome::Cancelled,
-    ] {
+    for outcome in [Outcome::Message("已复制 12 行".into()), Outcome::Cancelled] {
         let envelope = Envelope::new("doc-3", "run-3", None, outcome);
         assert!(entry_of(envelope).is_none(), "提示与取消不进结果槽");
     }

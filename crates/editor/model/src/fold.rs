@@ -171,10 +171,7 @@ pub fn parse_pairs(opens: &str, closes: &str) -> Vec<(String, String)> {
             .map(str::to_owned)
             .collect()
     };
-    split(opens)
-        .into_iter()
-        .zip(split(closes))
-        .collect()
+    split(opens).into_iter().zip(split(closes)).collect()
 }
 
 /// SQL 块关键字对（闭词统一是 `END`；`END IF` / `END CASE` / `END LOOP` 按一个闭合词算）
@@ -199,7 +196,10 @@ enum Tok {
     /// 已闭合的字符串或注释：可能跨行（跨行时自身就是一个折叠候选）
     ///
     /// 未闭合的不产出这一条（见 [`scan`]）：它们吃到文末，但不该变成一个"折到末行"的候选。
-    Quoted { start: usize, end: usize },
+    Quoted {
+        start: usize,
+        end: usize,
+    },
 }
 
 /// 计算折叠候选（纯函数）
@@ -256,15 +256,16 @@ pub fn spans_with<'a>(text: &'a str, plan: &'a FoldPlan, over: &'a FoldOverrides
             }
             Tok::CloseBracket(kind, at) => {
                 if plan.brackets
-                    && let Some(pos) = brackets_open.iter().rposition(|(k, _)| *k == kind) {
-                        let (_, open_line) = brackets_open.remove(pos);
-                        let start_line = open_line as usize;
-                        let end_line = index.line_of(at) as usize;
-                        if let Some(span) = FoldSpan::new(start_line, end_line) {
-                            brackets.push(span);
-                            found.push(span);
-                        }
+                    && let Some(pos) = brackets_open.iter().rposition(|(k, _)| *k == kind)
+                {
+                    let (_, open_line) = brackets_open.remove(pos);
+                    let start_line = open_line as usize;
+                    let end_line = index.line_of(at) as usize;
+                    if let Some(span) = FoldSpan::new(start_line, end_line) {
+                        brackets.push(span);
+                        found.push(span);
                     }
+                }
             }
             Tok::Word(start, end) => {
                 let word = &text[start..end];
@@ -296,9 +297,10 @@ pub fn spans_with<'a>(text: &'a str, plan: &'a FoldPlan, over: &'a FoldOverrides
                         && matches_any(
                             &text[ns..ne],
                             &["IF", "CASE", "LOOP", "WHILE", "FOR", "REPEAT"],
-                        ) {
-                            i += 1;
-                        }
+                        )
+                    {
+                        i += 1;
+                    }
                 }
             }
         }
@@ -414,10 +416,9 @@ fn add_indent(text: &str, found: &mut Vec<FoldSpan>, brackets: &[FoldSpan]) {
         let inside_bracket = brackets
             .iter()
             .any(|b| i >= b.start_line && i <= b.end_line);
-        if !inside_bracket
-            && let Some(span) = FoldSpan::new(i, end) {
-                found.push(span);
-            }
+        if !inside_bracket && let Some(span) = FoldSpan::new(i, end) {
+            found.push(span);
+        }
         i += 1;
     }
 }
@@ -555,7 +556,8 @@ fn scan(text: &str) -> Vec<Tok> {
                 if byte.is_ascii_alphanumeric() || byte == b'_' {
                     let start = i;
                     let mut j = i;
-                    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_')
+                    {
                         j += 1;
                     }
                     out.push(Tok::Word(start, j));

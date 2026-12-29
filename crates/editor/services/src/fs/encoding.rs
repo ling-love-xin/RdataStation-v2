@@ -91,7 +91,11 @@ fn guess_encoding(bytes: &[u8]) -> &'static encoding_rs::Encoding {
     }
     // `decode` 的第三返回值是"是否遇到非法序列"——借它判断 GBK 合法性，不另写扫描器
     let (_, _, gbk_broken) = encoding_rs::GBK.decode(head);
-    if gbk_broken { guessed } else { encoding_rs::GBK }
+    if gbk_broken {
+        guessed
+    } else {
+        encoding_rs::GBK
+    }
 }
 
 /// 多字节 CJK 编码（按 `encoding_rs` 的 `'static` 单例身份比较，不依赖名字字符串）
@@ -170,8 +174,9 @@ fn encoding_of(encoding: Encoding) -> &'static encoding_rs::Encoding {
         Encoding::Gbk => encoding_rs::GBK,
         Encoding::Utf16Le => encoding_rs::UTF_16LE,
         Encoding::Utf16Be => encoding_rs::UTF_16BE,
-        Encoding::Other(name) => encoding_rs::Encoding::for_label(name.as_bytes())
-            .unwrap_or(encoding_rs::GBK),
+        Encoding::Other(name) => {
+            encoding_rs::Encoding::for_label(name.as_bytes()).unwrap_or(encoding_rs::GBK)
+        }
     }
 }
 

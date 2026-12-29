@@ -97,7 +97,9 @@ impl PanelState {
     ///
     /// 尾部空白在这里去掉（校验与截断归 `dialogs::bookmark_note::Note`，到这一步已经是定稿文本）。
     pub fn set_bookmark_note(&mut self, line: usize, note: Option<String>) {
-        let trimmed = note.map(|note| note.trim_end().to_string()).filter(|note| !note.is_empty());
+        let trimmed = note
+            .map(|note| note.trim_end().to_string())
+            .filter(|note| !note.is_empty());
         match trimmed {
             Some(note) => {
                 self.notes.insert(line, note);
@@ -132,10 +134,7 @@ impl PanelState {
     /// 与 [`Self::toggle_bookmark`] 的分工：那个是用户动作（单行翻转，摘书签连带摘说明），
     /// 这个是**加载**——进来的这批就是权威，先清空再落。说明只挂在确实成为书签的行上
     /// （与 [`Self::set_bookmark_note`] 同一口径：说明不能挂在不存在的书签上）。
-    pub fn replace_bookmarks(
-        &mut self,
-        items: impl IntoIterator<Item = (usize, Option<String>)>,
-    ) {
+    pub fn replace_bookmarks(&mut self, items: impl IntoIterator<Item = (usize, Option<String>)>) {
         self.bookmarks.clear();
         self.notes.clear();
         for (line, note) in items {

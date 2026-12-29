@@ -32,7 +32,10 @@ use rds_app::editor_ports::sql::WorkbenchSqlGateway;
 const WAIT: Duration = Duration::from_secs(30);
 
 /// 驱动 id ↔ 环境变量（与 `official_driver_real.rs` 的 `TARGETS` 同口径）。
-const TARGETS: [(&str, &str); 2] = [("mysql_native", "RDS_TEST_MYSQL_URL"), ("postgres_native", "RDS_TEST_PG_URL")];
+const TARGETS: [(&str, &str); 2] = [
+    ("mysql_native", "RDS_TEST_MYSQL_URL"),
+    ("postgres_native", "RDS_TEST_PG_URL"),
+];
 
 /// 一条真 SQL 经执行通道回来必须是表格，且行数/列数/首格对得上。
 #[test]
@@ -55,25 +58,26 @@ fn real_mysql_and_postgres_queries_come_back_as_tables() {
     }
 
     if checked == 0 {
-        eprintln!("⚠️  未设 RDS_TEST_MYSQL_URL / RDS_TEST_PG_URL，MySQL/PG 执行链未覆盖（不算失败）");
+        eprintln!(
+            "⚠️  未设 RDS_TEST_MYSQL_URL / RDS_TEST_PG_URL，MySQL/PG 执行链未覆盖（不算失败）"
+        );
     }
 }
 
 /// 建真连接（引擎声明的测试/工具入口，不落库、不走对话框）。
 fn connect(driver: &str, url: &str) -> String {
     let runtime = tokio::runtime::Runtime::new().expect("测试 runtime");
-    let id = runtime
-        .block_on(async {
-            let mut config = engine::driver::DriverConnectionConfig::new(driver);
-            config.name = Some(format!("M7-F-10 真库 {driver}"));
-            // 连接串原样给：凭据在这一项里，`password` / `host` 等字段就不必再拼
-            config.url_override = Some(url.to_string());
-            engine::connection_manager::get_connection_manager()
-                .create_connection_with_registry(config)
-                .await
-                .unwrap_or_else(|error| panic!("{driver} 真机建连失败：{error}"))
-                .0
-        });
+    let id = runtime.block_on(async {
+        let mut config = engine::driver::DriverConnectionConfig::new(driver);
+        config.name = Some(format!("M7-F-10 真库 {driver}"));
+        // 连接串原样给：凭据在这一项里，`password` / `host` 等字段就不必再拼
+        config.url_override = Some(url.to_string());
+        engine::connection_manager::get_connection_manager()
+            .create_connection_with_registry(config)
+            .await
+            .unwrap_or_else(|error| panic!("{driver} 真机建连失败：{error}"))
+            .0
+    });
     drop(runtime);
     id
 }

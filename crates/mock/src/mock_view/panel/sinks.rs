@@ -448,10 +448,7 @@ impl MockPanel {
             MockJobKind::ScratchpadAll {
                 items: infos
                     .into_iter()
-                    .map(|info| ScratchpadItem {
-                        info,
-                        subdir: None,
-                    })
+                    .map(|info| ScratchpadItem { info, subdir: None })
                     .collect(),
                 format: MockExportFormat::Csv,
             },

@@ -12,7 +12,10 @@ name: CI
 #   - **UI 层 crate 的测试**（workbench / result_panel / editor-ui / analytics_resource 等）：
 #     GPUI 窗口测试要图形栈，Linux runner 无显示服务；本机全量跑也会 OOM。
 #     它们目前仍只能靠本机 `cargo test`，待拆分出无窗口子集后再逐步纳入 `tests` job。
-#   - `cargo fmt --check`：存量文件有 rustfmt 漂移（本仓只格式化本轮 hunk），一刀切会全红
+#   - `cargo fmt --all -- --check`：**已纳入**（2026-12-27 全仓 rustfmt 归零后开的门禁），
+#     独立 `fmt` job、不需要 DuckDB 内核与系统依赖，全新检出秒级跑完。`vendor/` 不参与：
+#     那是上游源码 + 私有 patch，批量格式化会扩大与上游 diff、妨碍 rebase，`--all` 只覆盖
+#     workspace 成员（crates/*）
 #   - 告警不设硬门禁：存量告警未清零前 `-- -D warnings` 会直接红掉；清零后再加（一行的事）
 #
 # 手动跑：Actions → CI → Run workflow。
@@ -35,6 +38,30 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  # 格式门禁（2026-12-27 起）：全仓 `cargo fmt --all` 已归零，这里防止回退。
+  #
+  # 独立 job 而不是挂在 clippy 上：它不需要 DuckDB 预编译内核、不需要 Linux 系统依赖，
+  # 全新检出几秒就跑完；挂上去只会白等几十分钟的库下载与构建。
+  # `--all` 只覆盖 workspace 成员；vendor/ 是上游源码 + 私有 patch，保持上游风格不批量格式化。
+  fmt:
+    name: fmt (rustfmt --check)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      # 与其余 job 同版；components 必须显式要 rustfmt（action 按 --profile minimal 装，
+      # 缺了它 `cargo fmt` 直接报 "no such command"）。
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: rustfmt
+
+      - name: rustfmt --check
+        run: cargo fmt --all -- --check
+
   clippy:
     name: clippy (${{ matrix.name }})
     runs-on: ${{ matrix.os }}

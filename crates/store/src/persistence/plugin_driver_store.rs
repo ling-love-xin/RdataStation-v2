@@ -223,7 +223,9 @@ mod tests {
         // 停用插件 → 同 id 重 upsert，enabled 翻 0
         upsert_plugin_driver_row(&conn, &sample_row("oracle", false)).unwrap();
         let enabled: i64 = conn
-            .query_row("SELECT enabled FROM drivers WHERE id='oracle'", [], |r| r.get(0))
+            .query_row("SELECT enabled FROM drivers WHERE id='oracle'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(enabled, 0);
     }
@@ -241,11 +243,14 @@ mod tests {
         )
         .unwrap();
         upsert_plugin_driver_row(&conn, &sample_row("oracle", true)).unwrap();
-        upsert_plugin_driver_row(&conn, &PluginDriverRow {
-            id: "legacy".into(),
-            type_id: "oracle".into(),
-            ..sample_row("oracle", true)
-        })
+        upsert_plugin_driver_row(
+            &conn,
+            &PluginDriverRow {
+                id: "legacy".into(),
+                type_id: "oracle".into(),
+                ..sample_row("oracle", true)
+            },
+        )
         .unwrap();
 
         // 只保留 oracle：legacy 行删掉，native 行不动
@@ -253,7 +258,9 @@ mod tests {
         assert_eq!(deleted, 1);
         assert_eq!(list_plugin_driver_ids(&conn).unwrap(), vec!["oracle"]);
         let native_still_there: i64 = conn
-            .query_row("SELECT COUNT(*) FROM drivers WHERE id='mysql'", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM drivers WHERE id='mysql'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(native_still_there, 1);
 
@@ -262,7 +269,9 @@ mod tests {
         assert_eq!(deleted, 1);
         assert!(list_plugin_driver_ids(&conn).unwrap().is_empty());
         let native_still_there: i64 = conn
-            .query_row("SELECT COUNT(*) FROM drivers WHERE id='mysql'", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM drivers WHERE id='mysql'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(native_still_there, 1);
     }

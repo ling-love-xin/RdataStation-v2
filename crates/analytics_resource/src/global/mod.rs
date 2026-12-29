@@ -39,7 +39,8 @@ pub(super) const LEGACY_TABLE_CATALOG: &str = "rds_global";
 #[derive(Clone)]
 pub struct GlobalInstanceStore {
     sqlite: Arc<Mutex<Option<rusqlite::Connection>>>,
-    /// 全局系统目录（`data/system`）：文件资产本体与历史副本都落在它下面。
+    /// 全局系统目录（`data/system`）：`cas/` 内容寻址对象、文件本体与版本 manifest 都在它下面
+    /// （旧 `resources/versions/<asset>/vN` 副本目录已不存在）。
     system_dir: PathBuf,
 }
 
@@ -101,7 +102,7 @@ pub struct GlobalFileForkOutcome {
 /// 升级请求（项目 → 全局）。
 #[derive(Debug, Clone)]
 pub struct PromoteRequest {
-    /// 升级后的显示名 = 全局 DuckDB 表名（冲突检测 / 分发定位都靠它）。
+    /// 升级后的显示名 = 全局登记名（冲突检测 / 分发定位都靠它；不再是全局库表名）。
     pub name: String,
     /// 本体种类：数据文件（映射出表）/ 文件资产（CAS，不建表）。
     pub kind: PromoteKind,
@@ -335,9 +336,10 @@ async fn project_name_taken(
 
     // 3. resources 文件存在（脚本档；路径固定，不随显示名变化）。
     if let Some(rel) = rel_path
-        && project_root.join("resources").join(rel).is_file() {
-            return Ok(Some(ConflictField::File));
-        }
+        && project_root.join("resources").join(rel).is_file()
+    {
+        return Ok(Some(ConflictField::File));
+    }
     Ok(None)
 }
 

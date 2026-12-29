@@ -33,11 +33,11 @@ pub mod settings;
 pub mod view;
 
 pub use core::{
-    format_relative_time, MAX_HISTORY, NotificationRecord, NotificationType, NotifyConfig,
+    MAX_HISTORY, NotificationRecord, NotificationType, NotifyConfig, format_relative_time,
 };
 pub use service::{
     clear_history, ensure_notifications, flush_now, history, init_notifications, mark_all_read,
     mark_read, notify, notify_error, notify_info, notify_success, notify_warning, remove,
     unread_count,
 };
-pub use view::{bell, NotificationBell};
+pub use view::{NotificationBell, bell};

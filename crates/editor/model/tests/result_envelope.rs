@@ -39,7 +39,11 @@ fn kinds_carry_their_own_flags() {
 fn cell_values_render_the_value_not_a_debug_dump() {
     assert_eq!(CellValue::Null.as_text(), "");
     assert_eq!(CellValue::Int(-7).as_text(), "-7");
-    assert_eq!(CellValue::Float(1.0).as_text(), "1.0", "整值浮点不能退化成 1");
+    assert_eq!(
+        CellValue::Float(1.0).as_text(),
+        "1.0",
+        "整值浮点不能退化成 1"
+    );
     assert_eq!(CellValue::Float(1.25).as_text(), "1.25");
     assert_eq!(CellValue::Bool(true).as_text(), "true");
     assert_eq!(CellValue::Text("a b".into()).as_text(), "a b");
@@ -50,7 +54,10 @@ fn cell_values_render_the_value_not_a_debug_dump() {
 fn numeric_and_null_are_distinguishable_before_formatting() {
     assert!(CellValue::Int(1).is_numeric());
     assert!(CellValue::Float(0.5).is_numeric());
-    assert!(!CellValue::Text("1".into()).is_numeric(), "文本里的数字不右对齐");
+    assert!(
+        !CellValue::Text("1".into()).is_numeric(),
+        "文本里的数字不右对齐"
+    );
     assert!(!CellValue::Null.is_numeric());
     assert!(CellValue::Null.is_null());
     assert!(!CellValue::Text(String::new()).is_null(), "空串不是 NULL");
@@ -114,7 +121,10 @@ fn other_outcomes_summarize_without_inventing_numbers() {
         "1 段输出"
     );
     assert_eq!(Outcome::Rich(Vec::new()).summary(), "0 条富输出");
-    assert_eq!(Outcome::Message("已复制 12 行".into()).summary(), "已复制 12 行");
+    assert_eq!(
+        Outcome::Message("已复制 12 行".into()).summary(),
+        "已复制 12 行"
+    );
     assert_eq!(Outcome::Error("boom".into()).summary(), "boom");
     assert_eq!(Outcome::Cancelled.summary(), "已取消");
 }
@@ -148,7 +158,10 @@ fn the_persistable_piece_is_the_outcome_not_the_envelope() {
     // 信封是运行期中转对象（不序列化）；要落盘的只有结果本体（M7-7 结果会话恢复挂在这上面）
     let outcome = Outcome::Table(table());
     let json = serde_json::to_string(&outcome).expect("可序列化");
-    assert!(json.contains("\"kind\":\"table\""), "形态是标签，不是下标：{json}");
+    assert!(
+        json.contains("\"kind\":\"table\""),
+        "形态是标签，不是下标：{json}"
+    );
     let back: Outcome = serde_json::from_str(&json).expect("可反序列化");
     assert_eq!(back, outcome);
 
@@ -188,7 +201,11 @@ fn envelope_meta_defaults_are_the_safe_side_and_survive_the_trip() {
 
 #[test]
 fn placement_is_replace_by_default_and_every_variant_is_distinct() {
-    assert_eq!(Placement::default(), Placement::Replace, "第一次执行就是唯一一份");
+    assert_eq!(
+        Placement::default(),
+        Placement::Replace,
+        "第一次执行就是唯一一份"
+    );
     assert_ne!(Placement::Replace, Placement::NewSet);
     assert_ne!(Placement::NewSet, Placement::Append);
 }

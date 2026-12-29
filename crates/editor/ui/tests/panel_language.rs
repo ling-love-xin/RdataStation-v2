@@ -9,10 +9,10 @@
 
 use editor_model::command::SpecView;
 use editor_model::ids::DocumentId;
+use editor_model::lang::HighlightPlan;
 use editor_model::lang::registry::{
     AUTO_PROFILE, PLAIN, PLAIN_PROFILE, PYTHON, PYTHON_PROFILE, SQL, SQL_PROFILE,
 };
-use editor_model::lang::HighlightPlan;
 use editor_model::session::BackendKind;
 use editor_model::spec::Shape;
 use gpui_kit::TestAppContext;
@@ -39,7 +39,13 @@ fn panel(lang: editor_model::ids::LangId, title: &str) -> EditorPanel {
 fn the_language_segment_is_clickable_and_the_picker_is_drawn(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(PYTHON, "main.py"), &PYTHON_PROFILE, "print(1)", window, cx)
+        EditorView::new(
+            panel(PYTHON, "main.py"),
+            &PYTHON_PROFILE,
+            "print(1)",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
@@ -78,14 +84,27 @@ fn the_language_segment_is_clickable_and_the_picker_is_drawn(cx: &mut TestAppCon
 fn switching_language_re_installs_the_body_profile_and_indent(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(SQL, "query.sql"), &SQL_PROFILE, "select 1;", window, cx)
+        EditorView::new(
+            panel(SQL, "query.sql"),
+            &SQL_PROFILE,
+            "select 1;",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
     cx.update(|_window, cx| {
-        assert_eq!(view.read(cx).body().read(cx).indent().tab_size(), 2, "SQL 默认 2 空格");
+        assert_eq!(
+            view.read(cx).body().read(cx).indent().tab_size(),
+            2,
+            "SQL 默认 2 空格"
+        );
         assert!(
-            matches!(view.read(cx).body().read(cx).plan(), HighlightPlan::Sql { .. }),
+            matches!(
+                view.read(cx).body().read(cx).plan(),
+                HighlightPlan::Sql { .. }
+            ),
             "开局按 SQL 上色"
         );
     });
@@ -109,7 +128,11 @@ fn switching_language_re_installs_the_body_profile_and_indent(cx: &mut TestAppCo
             ),
             "正文着色计划必须换成 Python 的 tree-sitter（只改状态栏不重装着色 = 假切换）"
         );
-        let right = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
+        let right = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Right)
+            .unwrap_or_default();
         assert!(right.contains("Python"), "状态栏语言段跟着换：{right}");
         assert!(!right.contains("SQL"), "旧语言不得残留：{right}");
     });
@@ -125,7 +148,13 @@ fn switching_language_re_installs_the_body_profile_and_indent(cx: &mut TestAppCo
 fn switching_to_plain_text_uninstalls_the_highlighter(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(SQL, "query.sql"), &SQL_PROFILE, "select 1;", window, cx)
+        EditorView::new(
+            panel(SQL, "query.sql"),
+            &SQL_PROFILE,
+            "select 1;",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
@@ -140,7 +169,11 @@ fn switching_to_plain_text_uninstalls_the_highlighter(cx: &mut TestAppContext) {
             PLAIN_PROFILE.id,
             "档案换成纯文本那一份"
         );
-        let right = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
+        let right = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Right)
+            .unwrap_or_default();
         assert!(right.contains("纯文本"), "状态栏说出纯文本：{right}");
     });
 }
@@ -158,7 +191,13 @@ fn the_language_segment_opens_and_closes_the_filterable_popup(cx: &mut TestAppCo
 
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(SQL, "query.sql"), &SQL_PROFILE, "select 1;", window, cx)
+        EditorView::new(
+            panel(SQL, "query.sql"),
+            &SQL_PROFILE,
+            "select 1;",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
@@ -235,7 +274,11 @@ mod language_filter {
             "前提：这一档只能靠 id 命中"
         );
         assert_eq!(ids("plain"), vec![PLAIN.as_str()]);
-        assert_eq!(ids("纯文本"), vec![PLAIN.as_str()], "中文展示名照样打得出来");
+        assert_eq!(
+            ids("纯文本"),
+            vec![PLAIN.as_str()],
+            "中文展示名照样打得出来"
+        );
     }
 
     /// 未命中 = 空清单（回车不选任何东西），不是"回退成全量"
@@ -261,7 +304,13 @@ fn explicit_syntect_language_carries_its_syntax_name(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     // 文件名 `notes.txt`：语法集里是 Plain Text（等于不上色），只有显式语言能救
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(panel(AUTO, "notes.txt"), &AUTO_PROFILE, "name: demo\n", window, cx)
+        EditorView::new(
+            panel(AUTO, "notes.txt"),
+            &AUTO_PROFILE,
+            "name: demo\n",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
@@ -274,10 +323,16 @@ fn explicit_syntect_language_carries_its_syntax_name(cx: &mut TestAppContext) {
         assert!(view.update(cx, |view, cx| view.set_language(YAML, cx)));
         assert_eq!(
             view.read(cx).body().read(cx).plan(),
-            HighlightPlan::Syntect { syntax: Some("YAML") },
+            HighlightPlan::Syntect {
+                syntax: Some("YAML")
+            },
             "选了 YAML，计划就必须写死 YAML，不能再靠文件名"
         );
-        let right = view.read(cx).status(cx).text_for(Slot::Right).unwrap_or_default();
+        let right = view
+            .read(cx)
+            .status(cx)
+            .text_for(Slot::Right)
+            .unwrap_or_default();
         assert!(right.contains("YAML"), "状态栏说出 YAML：{right}");
     });
 }

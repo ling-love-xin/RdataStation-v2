@@ -57,11 +57,11 @@ pub use model::types::{
 pub use store::{InsightMetaStore, InsightSnapshotMeta, InsightStorage, ProjectInsightStores};
 
 pub use insight_engine::{detect_extremes, get_temp_table_profile};
-pub use rule::{RuleLoadFailure, RuleScope, RuleSource};
 pub use rule::{
     PendingProjectRules, RULES_DIR_NAME, RuleExecutor, RuleRegistry, get_global_rules_dir,
     get_project_rules_dir, parse_rule_toml,
 };
+pub use rule::{RuleLoadFailure, RuleScope, RuleSource};
 pub use service::indexer::{
     RuleIndexEntry, RuleIndexStore, RuleLoadStatus, SyncOutcome, plan_index, scan_scope_dir,
     sync_project_rules,
@@ -419,9 +419,10 @@ pub fn registry_for(project_root: Option<&Path>) -> Arc<RwLock<RuleRegistry>> {
     let key = cache_key(project_root);
 
     if let Ok(cache) = registry_cache().read()
-        && let Some(existing) = cache.get(&key) {
-            return existing.clone();
-        }
+        && let Some(existing) = cache.get(&key)
+    {
+        return existing.clone();
+    }
 
     let registry = Arc::new(RwLock::new(build_registry(project_root)));
     match registry_cache().write() {

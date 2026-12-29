@@ -30,11 +30,7 @@ fn draw(cx: &mut gpui_kit::VisualTestContext) {
 }
 
 /// 放光标到某行（0 基）并出一帧，让内核把候选算完
-fn goto(
-    view: &gpui_kit::Entity<EditorView>,
-    cx: &mut gpui_kit::VisualTestContext,
-    row: usize,
-) {
+fn goto(view: &gpui_kit::Entity<EditorView>, cx: &mut gpui_kit::VisualTestContext, row: usize) {
     cx.update(|window, cx| {
         view.update(cx, |view, view_cx| view.reveal(row, 0, window, view_cx));
     });
@@ -49,7 +45,11 @@ fn run(
 ) {
     cx.update(|window, cx| {
         let landing = view.update(cx, |view, view_cx| view.handle(tag, window, view_cx));
-        assert_eq!(landing, Landing::Done, "{tag} 必须已接线（Unwired 就是漏接）");
+        assert_eq!(
+            landing,
+            Landing::Done,
+            "{tag} 必须已接线（Unwired 就是漏接）"
+        );
     });
     draw(cx);
 }
@@ -58,10 +58,7 @@ fn folded(view: &gpui_kit::Entity<EditorView>, cx: &mut gpui_kit::VisualTestCont
     cx.update(|_window, cx| view.read(cx).body().read(cx).folded_count(cx))
 }
 
-fn candidates(
-    view: &gpui_kit::Entity<EditorView>,
-    cx: &mut gpui_kit::VisualTestContext,
-) -> usize {
+fn candidates(view: &gpui_kit::Entity<EditorView>, cx: &mut gpui_kit::VisualTestContext) -> usize {
     cx.update(|_window, cx| view.read(cx).body().read(cx).fold_candidate_count(cx))
 }
 

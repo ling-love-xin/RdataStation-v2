@@ -7,7 +7,7 @@ use duckdb::Connection;
 use engine::analysis::mount::MountSpec;
 use engine::duckdb::federation::registry::FederatedSource;
 use rds_insight::model::{ProbeAmount, ProbeColumns, ProbeConfig, ProbeSampleMode, SampleLimits};
-use rds_insight::service::persistence::{sample_federated_sources, FederatedSampleEntry};
+use rds_insight::service::persistence::{FederatedSampleEntry, sample_federated_sources};
 
 fn config() -> ProbeConfig {
     ProbeConfig {
@@ -35,8 +35,8 @@ fn file_entry(
     label: &str,
 ) -> FederatedSampleEntry {
     let url = path.to_string_lossy().to_string();
-    let source = FederatedSource::new(&format!("C_{alias}"), alias, "duckdb", &url)
-        .expect("组装 duckdb 源");
+    let source =
+        FederatedSource::new(&format!("C_{alias}"), alias, "duckdb", &url).expect("组装 duckdb 源");
     FederatedSampleEntry {
         mount: MountSpec::duckdb_file(path),
         source,
@@ -79,7 +79,10 @@ async fn each_federated_source_lands_its_own_registered_table() {
     assert_eq!(landed[0].0, "销售");
     assert_eq!(landed[1].0, "库存");
     for (label, table) in &landed {
-        assert!(table.starts_with("tmp_i_"), "{label} 落地不是登记版：{table}");
+        assert!(
+            table.starts_with("tmp_i_"),
+            "{label} 落地不是登记版：{table}"
+        );
     }
     assert_ne!(landed[0].1, landed[1].1, "两源必须各建各的表");
 

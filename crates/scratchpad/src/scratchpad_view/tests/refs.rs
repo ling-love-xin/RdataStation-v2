@@ -31,7 +31,10 @@ fn ref_dir_listing_puts_directories_first_and_reports_truncation() {
 
     let capped = scratchpad_jobs::list_ref_dir_one_level(&dir, 2).expect("列目录（限 2）");
     assert_eq!(capped.children.len(), 2);
-    assert!(capped.truncated, "超出上限必须标记 truncated，UI 才会说「仅显示前 N 项」");
+    assert!(
+        capped.truncated,
+        "超出上限必须标记 truncated，UI 才会说「仅显示前 N 项」"
+    );
     assert!(capped.children[0].is_dir, "截断也不能把目录挤掉");
 
     let _ = std::fs::remove_dir_all(&base);
@@ -63,9 +66,12 @@ fn ref_dir_result_fills_the_tree_cache(cx: &mut TestAppContext) {
         let state = view.scratchpad.borrow();
         match state.ref_dir_nodes.get(&ext) {
             Some(node) => (
-                node.children
-                    .as_ref()
-                    .map(|p| p.children.iter().map(|c| c.name.clone()).collect::<Vec<_>>()),
+                node.children.as_ref().map(|p| {
+                    p.children
+                        .iter()
+                        .map(|c| c.name.clone())
+                        .collect::<Vec<_>>()
+                }),
                 node.loading,
                 node.error.clone(),
             ),
@@ -112,7 +118,10 @@ fn ref_dir_failure_stays_on_its_own_node(cx: &mut TestAppContext) {
             state.error.clone(),
         )
     });
-    assert!(error.is_some(), "读不到要留失败标记（行内显示「无法读取」并可重试）");
+    assert!(
+        error.is_some(),
+        "读不到要留失败标记（行内显示「无法读取」并可重试）"
+    );
     assert!(!loading);
     assert!(
         global_error.is_none(),
@@ -187,7 +196,10 @@ fn root_reload_prunes_only_detached_ref_caches(cx: &mut TestAppContext) {
             state.ref_dirs_expanded.contains(&ext),
         )
     });
-    assert!(kept, "引用仍在：已读到的子项必须保留（重载不应把用户展开的分支折回去）");
+    assert!(
+        kept,
+        "引用仍在：已读到的子项必须保留（重载不应把用户展开的分支折回去）"
+    );
     assert!(!dropped, "引用没了：旧路径下的浏览缓存必须作废");
     assert!(kept_expanded, "引用仍在：展开态保留");
 
@@ -242,7 +254,10 @@ fn expanded_ref_dir_draws_its_children(cx: &mut TestAppContext) {
                 }],
                 cx,
             );
-            view.scratchpad.borrow_mut().ref_dirs_expanded.insert(ext.clone());
+            view.scratchpad
+                .borrow_mut()
+                .ref_dirs_expanded
+                .insert(ext.clone());
         });
     });
     for _ in 0..3 {
@@ -281,8 +296,14 @@ fn refresh_prunes_only_the_target_branch() {
 
     prune_ref_dir_branch(&mut nodes, &root);
 
-    assert!(!nodes.contains_key(&root), "目标目录自己的缓存也要丢（否则内容不变）");
-    assert!(!nodes.contains_key(&root.join("nested")), "下钻过的子目录必须一起丢");
+    assert!(
+        !nodes.contains_key(&root),
+        "目标目录自己的缓存也要丢（否则内容不变）"
+    );
+    assert!(
+        !nodes.contains_key(&root.join("nested")),
+        "下钻过的子目录必须一起丢"
+    );
     assert!(
         !nodes.contains_key(&root.join("nested").join("deep")),
         "再深一层也要丢，否则子目录展开后还是旧内容"
@@ -333,7 +354,10 @@ fn refresh_reloads_expanded_dirs_and_skips_collapsed_ones(cx: &mut TestAppContex
                 ],
                 cx,
             );
-            view.scratchpad.borrow_mut().ref_dirs_expanded.insert(open.clone());
+            view.scratchpad
+                .borrow_mut()
+                .ref_dirs_expanded
+                .insert(open.clone());
         });
     });
 
@@ -361,7 +385,10 @@ fn refresh_reloads_expanded_dirs_and_skips_collapsed_ones(cx: &mut TestAppContex
     });
     let (open_children, open_loading) = open_node.expect("展开的目录刷新后必须重新入队（有节点）");
     assert!(!open_children, "旧子项必须清掉，否则刷新后看到的还是旧内容");
-    assert!(open_loading, "展开的目录刷新后应处于加载中（而不是留一个空节点）");
+    assert!(
+        open_loading,
+        "展开的目录刷新后应处于加载中（而不是留一个空节点）"
+    );
     assert!(
         shut_node.is_none(),
         "收起的目录只丢缓存、不读盘：刷新不该在看不见的地方做 I/O"

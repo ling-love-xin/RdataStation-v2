@@ -134,13 +134,20 @@ impl LspHub {
     }
 
     /// 一个文档打开了：登记归属，并回答"是否该把服务拉起来"
-    pub fn doc_opened(&mut self, lang: LangId, uri: &str, policy: LspPolicy, trigger: Trigger) -> StartDecision {
+    pub fn doc_opened(
+        &mut self,
+        lang: LangId,
+        uri: &str,
+        policy: LspPolicy,
+        trigger: Trigger,
+    ) -> StartDecision {
         if let Some(previous) = self.uris.insert(uri.to_string(), lang) {
             // 同一 uri 换了语言：旧服务不再认领它（不重复记文档）
             if previous != lang
-                && let Some(server) = self.servers.get_mut(&previous) {
-                    server.docs.remove(uri);
-                }
+                && let Some(server) = self.servers.get_mut(&previous)
+            {
+                server.docs.remove(uri);
+            }
         }
         self.servers
             .entry(lang)
@@ -183,7 +190,12 @@ impl LspHub {
     }
 
     /// "要不要起、起哪条"（幂等：已在起/已就绪不重复拉）
-    pub fn request_start(&mut self, lang: LangId, policy: LspPolicy, trigger: Trigger) -> StartDecision {
+    pub fn request_start(
+        &mut self,
+        lang: LangId,
+        policy: LspPolicy,
+        trigger: Trigger,
+    ) -> StartDecision {
         let launch = match launch::decide(policy) {
             launch::LaunchDecision::Disabled => return StartDecision::Disabled,
             launch::LaunchDecision::Allowed(launch) => launch,
@@ -229,7 +241,12 @@ impl LspHub {
     }
 
     /// 拉起就失败（程序不在 / spawn 报错）：先换回退，再退避重启，耗尽落 `Degraded`
-    pub fn on_launch_failed(&mut self, lang: LangId, launch: &LspLaunch, reason: impl Into<String>) -> RetryDecision {
+    pub fn on_launch_failed(
+        &mut self,
+        lang: LangId,
+        launch: &LspLaunch,
+        reason: impl Into<String>,
+    ) -> RetryDecision {
         let reason = reason.into();
         let policy = self.policy;
         let server = self
@@ -249,7 +266,12 @@ impl LspHub {
     }
 
     /// 进程退出（崩了 / 被外部杀掉）：退避重启，耗尽落 `Degraded`
-    pub fn on_exit(&mut self, lang: LangId, launch: &LspLaunch, reason: impl Into<String>) -> RetryDecision {
+    pub fn on_exit(
+        &mut self,
+        lang: LangId,
+        launch: &LspLaunch,
+        reason: impl Into<String>,
+    ) -> RetryDecision {
         let reason = reason.into();
         let policy = self.policy;
         let server = self
@@ -259,7 +281,12 @@ impl LspHub {
         Self::restart(server, policy, *launch, reason)
     }
 
-    fn restart(server: &mut Server, policy: RestartPolicy, launch: LspLaunch, reason: String) -> RetryDecision {
+    fn restart(
+        server: &mut Server,
+        policy: RestartPolicy,
+        launch: LspLaunch,
+        reason: String,
+    ) -> RetryDecision {
         if !policy.allows(server.restarts) {
             server.status = LspStatus::Degraded(reason);
             return RetryDecision::GiveUp(server.status.clone());

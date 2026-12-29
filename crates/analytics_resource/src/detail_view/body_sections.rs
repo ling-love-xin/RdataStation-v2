@@ -1,7 +1,7 @@
 //! 分区表：基本信息 / 指纹 / 组织…（含版本分区的「查看全部…」入口）。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 pub(super) fn render_body_sections(
     detail: &ArchiveDetail,
@@ -190,9 +190,15 @@ pub(super) fn render_body_sections(
         // 「基本信息」整块只读（改内容只能走「取回」）：标题右侧标一句，
         // 免得用户对着这些行找编辑入口（原型 `.sect-h .lock`）。
         if is_basic_section {
-            title_row = title_row.child(div().text_xs().text_color(colors.warning).child(tr("只读")));
+            title_row =
+                title_row.child(div().text_xs().text_color(colors.warning).child(tr("只读")));
         }
-        let mut section = div().v_flex().w_full().gap_1().child(title_row).child(kv_list);
+        let mut section = div()
+            .v_flex()
+            .w_full()
+            .gap_1()
+            .child(title_row)
+            .child(kv_list);
         // 版本区的**时间线**（原型 §3.1 的「历史」那几行细化成节点）：当前版本在最前，
         // 其后是最近几条历史版。点某个节点 → 浮层看那一版的时间 / 大小 / 指纹 / 变更 / 副本。
         // 时间、大小、指纹、差异都是宿主格式化好的字，这里只排版，不在渲染期算。
@@ -201,37 +207,36 @@ pub(super) fn render_body_sections(
         }
         // 来源区下面接「重建定义」：表型资产的配方（只登记、不执行）。
         // 与内容预览同一处理：多行等宽块，硬塞进键值两列会把每行都多拉一列标签。
-        if is_source_section
-            && let Some(sql) = detail.definition_sql.as_deref() {
-                section = section.child(render_definition_block(sql, cx));
-            }
+        if is_source_section && let Some(sql) = detail.definition_sql.as_deref() {
+            section = section.child(render_definition_block(sql, cx));
+        }
         // 版本分区多一个入口（原型 §3.1 的「查看全部…」）：打开版本历史对话框。
         // 只读项目下也可用——历史读取与还原是两件事，后者在对话框里自己管。
         // 全局行同样摆：全局实例有独立版本链，对话框按全局 scope 收敛为只读 + 对比。
-        if is_version_section
-            && let Some(actions) = actions {
-                let host = actions.host.clone();
-                let resource_id = detail.id.clone();
-                section = section.child(
-                    Button::new("archive-detail-versions")
-                        .ghost()
-                        .xsmall()
-                        .debug_selector(|| "archive-detail-versions".to_string())
-                        .label(tr("查看全部…"))
-                        .on_click(move |_, window, cx| {
-                            host.request_version_history(&resource_id, window, cx)
-                        }),
-                );
-            }
+        if is_version_section && let Some(actions) = actions {
+            let host = actions.host.clone();
+            let resource_id = detail.id.clone();
+            section = section.child(
+                Button::new("archive-detail-versions")
+                    .ghost()
+                    .xsmall()
+                    .debug_selector(|| "archive-detail-versions".to_string())
+                    .label(tr("查看全部…"))
+                    .on_click(move |_, window, cx| {
+                        host.request_version_history(&resource_id, window, cx)
+                    }),
+            );
+        }
         // 组织区的「移动…」（原型 §3.1 的分组选择）：与行右键的「移动到分组 ›」同一套宿主动作，
         // 只是入口在详情面板。未分组 / 当前分组置灰（点了也是白点）；末尾留「新建分组…」。
         // 判据走 [`crate::model::can_move_to_group`]（与右键菜单、拖拽同一份）。
         if is_org_section
             && let Some(actions) = actions.filter(|actions| {
                 crate::model::can_move_to_group(&detail.action_context(actions.read_only, 1))
-            }) {
-                section = section.child(render_move_to_group(detail, actions));
-            }
+            })
+        {
+            section = section.child(render_move_to_group(detail, actions));
+        }
         out.push(section);
     }
 
@@ -254,11 +259,7 @@ pub(super) fn render_body_sections(
 ///
 /// 选中态**不在渲染层**：`selection` 由宿主给（谁渲染详情谁持有），点击回调也只回宿主；
 /// 本函数是纯读——`selected = None` 时兜底第一个节点（当前版本），不会出现“选中为空”。
-fn render_version_timeline(
-    detail: &ArchiveDetail,
-    selection: &VersionSelection,
-    cx: &App,
-) -> Div {
+fn render_version_timeline(detail: &ArchiveDetail, selection: &VersionSelection, cx: &App) -> Div {
     let colors = cx.theme().colors;
     // 兜底：没选中就看当前版本（时间线第一个节点），逻辑上它一定在。
     let selected = selection
@@ -310,8 +311,8 @@ fn render_timeline_node(
     } else {
         colors.muted_foreground
     };
-    // 副本被裁过：版本行还在，但“还原它”做不到。明说比让用户点一下失败强。
-    // 表型资产没有副本这回事（回退只改指向），一律按“可回退”呈现。
+    // 内容不在（manifest 缺 / 对象已被清）：版本行还在，但“还原它”做不到。明说比让用户点一下失败强。
+    // 表型资产没有独立的副本文件（回退只追加一条新版本指向旧快照），一律按“可回退”呈现。
     let meta = match (line.size_label.is_empty(), line.has_copy || line.is_table) {
         (true, true) => line.time_label.clone(),
         (true, false) => format!("{} · 副本已裁剪", line.time_label),
@@ -405,7 +406,11 @@ fn render_timeline_card(line: &DetailVersionLine, cx: &App) -> AnyElement {
         list = list.item("变更", line.delta_label.clone(), 1);
     }
     list = list.item(
-        if line.is_table { "本体" } else { "内容副本" },
+        if line.is_table {
+            "本体"
+        } else {
+            "内容副本"
+        },
         if line.is_table {
             "项目分析库里的表，可回退"
         } else if line.has_copy {
@@ -440,23 +445,22 @@ fn render_timeline_card(line: &DetailVersionLine, cx: &App) -> AnyElement {
                 .child(if line.is_current {
                     div().text_color(colors.primary).child(tr("当前版本"))
                 } else {
-                    div().text_color(colors.muted_foreground).child(tr("历史版本"))
+                    div()
+                        .text_color(colors.muted_foreground)
+                        .child(tr("历史版本"))
                 }),
         )
         .child(list);
     // 末尾一句实话：能做什么、不能做什么。副本没了就别让人以为点得开。
-    card = card.child(
-        div()
-            .text_xs()
-            .text_color(colors.muted_foreground)
-            .child(if line.is_table {
-                "要回退到这一版，用下面的「查看全部…」"
-            } else if line.has_copy {
-                "要还原或对比，用下面的「查看全部…」"
-            } else {
-                "内容副本已被保留策略裁掉，只能看登记信息"
-            }),
-    );
+    card = card.child(div().text_xs().text_color(colors.muted_foreground).child(
+        if line.is_table {
+            "要回退到这一版，用下面的「查看全部…」"
+        } else if line.has_copy {
+            "要还原或对比，用下面的「查看全部…」"
+        } else {
+            "内容副本已被保留策略裁掉，只能看登记信息"
+        },
+    ));
     card.into_any_element()
 }
 

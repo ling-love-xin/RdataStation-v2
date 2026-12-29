@@ -62,9 +62,9 @@ impl Gate {
 }
 
 const REASON_INDEX: &str = "该驱动未声明索引明细（meta_index_detail），没有这条内省通道";
-const REASON_CONSTRAINT: &str =
-    "该驱动未声明约束明细（meta_constraint_detail），没有这条内省通道";
-const REASON_DDL_SOURCE: &str = "该驱动未声明源版 DDL（meta_ddl_source）：它没有 SHOW CREATE 等价物";
+const REASON_CONSTRAINT: &str = "该驱动未声明约束明细（meta_constraint_detail），没有这条内省通道";
+const REASON_DDL_SOURCE: &str =
+    "该驱动未声明源版 DDL（meta_ddl_source）：它没有 SHOW CREATE 等价物";
 const REASON_DDL_COMPOSE: &str =
     "该驱动既无源版 DDL，也不声明可合成（meta_ddl_compose），DDL 无从产出";
 const REASON_ROUTINE: &str =

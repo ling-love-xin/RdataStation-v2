@@ -9,9 +9,9 @@ use gpui_kit::assets::IconName as CatalogIcon;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::badge::Badge;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::popover::PopoverState;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::separator::Separator;
-use gpui_kit::component::popover::PopoverState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, Theme};
 use gpui_kit::*;
 
@@ -76,9 +76,11 @@ pub(super) fn footer(
                 .gap_2()
                 .child(format!("上次刷新 {last_refresh}"))
                 .child(
-                    view::panel_button("engine-health-refresh", "刷新").on_click(move |_, _, app| {
-                        refresh.update(app, |view, cx| view.refresh_now(cx));
-                    }),
+                    view::panel_button("engine-health-refresh", "刷新").on_click(
+                        move |_, _, app| {
+                            refresh.update(app, |view, cx| view.refresh_now(cx));
+                        },
+                    ),
                 ),
         )
         .child(
@@ -198,12 +200,14 @@ fn health_block(theme: &Theme, snapshot: &EngineSnapshot) -> Div {
                         .child(format!("内存 {}", view::memory_sentence(snapshot))),
                 ),
         )
-        .child(div().w_full().child(
-            Progress::new("engine-health-memory-bar")
-                .value(ratio.unwrap_or(0.0) * 100.0)
-                .color(color)
-                .with_size(Size::Small),
-        ))
+        .child(
+            div().w_full().child(
+                Progress::new("engine-health-memory-bar")
+                    .value(ratio.unwrap_or(0.0) * 100.0)
+                    .color(color)
+                    .with_size(Size::Small),
+            ),
+        )
         .child(
             div()
                 .h_flex()
@@ -326,7 +330,10 @@ fn limits_block(
         .gap_1()
         .text_xs()
         .text_color(theme.colors.muted_foreground)
-        .child(format!("{}（跟随 CPU 核数，只读）", snapshot.settings.threads));
+        .child(format!(
+            "{}（跟随 CPU 核数，只读）",
+            snapshot.settings.threads
+        ));
     if engine_limit as i64 != mem_now {
         threads = threads.child(format!(
             "引擎生效 {}（设置 {}）",
@@ -334,14 +341,12 @@ fn limits_block(
             view::memory_label(mem_now)
         ));
     }
-    block = block
-        .child(limit_row(theme, "线程", threads))
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.colors.muted_foreground)
-                .child("改小不会释放已占用的内存，只会让新内存分配更早溢写到磁盘。"),
-        );
+    block = block.child(limit_row(theme, "线程", threads)).child(
+        div()
+            .text_xs()
+            .text_color(theme.colors.muted_foreground)
+            .child("改小不会释放已占用的内存，只会让新内存分配更早溢写到磁盘。"),
+    );
     block
 }
 

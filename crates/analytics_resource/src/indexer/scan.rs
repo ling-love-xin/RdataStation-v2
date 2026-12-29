@@ -74,5 +74,4 @@ impl<'a> IndexRepair<'a> {
 
         Ok(IndexScanReport { issues })
     }
-
 }

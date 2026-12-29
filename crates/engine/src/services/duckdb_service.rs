@@ -114,7 +114,12 @@ impl DuckDbService {
             })
             .collect();
         let table_name = Self::create_temp_table_shell(conn, columns, &types, description, owner)?;
-        Self::insert_json_rows(conn, &crate::duckdb::temp_table::qualified(&table_name), columns.len(), rows)?;
+        Self::insert_json_rows(
+            conn,
+            &crate::duckdb::temp_table::qualified(&table_name),
+            columns.len(),
+            rows,
+        )?;
         Ok(table_name)
     }
 
@@ -130,15 +135,12 @@ impl DuckDbService {
         description: &str,
         _owner: &str,
     ) -> Result<String, CoreError> {
-        let table_name = crate::duckdb::generate_unique_name(
-            crate::duckdb::TempTableSource::Query,
-            description,
-        );
+        let table_name =
+            crate::duckdb::generate_unique_name(crate::duckdb::TempTableSource::Query, description);
         // 第 3b 项：结果集落 **`rds_tmp`**（跨会话共享的唯一去处），名字仍按裸名返回——
         // `search_path` 让裸名与 `"双引号名"` 都解析到那里（见 `duckdb/temp_table/shared.rs`）。
-        crate::duckdb::temp_table::ensure_shared_schema(conn).map_err(|error| {
-            CoreError::common(CommonError::General(error))
-        })?;
+        crate::duckdb::temp_table::ensure_shared_schema(conn)
+            .map_err(|error| CoreError::common(CommonError::General(error)))?;
         let target = crate::duckdb::temp_table::qualified(&table_name);
         let col_defs: Vec<String> = columns
             .iter()
@@ -200,8 +202,7 @@ impl DuckDbService {
         })?;
 
         for row in rows {
-            let params: Vec<duckdb::types::Value> =
-                row.iter().map(json_to_duckdb_value).collect();
+            let params: Vec<duckdb::types::Value> = row.iter().map(json_to_duckdb_value).collect();
             let params_refs: Vec<&dyn duckdb::types::ToSql> = params
                 .iter()
                 .map(|p| p as &dyn duckdb::types::ToSql)
@@ -333,8 +334,7 @@ impl DuckDbService {
         let table_name =
             crate::duckdb::generate_unique_name(crate::duckdb::TempTableSource::Query, "result");
         // 第 3b 项：落 `rds_tmp`、返回裸名（同逐行那条路）
-        crate::duckdb::temp_table::ensure_shared_schema(conn)
-            .map_err(general_error)?;
+        crate::duckdb::temp_table::ensure_shared_schema(conn).map_err(general_error)?;
         let target = crate::duckdb::temp_table::qualified(&table_name);
 
         conn.execute_batch(&format!(
@@ -347,10 +347,7 @@ impl DuckDbService {
         {
             // appender 认默认 schema、不吃 `search_path` → 显式给 schema
             let mut appender = conn
-                .appender_to_db(
-                    &table_name,
-                    crate::duckdb::temp_table::SHARED_TEMP_SCHEMA,
-                )
+                .appender_to_db(&table_name, crate::duckdb::temp_table::SHARED_TEMP_SCHEMA)
                 .map_err(|e| general_error(format!("打开直灌 Appender 失败: {e}")))?;
             for batch in &casted {
                 if batch.num_rows() == 0 {
@@ -491,16 +488,12 @@ pub fn duckdb_value_to_cell(v: &duckdb::types::Value) -> cell::CellValue {
         duckdb::types::Value::Double(f) => CellValue::Float(*f),
         duckdb::types::Value::Decimal(decimal) => CellValue::Text(decimal.to_string()),
         duckdb::types::Value::Date32(days) => CellValue::Text(date32_text(*days)),
-        duckdb::types::Value::Time64(unit, value) => {
-            CellValue::Text(time64_text(*unit, *value))
-        }
+        duckdb::types::Value::Time64(unit, value) => CellValue::Text(time64_text(*unit, *value)),
         duckdb::types::Value::Timestamp(unit, value) => {
             CellValue::Text(timestamp_text(*unit, *value))
         }
         duckdb::types::Value::Text(s) => CellValue::Text(s.clone()),
-        duckdb::types::Value::Blob(bytes) => {
-            CellValue::Bytes(cell::BlobRef::new(bytes.clone()))
-        }
+        duckdb::types::Value::Blob(bytes) => CellValue::Bytes(cell::BlobRef::new(bytes.clone())),
         duckdb::types::Value::Enum(s) => CellValue::Text(s.clone()),
         // 列表 / 结构 / 区间等在上层没有对应变体：给可读文本，不静默变 NULL
         duckdb::types::Value::List(_)
@@ -610,9 +603,7 @@ pub fn duckdb_value_to_json(v: &duckdb::types::Value) -> serde_json::Value {
         duckdb::types::Value::Float(f) => serde_json::json!(f),
         duckdb::types::Value::Double(f) => serde_json::json!(f),
         // DECIMAL 不能用 f64 兜：38 位精度会静默改写。`Decimal` 的 Display 是规范十进制文本。
-        duckdb::types::Value::Decimal(decimal) => {
-            serde_json::Value::String(decimal.to_string())
-        }
+        duckdb::types::Value::Decimal(decimal) => serde_json::Value::String(decimal.to_string()),
         duckdb::types::Value::Date32(days) => serde_json::Value::String(date32_text(*days)),
         duckdb::types::Value::Time64(unit, value) => {
             serde_json::Value::String(time64_text(*unit, *value))
@@ -632,9 +623,7 @@ pub fn duckdb_value_to_json(v: &duckdb::types::Value) -> serde_json::Value {
         | duckdb::types::Value::Map(_)
         | duckdb::types::Value::Union(_)
         | duckdb::types::Value::Interval { .. }
-        | duckdb::types::Value::Geometry(_) => {
-            serde_json::Value::String(format!("{:?}", v))
-        }
+        | duckdb::types::Value::Geometry(_) => serde_json::Value::String(format!("{:?}", v)),
         _ => serde_json::Value::Null,
     }
 }
@@ -1004,13 +993,10 @@ mod tests {
     fn arrow_batches_land_with_their_own_types() {
         let mut conn = duckdb::Connection::open_in_memory().expect("内存连接");
         let batch = typed_batch();
-        let table =
-            DuckDbService::create_temp_table_from_batches(&mut conn, &[batch], "test").expect("直灌建表");
+        let table = DuckDbService::create_temp_table_from_batches(&mut conn, &[batch], "test")
+            .expect("直灌建表");
 
-        assert!(
-            !table.starts_with("tmp_"),
-            "结果集去前缀命名: {table}"
-        );
+        assert!(!table.starts_with("tmp_"), "结果集去前缀命名: {table}");
         assert_eq!(
             DuckDBManager::temp_table_manager().count_by_prefix(&table),
             1,
@@ -1175,8 +1161,9 @@ mod tests {
         let columns = vec!["id".to_string(), "name".to_string()];
         let rows = vec![vec![json!(1), json!("甲")], vec![json!(2), json!("乙")]];
 
-        let row_table = DuckDbService::create_temp_table_internal(&mut conn, &columns, &rows, "result", "test")
-            .expect("逐行建表");
+        let row_table =
+            DuckDbService::create_temp_table_internal(&mut conn, &columns, &rows, "result", "test")
+                .expect("逐行建表");
         let arrow_batch = {
             use arrow::array::{Int64Array, LargeStringArray};
             let schema = std::sync::Arc::new(Schema::new(vec![
@@ -1192,8 +1179,9 @@ mod tests {
             )
             .expect("批")
         };
-        let arrow_table = DuckDbService::create_temp_table_from_batches(&mut conn, &[arrow_batch], "test")
-            .expect("直灌建表");
+        let arrow_table =
+            DuckDbService::create_temp_table_from_batches(&mut conn, &[arrow_batch], "test")
+                .expect("直灌建表");
 
         let count = |table: &str| scalar_i64(&conn, &format!("SELECT count(*) FROM {table}"));
         assert_eq!(count(&row_table), count(&arrow_table));
@@ -1261,10 +1249,7 @@ mod tests {
         let rows = vec![vec![json!(1), json!("a")]];
 
         let table = DuckDbService::create_duckdb_temp_table(&columns, &rows, "test").expect("建表");
-        assert!(
-            !table.starts_with("tmp_"),
-            "结果集去前缀命名: {table}"
-        );
+        assert!(!table.starts_with("tmp_"), "结果集去前缀命名: {table}");
         assert_eq!(
             DuckDBManager::temp_table_manager().owner_of(&table),
             Some(TempTableSource::Query.default_owner().to_string()),
@@ -1283,12 +1268,9 @@ mod tests {
     /// 原来的管理器登记册继续保留（TTL / 上限 / 惰性清理仍按它算）。
     #[test]
     fn a_result_set_registers_itself_in_the_instance() {
-        let table = DuckDbService::create_duckdb_temp_table(
-            &["id".to_string()],
-            &[vec![json!(1)]],
-            "test",
-        )
-        .expect("建表");
+        let table =
+            DuckDbService::create_duckdb_temp_table(&["id".to_string()], &[vec![json!(1)]], "test")
+                .expect("建表");
         let instance = crate::duckdb::instance::current().expect("进程单例就是实例的 process 会话");
         assert!(
             instance.temps().iter().any(|entry| entry.name == table),

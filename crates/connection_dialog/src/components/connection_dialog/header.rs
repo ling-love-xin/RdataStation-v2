@@ -82,7 +82,9 @@ pub(crate) fn header_ui(p: Header<'_>) -> Div {
                 .overflow_hidden()
                 .text_ellipsis()
                 .text_sm()
-                .when(name_is_empty, |d| d.text_color(theme.colors.muted_foreground))
+                .when(name_is_empty, |d| {
+                    d.text_color(theme.colors.muted_foreground)
+                })
                 .child(name_text),
         )
         .content(move |_, _, cx| {

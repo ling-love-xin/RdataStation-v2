@@ -6,8 +6,8 @@ use include_dir::Dir;
 use shared::error::{CommonError, CoreError};
 use tracing;
 
-use super::{RuleLoadFailure, RuleScope, RuleSource};
 use super::rule_types::RuleFile;
+use super::{RuleLoadFailure, RuleScope, RuleSource};
 
 /// 规则注册表：内存中的规则集（按项目根缓存，见 `crate::registry_for`）。
 ///
@@ -150,26 +150,27 @@ impl RuleRegistry {
                 }
                 include_dir::DirEntry::File(file) => {
                     if file.path().extension().and_then(|s| s.to_str()) == Some("toml")
-                        && let Some(content) = file.contents_utf8() {
-                            let display_path = format!("<builtin>/{}", file.path().display());
-                            match parse_rule_toml(content) {
-                                Ok(rule) => {
-                                    let id = rule.meta.id.clone();
+                        && let Some(content) = file.contents_utf8()
+                    {
+                        let display_path = format!("<builtin>/{}", file.path().display());
+                        match parse_rule_toml(content) {
+                            Ok(rule) => {
+                                let id = rule.meta.id.clone();
 
-                                    if !seen_ids.insert(id.clone()) {
-                                        tracing::warn!(
-                                            "Duplicate rule ID '{}' in embedded file '{}': rule will be overwritten",
-                                            id,
-                                            display_path
-                                        );
-                                    }
-
-                                    self.insert_rule(id, rule, scope, display_path);
-                                    count += 1;
+                                if !seen_ids.insert(id.clone()) {
+                                    tracing::warn!(
+                                        "Duplicate rule ID '{}' in embedded file '{}': rule will be overwritten",
+                                        id,
+                                        display_path
+                                    );
                                 }
-                                Err(e) => self.record_failure(scope, display_path, e),
+
+                                self.insert_rule(id, rule, scope, display_path);
+                                count += 1;
                             }
+                            Err(e) => self.record_failure(scope, display_path, e),
                         }
+                    }
                 }
             }
         }

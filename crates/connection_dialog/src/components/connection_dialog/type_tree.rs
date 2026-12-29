@@ -14,8 +14,8 @@
 use super::*;
 use shared::i18n::tr;
 
-use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::IndexPath;
+use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 
 /// 类型分类（顺序即侧栏显示顺序；与 `data_source_types.category` 对齐）。
 pub(crate) const TYPE_CATEGORIES: [(&str, &str); 4] = [
@@ -141,11 +141,13 @@ impl<H: 'static> TypeTreeDelegate<H> {
 
     /// 选中类型在列表里的下标（已被过滤 / 折叠掉 → None：此时 Enter 不该选中任何东西）。
     pub(crate) fn selected_path(&self) -> Option<IndexPath> {
-        self.rows.iter().position(|row| match row {
-            TypeRow::Type(t) => t.id == self.selected,
-            TypeRow::Group { .. } => false,
-        })
-        .map(IndexPath::new)
+        self.rows
+            .iter()
+            .position(|row| match row {
+                TypeRow::Type(t) => t.id == self.selected,
+                TypeRow::Group { .. } => false,
+            })
+            .map(IndexPath::new)
     }
 
     /// 当前选中的行（确认时用）。
@@ -191,7 +193,9 @@ impl<H: 'static> ListDelegate for TypeTreeDelegate<H> {
                 collapsed,
             } => {
                 // 分类头：箭头 + 标签 + 计数。整行可点（`List` 点击 → `confirm` 翻折叠位）。
-                let row = ListItem::new(ElementId::Name(SharedString::from(category_section_key(category).to_string())))
+                let row = ListItem::new(ElementId::Name(SharedString::from(
+                    category_section_key(category).to_string(),
+                )))
                 .h(rems(crate::ui::DIALOG_ROW_HEIGHT))
                 .px_2()
                 .rounded(cx.theme().radius)
@@ -335,12 +339,12 @@ impl<H: 'static> ListDelegate for TypeTreeDelegate<H> {
         };
         // 无可用驱动：确认 = 「去哪装」而不是「选不了」。先试着打开插件管理页；
         // 宿主没挂回调时退回 `select_type` 的守卫（结果行给原因，不静默）。
-        if !type_has_driver(&self.drivers, &type_id)
-            && self.shared.show_plugin_manager(window, cx) {
-                self.entity.update(cx, |_, cx| cx.notify());
-                self.shared.dialog_redraw(cx);
-                return;
-            }
+        if !type_has_driver(&self.drivers, &type_id) && self.shared.show_plugin_manager(window, cx)
+        {
+            self.entity.update(cx, |_, cx| cx.notify());
+            self.shared.dialog_redraw(cx);
+            return;
+        }
         // 与点击路径同一个入口：`select_type` 自带「无可用驱动不切换 + 结果行给原因」的守卫。
         self.dialog.select_type(&type_id, window, cx);
         self.entity.update(cx, |_, cx| cx.notify());

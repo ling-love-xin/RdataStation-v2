@@ -19,16 +19,25 @@ use std::time::SystemTime;
 // 与宿主 `app/editor_ports/files.rs` 用的 `Encoding` / `Newline` / `FileFormat` 各说各话，
 // 同一份文件过两侧时会做两遍判定（其中一处还把 UTF-16 存成 UTF-8）。现在只 re-export。
 pub use editor_model::doc::{Encoding, FileFormat, Newline};
-pub use encoding::{decode_as, decode_bytes, detect_newline, encode, normalize_newlines, Unmappable};
+pub use encoding::{
+    Unmappable, decode_as, decode_bytes, detect_newline, encode, normalize_newlines,
+};
 
 /// 落盘/取盘失败（都带路径：错误提示要能指出是哪个文件）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FsError {
-    Io { path: PathBuf, message: String },
+    Io {
+        path: PathBuf,
+        message: String,
+    },
     /// 目标路径没有文件名（`c:\` 之类），无法命名临时文件
-    NoFileName { path: PathBuf },
+    NoFileName {
+        path: PathBuf,
+    },
     /// 正文含目标编码无法表示的字符（保存前拦住，不写成 `?`）
-    Unmappable { label: &'static str },
+    Unmappable {
+        label: &'static str,
+    },
 }
 
 impl fmt::Display for FsError {
@@ -84,9 +93,8 @@ pub fn read_bytes(path: &Path) -> Result<Vec<u8>, FsError> {
 /// 安全策略：新内容先完整落到「同目录临时文件」，成功后才替换目标。因此写一半失败
 /// （磁盘满 / 权限 / 断电）不会破坏原文件；临时文件同目录才能保证 `rename` 是同一文件系统。
 pub fn write_text(path: &Path, content: &str, format: FileFormat) -> Result<(), FsError> {
-    let bytes = encode(content, format).map_err(|error| FsError::Unmappable {
-        label: error.label,
-    })?;
+    let bytes =
+        encode(content, format).map_err(|error| FsError::Unmappable { label: error.label })?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
     }

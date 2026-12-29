@@ -128,7 +128,11 @@ fn tables_in_schema(conn: &duckdb::Connection, schema: &str) -> Result<Vec<Strin
 /// 探测与落库之间的竞态由 [`persist_table_at`] 的 `Create` 同名兜底负责（仍报错，不会覆盖）。
 ///
 /// 未打开项目 / 库文件不存在 / 读失败 → 空清单（没有冲突可言，落库自己会给出原因）。
-pub fn conflicting_tables(project_root: Option<&Path>, schema: &str, names: &[String]) -> Vec<String> {
+pub fn conflicting_tables(
+    project_root: Option<&Path>,
+    schema: &str,
+    names: &[String],
+) -> Vec<String> {
     match analysis_db_path(project_root) {
         Some(path) => conflicting_tables_at(&path, schema, names),
         None => Vec::new(),
@@ -322,7 +326,10 @@ fn land_temp_table(
     let result = (|| -> Result<i64, String> {
         MockEngine::export_temp_to_parquet(temp_table, &parquet)
             .map_err(|e| format!("把临时表导出成中转文件失败: {e}"))?;
-        let file = format!("read_parquet({})", literal(&parquet.to_string_lossy().replace('\\', "/")));
+        let file = format!(
+            "read_parquet({})",
+            literal(&parquet.to_string_lossy().replace('\\', "/"))
+        );
         let qualified = format!("{}.{}", quoted(schema), quoted(target));
 
         with_project_db(db_path, |conn| {
@@ -336,11 +343,13 @@ fn land_temp_table(
             };
             if let Err(error) = conn.execute_batch(&sql) {
                 let text = error.to_string();
-                return Err(if text.contains("already exists") || text.contains("已存在") {
-                    format!("{schema} 里已有表 {target}：请选择覆盖，或换个表名再落库")
-                } else {
-                    format!("在 {schema} 里建表 {target} 失败: {text}")
-                });
+                return Err(
+                    if text.contains("already exists") || text.contains("已存在") {
+                        format!("{schema} 里已有表 {target}：请选择覆盖，或换个表名再落库")
+                    } else {
+                        format!("在 {schema} 里建表 {target} 失败: {text}")
+                    },
+                );
             }
             write_comments(conn, schema, target, &qualified, info)
                 .map_err(|e| format!("{schema}.{target} 已建好，但写注释失败: {e}"))?;
@@ -373,7 +382,10 @@ fn write_comments(
 ) -> Result<(), String> {
     let mut statements: Vec<String> = Vec::new();
     if let Some(comment) = non_blank(&info.table_comment) {
-        statements.push(format!("COMMENT ON TABLE {qualified} IS {}", literal(comment)));
+        statements.push(format!(
+            "COMMENT ON TABLE {qualified} IS {}",
+            literal(comment)
+        ));
     }
     for (index, column) in info.columns.iter().enumerate() {
         let Some(comment) = info
@@ -612,9 +624,10 @@ fn load_column_details(
     let cache = database::cache::NavCache::open(&request.conn_id, project_root);
     let schema_id = cache.as_ref().and_then(|c| c.schema_id(catalog, schema));
     if let (Some(cache), Some(schema_id)) = (cache.as_ref(), schema_id)
-        && let Some(columns) = cache.columns(schema_id, &request.table) {
-            return Ok(columns);
-        }
+        && let Some(columns) = cache.columns(schema_id, &request.table)
+    {
+        return Ok(columns);
+    }
 
     // 2) 未命中：实时内省（驱动内省是 async，跑在进程级桥接运行时上）
     let rt = nav_runtime::bridge_runtime()?;
@@ -784,7 +797,11 @@ pub(crate) fn analytics_columns(
     let rows = stmt
         .query_map(duckdb::params![name, schema], |row| {
             let nullable: String = row.get(2)?;
-            Ok((row.get(0)?, row.get(1)?, nullable.eq_ignore_ascii_case("YES")))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                nullable.eq_ignore_ascii_case("YES"),
+            ))
         })
         .map_err(|e| format!("读取列结构失败: {e}"))?;
     let columns: Vec<_> = rows.filter_map(Result::ok).collect();
@@ -806,7 +823,8 @@ pub fn columns_of_from_expr(from_expr: &str) -> Result<Vec<(String, String, bool
     if expr.is_empty() {
         return Err("取数表达式为空，读不到列结构".to_string());
     }
-    let conn = duckdb::Connection::open_in_memory().map_err(|e| format!("打开 DuckDB 失败: {e}"))?;
+    let conn =
+        duckdb::Connection::open_in_memory().map_err(|e| format!("打开 DuckDB 失败: {e}"))?;
     // `DESCRIBE <表函数>` 是语法错误，必须写成 `DESCRIBE SELECT * FROM …`
     let mut stmt = conn
         .prepare(&format!("DESCRIBE SELECT * FROM {expr}"))
@@ -814,7 +832,11 @@ pub fn columns_of_from_expr(from_expr: &str) -> Result<Vec<(String, String, bool
     let rows = stmt
         .query_map([], |row| {
             let nullable: String = row.get(2)?;
-            Ok((row.get(0)?, row.get(1)?, nullable.eq_ignore_ascii_case("YES")))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                nullable.eq_ignore_ascii_case("YES"),
+            ))
         })
         .map_err(|e| format!("读取列结构失败: {e}"))?;
     let columns: Vec<_> = rows.filter_map(Result::ok).collect();
@@ -838,10 +860,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         let conn = duckdb::Connection::open(&path).expect("建分析库");
-        conn.execute_batch(
-            "CREATE TABLE res_x (id INTEGER NOT NULL, name VARCHAR, price DOUBLE)",
-        )
-        .expect("建表");
+        conn.execute_batch("CREATE TABLE res_x (id INTEGER NOT NULL, name VARCHAR, price DOUBLE)")
+            .expect("建表");
 
         let columns = analytics_columns(&conn, "res_x").expect("读列结构");
         let names: Vec<&str> = columns.iter().map(|c| c.0.as_str()).collect();
@@ -869,7 +889,11 @@ mod tests {
         let _ = std::fs::remove_file(&blob);
 
         let conn = duckdb::Connection::open_in_memory().expect("内存库");
-        let literal = blob.display().to_string().replace('\\', "/").replace('\'', "''");
+        let literal = blob
+            .display()
+            .to_string()
+            .replace('\\', "/")
+            .replace('\'', "''");
         conn.execute_batch(&format!(
             "COPY (SELECT 1 AS id, 'x' AS name) TO '{literal}' (FORMAT parquet)"
         ))
@@ -888,4 +912,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-

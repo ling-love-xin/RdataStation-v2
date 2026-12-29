@@ -1,5 +1,5 @@
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl PropertyHostPanel {
     /// ① 洞察总览：标题 + 状态点 + meta 芯片 + 指标卡 + 关键信息 + 口径注脚。
@@ -304,7 +304,7 @@ impl PropertyHostPanel {
             .flex_1()
             .min_w_0()
             .label(s.label.clone());
-        
+
         div()
             .relative()
             .h_flex()
@@ -329,13 +329,7 @@ impl PropertyHostPanel {
                         .child(tr("不可用")),
                 )
             })
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(badge),
-            )
+            .child(div().flex_none().text_xs().text_color(muted).child(badge))
     }
 
     /// 单个子项类别：标题 + 表头 + 行（sections 只含可用类别，未实现类别隐藏式

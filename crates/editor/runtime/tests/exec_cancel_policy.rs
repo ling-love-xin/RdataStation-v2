@@ -4,8 +4,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use editor_model::contract::exec::{ExecHandle, ExecRequest, ExecService};
 use editor_model::contract::BoxFuture;
+use editor_model::contract::exec::{ExecHandle, ExecRequest, ExecService};
 use editor_model::ids::{ConnRef, DocumentId};
 use editor_model::lang::registry;
 use editor_model::result::{Outcome, ResultKind};
@@ -80,12 +80,14 @@ struct ManualAlarm {
 impl ManualAlarm {
     fn alarm(&self) -> Arc<Alarm> {
         let pending = Arc::clone(&self.pending);
-        Arc::new(move |_after: Duration, fire: Box<dyn FnOnce() + Send + Sync>| {
-            pending
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(fire);
-        })
+        Arc::new(
+            move |_after: Duration, fire: Box<dyn FnOnce() + Send + Sync>| {
+                pending
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(fire);
+            },
+        )
     }
 
     fn fire(&self) -> usize {
@@ -222,14 +224,21 @@ fn 超时到点先记已请求再等后端停下() {
     runtime.submit(request("c1")).expect("应受理");
     let mut future = spawner.take().into_iter().next().expect("有一条 future");
     poll_until_pending_or_done(&mut future);
-    assert_eq!(runtime.cancel_state(&handle("c1")), CancelState::Idle, "还没到点");
+    assert_eq!(
+        runtime.cancel_state(&handle("c1")),
+        CancelState::Idle,
+        "还没到点"
+    );
 
     assert_eq!(alarm.fire(), 1, "提交时应挂上一个闹钟");
     assert_eq!(
         runtime.cancel_state(&handle("c1")),
         CancelState::Requested(StopCause::Timeout)
     );
-    assert_eq!(runtime.cancel_state(&handle("c1")).label(), "超时，正在终止…");
+    assert_eq!(
+        runtime.cancel_state(&handle("c1")).label(),
+        "超时，正在终止…"
+    );
 
     for _ in 0..200_000 {
         let waker = noop_waker();
@@ -250,8 +259,11 @@ fn 超时但后端停不下来时不假称已终止() {
     let spawner = ManualSpawner::default();
     let alarm = ManualAlarm::default();
     let backend = Arc::new(
-        FakeBackend::new(BackendKind::Connection, Outcome::Message("跑完了".to_string()))
-            .waiting_for_cancel(false),
+        FakeBackend::new(
+            BackendKind::Connection,
+            Outcome::Message("跑完了".to_string()),
+        )
+        .waiting_for_cancel(false),
     );
     let runtime = ExecRuntime::new(spawner.spawner())
         .with_backend(backend)

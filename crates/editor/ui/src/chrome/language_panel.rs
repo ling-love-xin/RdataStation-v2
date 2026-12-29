@@ -34,10 +34,7 @@ const LIST_MAX_H: f32 = 20.;
 /// 按查询串过滤（不区分大小写的子串匹配：展示名或档案 id 命中任一即可）
 ///
 /// 空查询（或全空白）返回原顺序的全部档案——打开就看见完整清单，与改之前一致。
-pub fn filter_entries<'a>(
-    entries: Vec<&'a LangProfile>,
-    query: &str,
-) -> Vec<&'a LangProfile> {
+pub fn filter_entries<'a>(entries: Vec<&'a LangProfile>, query: &str) -> Vec<&'a LangProfile> {
     let needle = query.trim().to_lowercase();
     if needle.is_empty() {
         return entries;

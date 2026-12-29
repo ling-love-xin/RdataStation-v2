@@ -7,8 +7,8 @@
 //! 无需外部服务：in-memory DuckDB。
 
 use rds_driver::fetch::{
-    Consistency, Exhausted, FetchLimits, FetchMode, FetchOp, FetchPlan,
-    FETCH_CAPABILITY_TABLE, Flow, LimitImpl, Page, PageSink, PageRows,
+    Consistency, Exhausted, FETCH_CAPABILITY_TABLE, FetchLimits, FetchMode, FetchOp, FetchPlan,
+    Flow, LimitImpl, Page, PageRows, PageSink,
 };
 use rds_driver::native::duckdb::DuckDbDatabase;
 use rds_driver::traits::Database;
@@ -37,17 +37,13 @@ impl PageSink for RecordingSink {
         match &page.rows {
             PageRows::Arrow(batches) => {
                 self.rows.extend(batches.iter().map(|b| b.num_rows()));
-                self.first_cells.push(
-                    batches
-                        .first()
-                        .filter(|b| b.num_rows() > 0)
-                        .and_then(|b| {
-                            b.column(0)
-                                .as_any()
-                                .downcast_ref::<arrow::array::Int64Array>()
-                                .map(|a| a.value(0).to_string())
-                        }),
-                );
+                self.first_cells
+                    .push(batches.first().filter(|b| b.num_rows() > 0).and_then(|b| {
+                        b.column(0)
+                            .as_any()
+                            .downcast_ref::<arrow::array::Int64Array>()
+                            .map(|a| a.value(0).to_string())
+                    }));
             }
             PageRows::Values(rows) => {
                 self.rows.push(rows.len());
@@ -106,7 +102,10 @@ async fn first_page_stops_at_n_plus_one() {
         .expect("duckdb 必须在取数能力表里")
         .caps
         .limit;
-    assert_eq!(applied.limit, declared, "Applied.limit 必须等于能力表的声明");
+    assert_eq!(
+        applied.limit, declared,
+        "Applied.limit 必须等于能力表的声明"
+    );
     assert!(applied.truncated);
     assert_eq!(applied.exhausted, Exhausted::No);
     assert_eq!(applied.scanned_hint, Some(501), "进程内引擎：实读行数");
@@ -143,7 +142,11 @@ async fn next_offset_skips_rows() {
 
     let mut sink = RecordingSink::new(Flow::Continue);
     let applied = db
-        .execute_paged("SELECT n FROM t", &plan(FetchOp::Next { offset: 5 }), &mut sink)
+        .execute_paged(
+            "SELECT n FROM t",
+            &plan(FetchOp::Next { offset: 5 }),
+            &mut sink,
+        )
         .await
         .expect("续取");
 
@@ -197,11 +200,7 @@ async fn non_read_only_falls_back() {
 
     let mut sink = RecordingSink::new(Flow::Continue);
     let applied = db
-        .execute_paged(
-            "CREATE TABLE w (n INT)",
-            &plan(FetchOp::First),
-            &mut sink,
-        )
+        .execute_paged("CREATE TABLE w (n INT)", &plan(FetchOp::First), &mut sink)
         .await
         .expect("写语句分页");
 

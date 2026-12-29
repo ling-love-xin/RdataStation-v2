@@ -12,7 +12,7 @@ use std::sync::Arc;
 use editor_model::contract::svc::{
     ConnectionPort, EnvPort, FilePort, HistoryPort, KernelPort, MetadataPort, ProjectPort,
 };
-use editor_model::spec::preset::{Preset, ALL as ALL_PRESETS};
+use editor_model::spec::preset::{ALL as ALL_PRESETS, Preset};
 
 /// 端口编号（枚举序即注入表顺序，也是缺项报名的顺序）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -123,13 +123,34 @@ pub struct Row {
 
 /// 整张表：七个端口 × 需要它的预设
 pub const TABLE: [Row; 7] = [
-    Row { slot: Slot::Connection, presets: "sql, analysis" },
-    Row { slot: Slot::Metadata, presets: "sql, analysis" },
-    Row { slot: Slot::File, presets: "text, sql, analysis" },
-    Row { slot: Slot::Env, presets: "analysis" },
-    Row { slot: Slot::Kernel, presets: "analysis" },
-    Row { slot: Slot::History, presets: "sql, analysis" },
-    Row { slot: Slot::Project, presets: "text, sql, analysis" },
+    Row {
+        slot: Slot::Connection,
+        presets: "sql, analysis",
+    },
+    Row {
+        slot: Slot::Metadata,
+        presets: "sql, analysis",
+    },
+    Row {
+        slot: Slot::File,
+        presets: "text, sql, analysis",
+    },
+    Row {
+        slot: Slot::Env,
+        presets: "analysis",
+    },
+    Row {
+        slot: Slot::Kernel,
+        presets: "analysis",
+    },
+    Row {
+        slot: Slot::History,
+        presets: "sql, analysis",
+    },
+    Row {
+        slot: Slot::Project,
+        presets: "text, sql, analysis",
+    },
 ];
 
 /// 一份可读的表（`key → title：哪些预设`），启动日志与文档共用
@@ -241,9 +262,16 @@ impl Builder {
             history,
             project,
         } = self;
-        let (Some(connection), Some(metadata), Some(file), Some(env), Some(kernel), Some(history), Some(project)) = (
-            connection, metadata, file, env, kernel, history, project,
-        ) else {
+        let (
+            Some(connection),
+            Some(metadata),
+            Some(file),
+            Some(env),
+            Some(kernel),
+            Some(history),
+            Some(project),
+        ) = (connection, metadata, file, env, kernel, history, project)
+        else {
             unreachable!("missing() 已确认七项齐全")
         };
         Ok(Ports {

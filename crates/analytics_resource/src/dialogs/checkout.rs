@@ -206,9 +206,7 @@ pub fn open_checkout_dialog_with(
                             div()
                                 .debug_selector(|| "checkout-dialog-active-lease".to_string())
                                 .child(hint_line(
-                                    &format!(
-                                        "{label}；同一资产同时只能有一份草稿，再取回会被拒绝"
-                                    ),
+                                    &format!("{label}；同一资产同时只能有一份草稿，再取回会被拒绝"),
                                     theme.colors.warning,
                                 )),
                         )

@@ -121,7 +121,12 @@ fn signature(value: &Value) -> Option<Signature> {
     let params = value
         .get("parameters")
         .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(|param| param_label(label, param)).collect())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|param| param_label(label, param))
+                .collect()
+        })
         .unwrap_or_default();
     Some(Signature {
         label: label.to_string(),
@@ -247,9 +252,18 @@ mod tests {
         assert_eq!(list.items[0].label, "count");
         assert_eq!(list.items[0].detail, "聚合函数");
         assert_eq!(list.items[0].insert_text, "count(");
-        assert!(list.items[1].insert_text == "SELECT", "没有 insertText 时以 label 为准");
-        assert!(list.items[2].insert_text.contains("${1:item}"), "snippet 占位符原样透传");
-        assert_eq!(list.items[3].kind, editor_model::contract::lsp::CompletionKind::Other);
+        assert!(
+            list.items[1].insert_text == "SELECT",
+            "没有 insertText 时以 label 为准"
+        );
+        assert!(
+            list.items[2].insert_text.contains("${1:item}"),
+            "snippet 占位符原样透传"
+        );
+        assert_eq!(
+            list.items[3].kind,
+            editor_model::contract::lsp::CompletionKind::Other
+        );
         assert!(!list.is_incomplete);
     }
 
@@ -264,7 +278,10 @@ mod tests {
         let list = completion(&result);
         assert!(list.is_incomplete);
         assert_eq!(list.items.len(), 1);
-        assert_eq!(list.items[0].insert_text, "to_date(", "textEdit.newText 优先");
+        assert_eq!(
+            list.items[0].insert_text, "to_date(",
+            "textEdit.newText 优先"
+        );
     }
 
     #[test]
@@ -277,7 +294,10 @@ mod tests {
     #[test]
     fn hover_reads_markup_content_and_joins_marked_strings() {
         let markup = hover(&json!({ "contents": { "kind": "markdown", "value": "**count**" } }));
-        assert_eq!(markup.map(|info| info.markdown), Some("**count**".to_string()));
+        assert_eq!(
+            markup.map(|info| info.markdown),
+            Some("**count**".to_string())
+        );
 
         let joined = hover(&json!({
             "contents": [
@@ -286,7 +306,10 @@ mod tests {
                 { "language": "sql", "value": "" }
             ]
         }));
-        assert_eq!(joined.map(|info| info.markdown), Some("count(*)\n\n第二段".to_string()));
+        assert_eq!(
+            joined.map(|info| info.markdown),
+            Some("count(*)\n\n第二段".to_string())
+        );
     }
 
     #[test]
@@ -312,10 +335,16 @@ mod tests {
         });
         let help = signature_help(&result);
         assert_eq!(help.signatures.len(), 1);
-        assert_eq!(help.signatures[0].params, vec!["text".to_string(), "start: int".to_string()]);
+        assert_eq!(
+            help.signatures[0].params,
+            vec!["text".to_string(), "start: int".to_string()]
+        );
         assert_eq!(help.signatures[0].documentation, "子串");
         assert_eq!(help.active_param, 1);
-        assert_eq!(help.active().map(|sig| sig.label.as_str()), Some(help.signatures[0].label.as_str()));
+        assert_eq!(
+            help.active().map(|sig| sig.label.as_str()),
+            Some(help.signatures[0].label.as_str())
+        );
     }
 
     #[test]
@@ -326,7 +355,10 @@ mod tests {
             "activeParameter": 3
         });
         let help = signature_help(&result);
-        assert_eq!(help.active_signature, 9, "越界原样保留，是否退回由 `active()` 决定");
+        assert_eq!(
+            help.active_signature, 9,
+            "越界原样保留，是否退回由 `active()` 决定"
+        );
         assert_eq!(help.active_param, 3);
         assert_eq!(help.active().map(|sig| sig.label.as_str()), Some("f(a)"));
         assert!(signature_help(&json!({ "signatures": [] })).is_empty());
@@ -341,9 +373,14 @@ mod tests {
         assert_eq!(locations.len(), 2);
         assert_eq!(locations[0].uri, "file:///a.sql");
         assert_eq!(locations[0].position.line, 3);
-        assert_eq!(locations[1].position.line, 2, "LocationLink 取 targetSelectionRange");
+        assert_eq!(
+            locations[1].position.line, 2,
+            "LocationLink 取 targetSelectionRange"
+        );
 
-        let single = definition(&json!({ "uri": "file:///c.sql", "range": { "start": { "line": 0, "character": 0 } } }));
+        let single = definition(
+            &json!({ "uri": "file:///c.sql", "range": { "start": { "line": 0, "character": 0 } } }),
+        );
         assert_eq!(single.len(), 1);
         assert_eq!(single[0].uri, "file:///c.sql");
         assert!(definition(&json!(null)).is_empty());

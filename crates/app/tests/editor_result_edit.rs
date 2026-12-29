@@ -46,13 +46,8 @@ fn meta(channel: ExecChannel, sql: &str) -> ExecMeta {
 }
 
 fn envelope(channel: ExecChannel) -> Envelope {
-    Envelope::new(
-        "doc-1",
-        "run-1",
-        Some(120),
-        Outcome::Table(table_data()),
-    )
-    .with_meta(meta(channel, "select id, name from t"))
+    Envelope::new("doc-1", "run-1", Some(120), Outcome::Table(table_data()))
+        .with_meta(meta(channel, "select id, name from t"))
 }
 
 /// 一份落进槽位的表格结果；`key` 就是条目自带的 `key_columns`（主键探测的产物）
@@ -80,14 +75,21 @@ fn a_result_without_a_row_key_stays_read_only() {
     let store = store_with_key(None, ExecChannel::Source);
     let input = sync_input(&doc(), &store, &EditInputs::new(ExecChannel::Source));
 
-    assert!(!input.editable, "没有主键 = NoRowKey：整表只读，不假装能写回");
+    assert!(
+        !input.editable,
+        "没有主键 = NoRowKey：整表只读，不假装能写回"
+    );
 }
 
 #[test]
 fn a_read_only_channel_or_locked_project_keeps_it_read_only() {
     // 加速档跑出来的结果：数据是源库的，但写回被拒（只读挂载）
     let accelerated = store_with_key(Some(vec!["id".to_string()]), ExecChannel::Accelerated);
-    let input = sync_input(&doc(), &accelerated, &EditInputs::new(ExecChannel::Accelerated));
+    let input = sync_input(
+        &doc(),
+        &accelerated,
+        &EditInputs::new(ExecChannel::Accelerated),
+    );
     assert!(!input.editable, "加速档不能写源库");
 
     // 同一条目、同通道，项目锁上后也不可编辑
@@ -186,7 +188,10 @@ fn a_read_only_connection_keeps_it_read_only() {
         &store,
         &EditInputs::new(ExecChannel::Source).connection_read_only(true),
     );
-    assert!(!input.editable, "连接只读时不能写回数据库（项目锁未上也不行）");
+    assert!(
+        !input.editable,
+        "连接只读时不能写回数据库（项目锁未上也不行）"
+    );
     assert_eq!(
         EditGate::ConnectionReadOnly.reason(),
         "连接为只读，不能写回数据库",
@@ -218,8 +223,16 @@ fn a_commit_draft_carries_the_update_and_the_row_map() {
         "生成的 UPDATE 要带来源表名与只改的列：{}",
         draft.sql
     );
-    assert!(draft.sql.contains("WHERE id = 1"), "键列进 WHERE：{}", draft.sql);
-    assert_eq!(draft.in_flight.per_line, vec![(0, vec![1])], "逐条行映射要能回投");
+    assert!(
+        draft.sql.contains("WHERE id = 1"),
+        "键列进 WHERE：{}",
+        draft.sql
+    );
+    assert_eq!(
+        draft.in_flight.per_line,
+        vec![(0, vec![1])],
+        "逐条行映射要能回投"
+    );
     assert_eq!(draft.in_flight.set_index, 0);
     assert_eq!(draft.in_flight.skipped, 0);
     assert_eq!(draft.in_flight.document, doc());
@@ -240,7 +253,10 @@ fn a_commit_without_pending_changes_is_refused() {
         result_panel::changes::QuoteStyle::Double,
     )
     .unwrap_err();
-    assert!(err.contains("没有变更集") || err.contains("没有待提交的变更"), "{err}");
+    assert!(
+        err.contains("没有变更集") || err.contains("没有待提交的变更"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -270,7 +286,9 @@ fn a_commit_receipt_marks_the_batch_committed_or_conflicted() {
         let mut store = EditorResultStore::new();
         let mut entry = entry_of(envelope(ExecChannel::Source)).expect("表格回执能转成条目");
         entry.key_columns = Some(vec!["id".to_string()]);
-        store.store_mut().push(entry, ResultPlacement::Replace, None);
+        store
+            .store_mut()
+            .push(entry, ResultPlacement::Replace, None);
         store.store_mut().mutate_change_set(&doc(), 0, |changes| {
             changes.upsert(CellChange::pending(0, 1, "甲", "乙"));
         });
@@ -289,14 +307,25 @@ fn a_commit_receipt_marks_the_batch_committed_or_conflicted() {
     // 成功
     let mut ok = store_with_pending();
     ok.begin_commit(in_flight.clone());
-    let receipt = Envelope::new("doc-1", "commit-1", Some(12), Outcome::Message("1 行受影响".into()))
-        .with_meta(ExecMeta {
-            placement: Placement::NoSet,
-            ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
-        });
+    let receipt = Envelope::new(
+        "doc-1",
+        "commit-1",
+        Some(12),
+        Outcome::Message("1 行受影响".into()),
+    )
+    .with_meta(ExecMeta {
+        placement: Placement::NoSet,
+        ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
+    });
     let recorded = ok.record(receipt).0;
     assert!(
-        matches!(recorded, rds_app::editor_result_store::Recorded::Commit { ok: true, marked: true }),
+        matches!(
+            recorded,
+            rds_app::editor_result_store::Recorded::Commit {
+                ok: true,
+                marked: true
+            }
+        ),
         "{recorded:?}"
     );
     assert!(ok.commit_in_flight().is_none(), "回执回来后在途登记要清掉");
@@ -314,14 +343,25 @@ fn a_commit_receipt_marks_the_batch_committed_or_conflicted() {
     // 失败
     let mut bad = store_with_pending();
     bad.begin_commit(in_flight);
-    let receipt = Envelope::new("doc-1", "commit-2", Some(9), Outcome::Error("duplicate key".into()))
-        .with_meta(ExecMeta {
-            placement: Placement::NoSet,
-            ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
-        });
+    let receipt = Envelope::new(
+        "doc-1",
+        "commit-2",
+        Some(9),
+        Outcome::Error("duplicate key".into()),
+    )
+    .with_meta(ExecMeta {
+        placement: Placement::NoSet,
+        ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
+    });
     let recorded = bad.record(receipt).0;
     assert!(
-        matches!(recorded, rds_app::editor_result_store::Recorded::Commit { ok: false, marked: true }),
+        matches!(
+            recorded,
+            rds_app::editor_result_store::Recorded::Commit {
+                ok: false,
+                marked: true
+            }
+        ),
         "{recorded:?}"
     );
     assert_eq!(
@@ -342,10 +382,17 @@ fn a_committed_delete_stays_hidden_but_stops_being_pending() {
     let mut store = EditorResultStore::new();
     let mut entry = entry_of(envelope(ExecChannel::Source)).expect("表格回执能转成条目");
     entry.key_columns = Some(vec!["id".to_string()]);
-    store.store_mut().push(entry, ResultPlacement::Replace, None);
-    store.store_mut().mutate_local_rows(&doc(), 0, |set| set.mark_deleted(1));
+    store
+        .store_mut()
+        .push(entry, ResultPlacement::Replace, None);
+    store
+        .store_mut()
+        .mutate_local_rows(&doc(), 0, |set| set.mark_deleted(1));
     assert_eq!(
-        store.store().local_rows(&doc(), 0).map(|set| set.deleted_count()),
+        store
+            .store()
+            .local_rows(&doc(), 0)
+            .map(|set| set.deleted_count()),
         Some(1),
         "提交前是待提交"
     );
@@ -358,19 +405,33 @@ fn a_committed_delete_stays_hidden_but_stops_being_pending() {
         deletes: vec![1],
         skipped: 0,
     });
-    let receipt = Envelope::new("doc-1", "commit-del", Some(8), Outcome::Message("1 行受影响".into()))
-        .with_meta(ExecMeta {
-            placement: Placement::NoSet,
-            ..meta(ExecChannel::Source, "delete from t where id = 2")
-        });
+    let receipt = Envelope::new(
+        "doc-1",
+        "commit-del",
+        Some(8),
+        Outcome::Message("1 行受影响".into()),
+    )
+    .with_meta(ExecMeta {
+        placement: Placement::NoSet,
+        ..meta(ExecChannel::Source, "delete from t where id = 2")
+    });
     let recorded = store.record(receipt).0;
     assert!(
-        matches!(recorded, rds_app::editor_result_store::Recorded::Commit { ok: true, marked: true }),
+        matches!(
+            recorded,
+            rds_app::editor_result_store::Recorded::Commit {
+                ok: true,
+                marked: true
+            }
+        ),
         "{recorded:?}"
     );
 
     let set = store.store().local_rows(&doc(), 0).expect("叠加层还在");
-    assert!(set.is_deleted(1), "被删的行仍然不显示（重查前不能让它回来）");
+    assert!(
+        set.is_deleted(1),
+        "被删的行仍然不显示（重查前不能让它回来）"
+    );
     assert_eq!(set.deleted_count(), 0, "待提交清零：状态栏不再显脏");
     assert_eq!(set.committed_deleted_count(), 1);
     assert!(
@@ -381,18 +442,33 @@ fn a_committed_delete_stays_hidden_but_stops_being_pending() {
 
 /// 没有在途登记的回执不碰变更集：来路不明的 `NoSet` 回执不该改别人的格子。
 #[test]
-fn a_commit_receipt_without_a_registration_touches_nothing() {    let receipt = Envelope::new("doc-1", "commit-3", Some(9), Outcome::Message("1 行受影响".into()))
-        .with_meta(ExecMeta {
-            placement: Placement::NoSet,
-            ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
-        });
+fn a_commit_receipt_without_a_registration_touches_nothing() {
+    let receipt = Envelope::new(
+        "doc-1",
+        "commit-3",
+        Some(9),
+        Outcome::Message("1 行受影响".into()),
+    )
+    .with_meta(ExecMeta {
+        placement: Placement::NoSet,
+        ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
+    });
     let mut store = EditorResultStore::new();
     let recorded = store.record(receipt).0;
     assert!(
-        matches!(recorded, rds_app::editor_result_store::Recorded::Commit { ok: false, marked: false }),
+        matches!(
+            recorded,
+            rds_app::editor_result_store::Recorded::Commit {
+                ok: false,
+                marked: false
+            }
+        ),
         "{recorded:?}"
     );
-    assert!(store.store().active(&doc()).is_none(), "没有在途登记：也不落槽");
+    assert!(
+        store.store().active(&doc()).is_none(),
+        "没有在途登记：也不落槽"
+    );
 }
 
 /// M7-2：草稿要带上行叠加层的两类——新增行出 `INSERT`、标删行出 `DELETE`，
@@ -429,7 +505,11 @@ fn a_commit_draft_carries_inserts_and_deletes_from_the_row_overlay() {
         "{}",
         draft.sql
     );
-    assert!(draft.sql.contains("DELETE FROM t WHERE id = 2;"), "{}", draft.sql);
+    assert!(
+        draft.sql.contains("DELETE FROM t WHERE id = 2;"),
+        "{}",
+        draft.sql
+    );
     assert!(
         draft.sql.find("INSERT").unwrap() < draft.sql.find("DELETE").unwrap(),
         "先加后删：{}",
@@ -447,7 +527,9 @@ fn a_commit_receipt_drops_the_committed_local_rows() {
     let mut store = EditorResultStore::new();
     let mut entry = entry_of(envelope(ExecChannel::Source)).expect("表格回执能转成条目");
     entry.key_columns = Some(vec!["id".to_string()]);
-    store.store_mut().push(entry, ResultPlacement::Replace, None);
+    store
+        .store_mut()
+        .push(entry, ResultPlacement::Replace, None);
     let mut local_id = 0u64;
     store.store_mut().mutate_local_rows(&doc(), 0, |set| {
         local_id = set.next_id();
@@ -457,7 +539,10 @@ fn a_commit_receipt_drops_the_committed_local_rows() {
         ));
     });
     assert_eq!(
-        store.store().local_rows(&doc(), 0).map(|set| set.local_count()),
+        store
+            .store()
+            .local_rows(&doc(), 0)
+            .map(|set| set.local_count()),
         Some(1),
         "先有一行待插入"
     );
@@ -478,7 +563,10 @@ fn a_commit_receipt_drops_the_committed_local_rows() {
     )
     .with_meta(ExecMeta {
         placement: Placement::NoSet,
-        ..meta(ExecChannel::Source, "insert into t (id, name) values (3, '丙')")
+        ..meta(
+            ExecChannel::Source,
+            "insert into t (id, name) values (3, '丙')",
+        )
     });
     let recorded = store.record(receipt).0;
     assert!(matches!(
@@ -505,7 +593,9 @@ fn a_failed_refresh_keeps_the_result_and_marks_the_committed_cells_stale() {
     let mut store = EditorResultStore::new();
     let mut entry = entry_of(envelope(ExecChannel::Source)).expect("表格回执能转成条目");
     entry.key_columns = Some(vec!["id".to_string()]);
-    store.store_mut().push(entry, ResultPlacement::Replace, None);
+    store
+        .store_mut()
+        .push(entry, ResultPlacement::Replace, None);
     // 一格改过、并已写回成功（Committed）
     store.store_mut().mutate_change_set(&doc(), 0, |changes| {
         changes.upsert(CellChange::pending(0, 1, "甲", "乙"));
@@ -518,16 +608,23 @@ fn a_failed_refresh_keeps_the_result_and_marks_the_committed_cells_stale() {
         deletes: Vec::new(),
         skipped: 0,
     });
-    let receipt =
-        Envelope::new("doc-1", "commit-5", Some(11), Outcome::Message("1 行受影响".into()))
-            .with_meta(ExecMeta {
-                placement: Placement::NoSet,
-                ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
-            });
+    let receipt = Envelope::new(
+        "doc-1",
+        "commit-5",
+        Some(11),
+        Outcome::Message("1 行受影响".into()),
+    )
+    .with_meta(ExecMeta {
+        placement: Placement::NoSet,
+        ..meta(ExecChannel::Source, "update t set name = '乙' where id = 1")
+    });
     assert!(
         matches!(
             store.record(receipt).0,
-            rds_app::editor_result_store::Recorded::Commit { ok: true, marked: true }
+            rds_app::editor_result_store::Recorded::Commit {
+                ok: true,
+                marked: true
+            }
         ),
         "先造出「已提交、等重读确认」的存量"
     );
@@ -540,9 +637,13 @@ fn a_failed_refresh_keeps_the_result_and_marks_the_committed_cells_stale() {
     );
 
     // 重读失败：`RefreshAfterCommit` 被翻译成 `Replace`，失败就是 `Outcome::Error`
-    let failed =
-        Envelope::new("doc-1", "refresh-1", Some(6), Outcome::Error("连接已断开".into()))
-            .with_meta(meta(ExecChannel::Source, "select id, name from t"));
+    let failed = Envelope::new(
+        "doc-1",
+        "refresh-1",
+        Some(6),
+        Outcome::Error("连接已断开".into()),
+    )
+    .with_meta(meta(ExecChannel::Source, "select id, name from t"));
     let recorded = store.record(failed).0;
     assert!(
         matches!(
@@ -557,7 +658,10 @@ fn a_failed_refresh_keeps_the_result_and_marks_the_committed_cells_stale() {
         "失败的重读不该清掉刚写成功的结果"
     );
     assert!(
-        !store.store().active(&doc()).is_some_and(|item| item.failed()),
+        !store
+            .store()
+            .active(&doc())
+            .is_some_and(|item| item.failed()),
         "槽位里不能变成一张错误卡"
     );
     let set = store.store().change_set(&doc(), 0).expect("变更集还在");
@@ -581,11 +685,12 @@ fn a_failed_replace_without_committed_cells_keeps_the_grid_and_shows_a_message()
     let mut store = EditorResultStore::new();
     let mut entry = entry_of(envelope(ExecChannel::Source)).expect("表格回执能转成条目");
     entry.key_columns = Some(vec!["id".to_string()]);
-    store.store_mut().push(entry, ResultPlacement::Replace, None);
+    store
+        .store_mut()
+        .push(entry, ResultPlacement::Replace, None);
 
-    let failed =
-        Envelope::new("doc-1", "run-9", Some(6), Outcome::Error("表不存在".into()))
-            .with_meta(meta(ExecChannel::Source, "select * from nope"));
+    let failed = Envelope::new("doc-1", "run-9", Some(6), Outcome::Error("表不存在".into()))
+        .with_meta(meta(ExecChannel::Source, "select * from nope"));
     let recorded = store.record(failed).0;
     assert!(
         matches!(
@@ -595,7 +700,10 @@ fn a_failed_replace_without_committed_cells_keeps_the_grid_and_shows_a_message()
         "{recorded:?}"
     );
     assert!(
-        store.store().active(&doc()).is_some_and(|item| !item.failed()),
+        store
+            .store()
+            .active(&doc())
+            .is_some_and(|item| !item.failed()),
         "失败不覆盖上一次成功网格"
     );
     let receipt = store

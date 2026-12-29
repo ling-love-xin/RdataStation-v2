@@ -9,8 +9,7 @@ use std::rc::Rc;
 
 use gpui_kit::App;
 use gpui_kit::{
-    Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window,
-    div, px,
+    Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
 };
 
 use super::super::{ScratchpadEntry, ScratchpadEntryKind, ScratchpadSearchView};
@@ -30,7 +29,11 @@ pub(super) fn file(name: &str, size: u64, modified: &str) -> ScratchpadEntry {
     }
 }
 
-pub(super) fn folder(name: &str, modified: &str, kids: Option<Vec<ScratchpadEntry>>) -> ScratchpadEntry {
+pub(super) fn folder(
+    name: &str,
+    modified: &str,
+    kids: Option<Vec<ScratchpadEntry>>,
+) -> ScratchpadEntry {
     ScratchpadEntry {
         name: name.to_string(),
         path: PathBuf::from(format!("/p/{name}")),

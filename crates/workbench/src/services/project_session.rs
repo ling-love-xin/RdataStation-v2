@@ -80,10 +80,7 @@ fn from_recent_projects() -> Option<OpenProject> {
     for record in records {
         let path = PathBuf::from(&record.path);
         if !(path.is_dir() && project::service::is_valid_project(&path)) {
-            tracing::debug!(
-                "[ProjectSession] 跳过无效的最近项目: {}",
-                path.display()
-            );
+            tracing::debug!("[ProjectSession] 跳过无效的最近项目: {}", path.display());
             continue;
         }
         let mut project = OpenProject::from_root(path);

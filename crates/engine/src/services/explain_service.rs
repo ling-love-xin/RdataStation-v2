@@ -12,7 +12,7 @@
 use rds_sql::explain::{PlanSet, ProfileRun};
 use shared::error::{CommonError, CoreError};
 
-use crate::connection_manager::{get_connection_manager, ConnId};
+use crate::connection_manager::{ConnId, get_connection_manager};
 use crate::driver::traits::DynDatabase;
 
 /// 解释查询 / 执行计划的结构化入口
@@ -63,9 +63,10 @@ impl ExplainService {
                 CoreError::common(CommonError::General("没有活动连接".to_string()))
             })?,
         };
-        manager.get_connection(&id).await.ok_or_else(|| {
-            CoreError::common(CommonError::General(format!("连接 {id} 不在线")))
-        })
+        manager
+            .get_connection(&id)
+            .await
+            .ok_or_else(|| CoreError::common(CommonError::General(format!("连接 {id} 不在线"))))
     }
 
     /// 锁住 DuckDB 原生连接跑一段计划解析；非 DuckDB 明确拒绝（不静默降级成空计划）
@@ -80,7 +81,9 @@ impl ExplainService {
         })?;
         let handle = duck.connection();
         let guard = handle.lock().map_err(|_| {
-            CoreError::common(CommonError::General("DuckDB 连接被占用（锁中毒）".to_string()))
+            CoreError::common(CommonError::General(
+                "DuckDB 连接被占用（锁中毒）".to_string(),
+            ))
         })?;
         run(&guard)
     }

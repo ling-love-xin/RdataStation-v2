@@ -12,9 +12,9 @@ use chrono::{DateTime, Utc};
 use engine::persistence::project_db::{ProjectSqlitePool, SqlitePoolConnection};
 use shared::error::CoreError;
 
+use self::rows::*;
 use crate::helpers;
 use crate::model::*;
-use self::rows::*;
 
 pub mod checkout_receipt;
 pub mod file_asset;

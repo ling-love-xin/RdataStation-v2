@@ -5,8 +5,8 @@
 //! 真占比）——YData 折叠头一眼读全的关键；检查器未命中数直接亮在折叠行
 //! （YData 的行内告警对应物，数据来自已算好的 checker，零额外查询）。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl InsightWorkspacePanel {
     /// 折叠行。`checker` 由 `render_col_card` 已算好传入（未命中数上屏）。

@@ -43,12 +43,19 @@ pub(crate) fn set_select_value(
 // 本模块只做别名（保持既有调用点可读），不再自己声明数值。
 
 pub(crate) use crate::ui::{
-    DIALOG_BADGE_HEIGHT as BADGE_H, DIALOG_BADGE_WIDTH as BADGE_W, DIALOG_DRIVER_WIDTH as DRIVER_W,
+    DIALOG_BADGE_HEIGHT as BADGE_H,
+    DIALOG_BADGE_WIDTH as BADGE_W,
+    DIALOG_DRIVER_WIDTH as DRIVER_W,
+    DIALOG_GROUP_WIDTH as GROUP_W,
     // 表单标签列统一用对话框标签列宽（5.75rem）：连接设置里「主机 + 端口 / 数据库 + 附加项」
     // 是自定义行、用 `DIALOG_LABEL_COLUMN_WIDTH` 排版，`form_row` 若继续用 4.25rem 会让
     // URI / 连接方式两行的控件左边缘错位 1.5rem（用户 2026-11-30 反馈）。
-    DIALOG_LABEL_COLUMN_WIDTH as LABEL_COL_W, DIALOG_GROUP_WIDTH as GROUP_W,
-    DIALOG_ROW_HEIGHT as ROW_H, DIALOG_STAGING_HEIGHT as STAGING_H, GAP_LG, GAP_MD, GAP_SM,
+    DIALOG_LABEL_COLUMN_WIDTH as LABEL_COL_W,
+    DIALOG_ROW_HEIGHT as ROW_H,
+    DIALOG_STAGING_HEIGHT as STAGING_H,
+    GAP_LG,
+    GAP_MD,
+    GAP_SM,
 };
 
 /// Header 标签的无障碍节点 id。
@@ -342,9 +349,9 @@ pub(crate) fn driver_options_json(
     oracle_naming: OracleNaming,
 ) -> Option<String> {
     match driver_extra(type_id)? {
-        DriverExtra::ShowAllDatabases => Some(
-            serde_json::json!({ "show_all_databases": show_all_databases }).to_string(),
-        ),
+        DriverExtra::ShowAllDatabases => {
+            Some(serde_json::json!({ "show_all_databases": show_all_databases }).to_string())
+        }
         DriverExtra::OracleNaming => {
             Some(serde_json::json!({ "oracle_naming": oracle_naming.as_str() }).to_string())
         }
@@ -354,10 +361,7 @@ pub(crate) fn driver_options_json(
 /// 连接 `options` JSON → 附加项回读（缺失 / 非法 → 默认值，不报错）。
 ///
 /// `type_id` 只用于签名对齐（将来若按类型分键回读）：两个键互不干扰，读哪份都安全。
-pub(crate) fn driver_options_from_json(
-    _type_id: &str,
-    json: Option<&str>,
-) -> (bool, OracleNaming) {
+pub(crate) fn driver_options_from_json(_type_id: &str, json: Option<&str>) -> (bool, OracleNaming) {
     let value = json.and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok());
     let show_all = value
         .as_ref()
@@ -466,13 +470,13 @@ pub(crate) fn driver_short_name(name: &str) -> String {
     let trimmed = name.trim();
     for (open, close) in [('(', ')'), ('（', '）')] {
         if let Some(start) = trimmed.find(open)
-            && let Some(rel_end) = trimmed[start + open.len_utf8()..].find(close) {
-                let inner =
-                    trimmed[start + open.len_utf8()..start + open.len_utf8() + rel_end].trim();
-                if !inner.is_empty() {
-                    return inner.to_string();
-                }
+            && let Some(rel_end) = trimmed[start + open.len_utf8()..].find(close)
+        {
+            let inner = trimmed[start + open.len_utf8()..start + open.len_utf8() + rel_end].trim();
+            if !inner.is_empty() {
+                return inner.to_string();
             }
+        }
     }
     trimmed.to_string()
 }
@@ -633,14 +637,14 @@ mod ref_picker;
 mod summary;
 
 pub(crate) use net_summary::{
-    net_rows_chain, network_kind_text, network_route_view, resource_kind_type, NetHopView,
-    NetRowView,
+    NetHopView, NetRowView, net_rows_chain, network_kind_text, network_route_view,
+    resource_kind_type,
 };
-pub(crate) use ref_picker::RefEntry;
-pub(crate) use password_gen::{generate_password, DEFAULT_LEN};
+pub(crate) use password_gen::{DEFAULT_LEN, generate_password};
 pub(crate) use password_strength::password_strength_meter;
+pub(crate) use ref_picker::RefEntry;
 pub(crate) use ref_picker::{
-    auth_ref_entries, network_ref_entries, ref_field_ui, RefField, RefModalLabels,
+    RefField, RefModalLabels, auth_ref_entries, network_ref_entries, ref_field_ui,
 };
 #[cfg(test)]
 mod tests;

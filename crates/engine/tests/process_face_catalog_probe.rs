@@ -55,7 +55,10 @@ fn the_process_face_lives_in_the_analysis_instance() {
     assert!(alias.starts_with("rds_src"), "别名按源分配：{alias}");
 
     // 2. 进程面（历史 `DuckDBManager` 单例）能直接查到那个源 —— 这就是"同一个实例"
-    assert_eq!(query_rows(&format!("SELECT count(*) FROM {alias}.items")), 3);
+    assert_eq!(
+        query_rows(&format!("SELECT count(*) FROM {alias}.items")),
+        3
+    );
     // 未限定名也落在实例上（进程面的默认 catalog 是 memory，所以这里只验限定名 + rds_tmp）
 
     // 3. 进程面写进 `rds_tmp`（跨会话共享临时区）后，编辑器会话能看见并跟源 JOIN
@@ -70,7 +73,9 @@ fn the_process_face_lives_in_the_analysis_instance() {
     }
     let instance = instance::instance().expect("取实例");
     instance.register_temp("rds_tmp.tmp_proc_probe", "2f 探针", "进程面写入的临时结果");
-    let editor_session = instance.ensure_session("doc:probe", "编辑器").expect("开会话");
+    let editor_session = instance
+        .ensure_session("doc:probe", "编辑器")
+        .expect("开会话");
     let joined = editor_session
         .run(&format!(
             "SELECT count(*) AS n FROM rds_tmp.tmp_proc_probe p JOIN {alias}.items s ON p.id = s.id"
@@ -115,7 +120,12 @@ fn the_process_face_lives_in_the_analysis_instance() {
     );
     let seen_bare = editor_session
         .run(&format!("SELECT count(*) AS n FROM \"{bare}\""))
-        .expect("会话按裸名查 rds_tmp 里的表");    assert_eq!(seen_bare.to_rows()[0][0].to_string(), "1", "search_path 应让裸名解析到 rds_tmp");
+        .expect("会话按裸名查 rds_tmp 里的表");
+    assert_eq!(
+        seen_bare.to_rows()[0][0].to_string(),
+        "1",
+        "search_path 应让裸名解析到 rds_tmp"
+    );
     // 反向：进程面也按裸名能查
     assert_eq!(query_rows(&format!("SELECT count(*) FROM \"{bare}\"")), 1);
 

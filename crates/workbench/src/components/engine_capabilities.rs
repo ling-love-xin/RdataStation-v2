@@ -27,34 +27,30 @@ use engine::duckdb::extensions::{
     ConnectionPolicyView, ExtensionAbility, ExtensionActivity, ExtensionDrift, ExtensionEntry,
     ExtensionState, recent_activity,
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
-use gpui_kit::component::input::{
-    Input, InputEvent, InputState, Textarea, TextareaState,
-};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::assets::IconName;
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Root, Sizable as _, Size, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use shared::i18n::{tr, tr_fmt};
 use workbench_shell::window_title::WindowTitleBar;
 
-use crate::panels::extensions::{
-    ability_of, drift_tone, format_size, source_label, DriftTone,
-};
 use crate::panels::EngineExtensionSummary;
 use crate::panels::PluginManagerPanel;
 use crate::panels::Shared;
+use crate::panels::extensions::{DriftTone, ability_of, drift_tone, format_size, source_label};
 use crate::ui;
 
 /// 状态栏 chip 的四态文案（纯函数：只有它进单测，render 只负责摆放）。
@@ -75,7 +71,6 @@ pub(crate) fn chip_text(summary: EngineExtensionSummary) -> String {
         tr_fmt("能力 {}/{}", &[&summary.ready, &summary.abilities])
     }
 }
-
 
 /// 窗口标题：任务栏（HWND 名）与窗口内标题**共用这一个 key**，见
 /// `workbench_shell::window_title`。改名时只改这里。
@@ -156,13 +151,7 @@ pub(crate) fn open(
     let view_slot_in = view_slot.clone();
     let open = cx.open_window(options, move |window, cx| {
         let view = cx.new(|cx| {
-            EngineCapabilitiesWindow::new(
-                manager.clone(),
-                shared.clone(),
-                main_window.clone(),
-                window,
-                cx,
-            )
+            EngineCapabilitiesWindow::new(manager.clone(), shared.clone(), main_window, window, cx)
         });
         // 独立窗口同样是应用窗口：材质跟用户设置走，不开后门。
         settings::SettingsService::apply_window_material(window, cx);
@@ -432,7 +421,10 @@ fn classify_sql_entry(sql: &str) -> SqlEntryAction {
             .map(normalize_extension_name)
             .filter(|n| !n.is_empty())
         {
-            Some(name) => SqlEntryAction::SetPolicy { name, allowed: true },
+            Some(name) => SqlEntryAction::SetPolicy {
+                name,
+                allowed: true,
+            },
             None => SqlEntryAction::OpenInEditor,
         },
         "UNLOAD" => match tokens
@@ -500,9 +492,7 @@ impl EngineCapabilitiesWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let query = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr("搜索扩展名或用途…"))
-        });
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索扩展名或用途…")));
         let _query_sub = cx.subscribe_in(
             &query,
             window,
@@ -515,9 +505,8 @@ impl EngineCapabilitiesWindow {
             },
         );
         // 策略添加器的搜索词：只过滤 Popover 候选，不影响主清单与选中项
-        let add_query = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr("搜索要加入项目策略的扩展…"))
-        });
+        let add_query =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索要加入项目策略的扩展…")));
         let _add_query_sub = cx.subscribe_in(
             &add_query,
             window,
@@ -763,16 +752,10 @@ impl Render for EngineCapabilitiesWindow {
             }));
         for filter in CapFilter::ALL {
             let count = filter.count(&snapshot.entries);
-            filter_tabs = filter_tabs.child(Tab::new().label(SharedString::from(format!(
-                "{} {count}",
-                filter.label()
-            ))));
+            filter_tabs = filter_tabs
+                .child(Tab::new().label(SharedString::from(format!("{} {count}", filter.label()))));
         }
-        let filter_row = div()
-            .h_flex()
-            .items_center()
-            .gap_2()
-            .child(filter_tabs);
+        let filter_row = div().h_flex().items_center().gap_2().child(filter_tabs);
 
         // 第一行：来源主 Tab（官方 / 社区）+ 搜索 + 刷新（后两者只对官方目录有意义）
         let mut source_tabs = TabBar::new("capabilities-source")
@@ -806,11 +789,7 @@ impl Render for EngineCapabilitiesWindow {
                     .child(source_tabs)
                     .child(div().flex_1())
                     .when(is_official, |this| {
-                        this.child(
-                            div()
-                                .w(rems(SEARCH_WIDTH))
-                                .child(Input::new(&self.query)),
-                        )
+                        this.child(div().w(rems(SEARCH_WIDTH)).child(Input::new(&self.query)))
                     })
                     .when(is_official, |this| {
                         this.child(
@@ -820,9 +799,8 @@ impl Render for EngineCapabilitiesWindow {
                                 .with_size(Size::XSmall)
                                 .tooltip(tr("重新读一遍扩展清单与策略"))
                                 .on_click(move |_, _, app| {
-                                    refresh_manager.update(app, |panel, cx| {
-                                        panel.load_extensions(cx)
-                                    });
+                                    refresh_manager
+                                        .update(app, |panel, cx| panel.load_extensions(cx));
                                 }),
                         )
                     }),
@@ -1135,9 +1113,8 @@ impl EngineCapabilitiesWindow {
                         .disabled(busy)
                         .tooltip(tr("从 DuckDB 官方扩展仓库装到本项目的扩展目录"))
                         .on_click(move |_, _, app| {
-                            install_manager.update(app, |panel, cx| {
-                                panel.install_ability(ext, reinstall, cx)
-                            });
+                            install_manager
+                                .update(app, |panel, cx| panel.install_ability(ext, reinstall, cx));
                         }),
                 );
             }
@@ -1150,7 +1127,9 @@ impl EngineCapabilitiesWindow {
                     .label(SharedString::from(tr("图形化安装暂不支持")))
                     .with_size(Size::XSmall)
                     .disabled(true)
-                    .tooltip(tr("该目录项暂未接入图形化安装；可在 SQL 编辑器执行 INSTALL <扩展名> 后刷新")),
+                    .tooltip(tr(
+                        "该目录项暂未接入图形化安装；可在 SQL 编辑器执行 INSTALL <扩展名> 后刷新",
+                    )),
             );
         }
         // 校验：重算这份文件的指纹并与登记值比对（不联网）。只对「已登记且在盘上」开放——
@@ -1322,7 +1301,9 @@ impl EngineCapabilitiesWindow {
                         div()
                             .text_xs()
                             .text_color(theme.colors.muted_foreground)
-                            .child(tr("③ 失效时机：已在跑的连接不受影响，下一次 LOAD 或建连才失效")),
+                            .child(tr(
+                                "③ 失效时机：已在跑的连接不受影响，下一次 LOAD 或建连才失效",
+                            )),
                     )
                     .child(
                         div()
@@ -1572,14 +1553,9 @@ impl EngineCapabilitiesWindow {
 
         // ── 最近活动：这张表（`extension_operations`）一直有数据，回答「刚刚那次成没成」 ──
         let mut activity_body = div().v_flex().gap_1();
-        if self.activity_for.as_deref() != Some(name) {
-            activity_body = activity_body.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
-                    .child(tr("读取留痕…")),
-            );
-        } else if self.activity_busy {
+        // 还没读到这张表的留痕（或者正在读）：同一句提示，合并成一个分支
+        // （原来拆成 activity_for 不匹配 / activity_busy 两个 if，正文逐字相同）。
+        if self.activity_for.as_deref() != Some(name) || self.activity_busy {
             activity_body = activity_body.child(
                 div()
                     .text_xs()
@@ -1598,7 +1574,9 @@ impl EngineCapabilitiesWindow {
                 div()
                     .text_xs()
                     .text_color(theme.colors.muted_foreground)
-                    .child(tr("还没有留痕（安装 / 建连加载 / 校验 / 认领 / 移出 / 项目开关都会记一行）")),
+                    .child(tr(
+                        "还没有留痕（安装 / 建连加载 / 校验 / 认领 / 移出 / 项目开关都会记一行）",
+                    )),
             );
         } else {
             for row in &self.activity {
@@ -1607,54 +1585,47 @@ impl EngineCapabilitiesWindow {
                 } else {
                     theme.colors.muted_foreground
                 };
-                activity_body = activity_body.child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(rems(5.5))
-                                .text_xs()
-                                .text_color(theme.colors.muted_foreground)
-                                .child(SharedString::from(short_time(&row.at).to_string())),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(rems(3.5))
-                                .text_xs()
-                                .child(SharedString::from(
-                                    activity_action_label(&row.action).to_string(),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(rems(2.0))
-                                .text_xs()
-                                .text_color(result_tone)
-                                .child(if row.is_failure() {
-                                    tr("失败")
-                                } else {
-                                    tr("成功")
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_ellipsis()
-                                .text_xs()
-                                .text_color(result_tone)
-                                .child(SharedString::from(
-                                    row.reason
-                                        .clone()
-                                        .unwrap_or_else(|| row.actor.clone()),
-                                )),
-                        ),
-                );
+                activity_body =
+                    activity_body.child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(rems(5.5))
+                                    .text_xs()
+                                    .text_color(theme.colors.muted_foreground)
+                                    .child(SharedString::from(short_time(&row.at).to_string())),
+                            )
+                            .child(div().flex_none().w(rems(3.5)).text_xs().child(
+                                SharedString::from(activity_action_label(&row.action).to_string()),
+                            ))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(rems(2.0))
+                                    .text_xs()
+                                    .text_color(result_tone)
+                                    .child(if row.is_failure() {
+                                        tr("失败")
+                                    } else {
+                                        tr("成功")
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .text_xs()
+                                    .text_color(result_tone)
+                                    .child(SharedString::from(
+                                        row.reason.clone().unwrap_or_else(|| row.actor.clone()),
+                                    )),
+                            ),
+                    );
             }
             // 取满 6 条才提示「还有更早的」：恰好 6 条时不摆一个点下去没变化的按钮
             if self.activity_more {
@@ -1705,11 +1676,7 @@ impl EngineCapabilitiesWindow {
     ///
     /// 数据源是 `snapshot.policy_allow`（完整生效清单，含非能力枚举名与失效名）；
     /// chip 删除与 Popover 添加都走 `PluginManagerPanel::set_ability`，与详情第二层同一写入口。
-    fn render_policy_chips(
-        &self,
-        snapshot: &Snapshot,
-        theme: &Theme,
-    ) -> AnyElement {
+    fn render_policy_chips(&self, snapshot: &Snapshot, theme: &Theme) -> AnyElement {
         let mut chips = div().h_flex().flex_wrap().items_center().gap_1();
         if snapshot.policy_allow.is_empty() {
             chips = chips.child(
@@ -1739,30 +1706,25 @@ impl EngineCapabilitiesWindow {
                                 .child(SharedString::from(name.clone())),
                         )
                         .child(
-                            Button::new(format!(
-                                "policy-chip-remove-{name}"
-                            ))
-                            .ghost()
-                            .icon(IconName::X)
-                            .with_size(Size::XSmall)
-                            .disabled(busy)
-                            .tooltip(tr("从项目策略移除（不删除扩展文件）"))
-                            .on_click(move |_, _, app| {
-                                let ext = chip_name.clone();
-                                remove_manager.update(app, |panel, cx| {
-                                    panel.set_ability(ext, false, cx)
-                                });
-                            }),
+                            Button::new(format!("policy-chip-remove-{name}"))
+                                .ghost()
+                                .icon(IconName::X)
+                                .with_size(Size::XSmall)
+                                .disabled(busy)
+                                .tooltip(tr("从项目策略移除（不删除扩展文件）"))
+                                .on_click(move |_, _, app| {
+                                    let ext = chip_name.clone();
+                                    remove_manager
+                                        .update(app, |panel, cx| panel.set_ability(ext, false, cx));
+                                }),
                         ),
                 );
             }
         }
 
         // Popover 需要 owned 数据进 content 闭包（闭包每帧重跑、不能借用 &Snapshot）
-        let add_popover = self.render_add_policy_popover(
-            snapshot.entries.clone(),
-            snapshot.policy_allow.clone(),
-        );
+        let add_popover =
+            self.render_add_policy_popover(snapshot.entries.clone(), snapshot.policy_allow.clone());
 
         // 路径单独占一行（左栏窄，同行会把文件名挤掉）：只放路径，落盘状态放标题行右侧短标签。
         let meta = match snapshot.policy_path.as_ref() {
@@ -1788,10 +1750,7 @@ impl EngineCapabilitiesWindow {
                         div()
                             .text_xs()
                             .text_color(theme.colors.muted_foreground)
-                            .child(tr_fmt(
-                                "{} 项",
-                                &[&snapshot.policy_allow.len().to_string()],
-                            )),
+                            .child(tr_fmt("{} 项", &[&snapshot.policy_allow.len().to_string()])),
                     )
                     .child(div().flex_1())
                     .child(
@@ -1920,21 +1879,17 @@ impl EngineCapabilitiesWindow {
                             .clone()
                             .unwrap_or_else(|| tr("加入项目策略（不安装扩展文件）").to_string());
                         list = list.child(
-                            Button::new(format!(
-                                "policy-add-{}",
-                                entry.name
-                            ))
-                            .ghost()
-                            .with_size(Size::XSmall)
-                            .w_full()
-                            .label(SharedString::from(entry.name.clone()))
-                            .tooltip(tooltip)
-                            .on_click(move |_, _, app| {
-                                let ext = name.clone();
-                                add_manager.update(app, |panel, cx| {
-                                    panel.set_ability(ext, true, cx)
-                                });
-                            }),
+                            Button::new(format!("policy-add-{}", entry.name))
+                                .ghost()
+                                .with_size(Size::XSmall)
+                                .w_full()
+                                .label(SharedString::from(entry.name.clone()))
+                                .tooltip(tooltip)
+                                .on_click(move |_, _, app| {
+                                    let ext = name.clone();
+                                    add_manager
+                                        .update(app, |panel, cx| panel.set_ability(ext, true, cx));
+                                }),
                         );
                     }
                 }
@@ -2020,7 +1975,9 @@ impl EngineCapabilitiesWindow {
                 div()
                     .text_xs()
                     .text_color(theme.colors.muted_foreground)
-                    .child(tr("当前官方目录快照中没有标记为社区来源的扩展；可通过上方链接浏览社区清单。")),
+                    .child(tr(
+                        "当前官方目录快照中没有标记为社区来源的扩展；可通过上方链接浏览社区清单。",
+                    )),
             );
         } else {
             body = body.child(
@@ -2069,9 +2026,11 @@ impl EngineCapabilitiesWindow {
                                     .ghost()
                                     .with_size(Size::XSmall)
                                     .label(SharedString::from(tr("在官方目录中查看")))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.reveal_in_official(name.clone(), cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.reveal_in_official(name.clone(), cx);
+                                        },
+                                    )),
                                 ),
                         )
                         .child(
@@ -2271,7 +2230,7 @@ impl EngineCapabilitiesWindow {
                                                 conn,
                                                 this.shared.clone(),
                                                 this.manager.clone(),
-                                                this.main_window.clone(),
+                                                this.main_window,
                                             ))
                                         });
                                         let Some((
@@ -2383,7 +2342,7 @@ impl EngineCapabilitiesWindow {
                                                 sql,
                                                 conn,
                                                 this.shared.clone(),
-                                                this.main_window.clone(),
+                                                this.main_window,
                                             ))
                                         });
                                         if let Some((sql, conn, shared, main_window)) = prepared {
@@ -2408,11 +2367,7 @@ impl EngineCapabilitiesWindow {
 /// 写回 SQL 入口内联提示并请求重绘。
 ///
 /// 供按钮回调在 `target.update` 闭包外调用，避免在同一实体更新过程中重入。
-fn write_sql_notice(
-    target: &Entity<EngineCapabilitiesWindow>,
-    app: &mut App,
-    notice: SqlNotice,
-) {
+fn write_sql_notice(target: &Entity<EngineCapabilitiesWindow>, app: &mut App, notice: SqlNotice) {
     target.update(app, |this, cx| {
         this.sql_notice = Some(notice);
         cx.notify();
@@ -2437,7 +2392,9 @@ fn open_sql_in_editor(
         write_sql_notice(
             target,
             app,
-            SqlNotice::Error(tr("SQL 编辑器尚未装配，请先从主界面打开 SQL 编辑器后重试。").to_string()),
+            SqlNotice::Error(
+                tr("SQL 编辑器尚未装配，请先从主界面打开 SQL 编辑器后重试。").to_string(),
+            ),
         );
         return;
     };
@@ -2449,7 +2406,9 @@ fn open_sql_in_editor(
             let message = if conn.is_some() {
                 tr("已在 SQL 编辑器打开（仅预填，未自动执行），可在编辑器中运行。")
             } else {
-                tr("已在 SQL 编辑器打开；当前未选中连接，文档为只读，请在编辑器中选择连接后再运行。")
+                tr(
+                    "已在 SQL 编辑器打开；当前未选中连接，文档为只读，请在编辑器中选择连接后再运行。",
+                )
             };
             write_sql_notice(target, app, SqlNotice::Info(message.to_string()));
         }
@@ -2463,10 +2422,7 @@ fn open_sql_in_editor(
             write_sql_notice(
                 target,
                 app,
-                SqlNotice::Error(tr_fmt(
-                    "主窗口不可用，无法打开 SQL 编辑器：{}",
-                    &[&detail],
-                )),
+                SqlNotice::Error(tr_fmt("主窗口不可用，无法打开 SQL 编辑器：{}", &[&detail])),
             );
         }
     }
@@ -2477,9 +2433,9 @@ mod tests {
     // 不用 `use super::*`：外层把 `gpui_kit::*` 引进来了，其中也有一个 `test`
     // 属性宏，glob 过来会把标准 `#[test]` 遮住。
     use super::{
-        ACTIVITY_ALL, ACTIVITY_ROWS, CapFilter, SqlEntryAction, activity_action_label,
-        chip_text, classify_sql_entry, clip_activity, list_range, list_width,
-        normalize_extension_name, passes, short_time, state_label,
+        ACTIVITY_ALL, ACTIVITY_ROWS, CapFilter, SqlEntryAction, activity_action_label, chip_text,
+        classify_sql_entry, clip_activity, list_range, list_width, normalize_extension_name,
+        passes, short_time, state_label,
     };
     use crate::panels::EngineExtensionSummary;
     use engine::duckdb::extensions::{ExtensionActivity, ExtensionEntry, ExtensionState};

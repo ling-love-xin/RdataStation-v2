@@ -105,7 +105,12 @@ impl DriverFactory for SidecarDriverFactory {
         let credentials = self.credentials;
         Box::pin(async move {
             create_database(
-                supervisor, plugin_id, driver_id, config, queue_wait, credentials,
+                supervisor,
+                plugin_id,
+                driver_id,
+                config,
+                queue_wait,
+                credentials,
             )
             .await
         })
@@ -235,8 +240,8 @@ async fn create_database(
     // 发生在插件侧。宁可明确失败，也不留一份违背后果的连接。
     if let Some(tls) = config.tls.as_ref() {
         let declares_structured_tls = descriptor.supports(super::tls_intent::CAP_STRUCTURED_TLS);
-        let declares_any_ssl = declares_structured_tls
-            || descriptor.supports(super::tls_intent::CAP_SSL);
+        let declares_any_ssl =
+            declares_structured_tls || descriptor.supports(super::tls_intent::CAP_SSL);
         if tls.verifies_chain() && !declares_structured_tls {
             let reason = format!(
                 "驱动 {} 未声明结构化 TLS 能力（driver.describe 的 capabilities 里没有 \
@@ -403,13 +408,11 @@ fn connect_error_from_driver(
         }
         // `-32603`：sidecar 内核兜住了驱动的一次 panic。连接本身没问题，
         // 按「插件执行失败」报，别让用户误以为库连不上。
-        DriverError::Internal { message } => {
-            CoreError::plugin(PluginError::ExecutionFailed {
-                plugin_id: plugin_id.to_string(),
-                function: "driver.describe".to_string(),
-                reason: format!("驱动内部出错（该请求已隔离，可重试）：{message}"),
-            })
-        }
+        DriverError::Internal { message } => CoreError::plugin(PluginError::ExecutionFailed {
+            plugin_id: plugin_id.to_string(),
+            function: "driver.describe".to_string(),
+            reason: format!("驱动内部出错（该请求已隔离，可重试）：{message}"),
+        }),
         DriverError::Timeout { .. } => CoreError::connection(ConnectionError::Timeout {
             conn_id: session_id.to_string(),
             duration_ms: SESSION_RPC_TIMEOUT.as_millis() as u64,
@@ -465,12 +468,8 @@ pub async fn register_sidecar_drivers(
         DriverRegistry::register_by_factory(
             descriptor.id.clone(),
             Arc::new(
-                SidecarDriverFactory::new(
-                    Arc::clone(&supervisor),
-                    plugin_id.clone(),
-                    descriptor,
-                )
-                .with_credentials_mode(credentials),
+                SidecarDriverFactory::new(Arc::clone(&supervisor), plugin_id.clone(), descriptor)
+                    .with_credentials_mode(credentials),
             ),
         );
     }
@@ -744,7 +743,9 @@ display_name = "Min Driver"
         let config = DriverConnectionConfig::new("mssql");
         let params = session_params(&config, crate::manifest::CredentialMode::Inline).unwrap();
         assert!(
-            params.get(crate::sidecar::tls_intent::TLS_INTENT_KEY).is_none(),
+            params
+                .get(crate::sidecar::tls_intent::TLS_INTENT_KEY)
+                .is_none(),
             "没请求 TLS 时不得凭空塞一段 tls"
         );
     }

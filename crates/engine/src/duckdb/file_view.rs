@@ -131,8 +131,9 @@ pub fn load_file(conn: &Connection, path: &str) -> Result<String, CoreError> {
     let alias = alias_for(path);
     let sql = crate::duckdb::federation::session::file_view_sql(path, &alias)
         .map_err(|error| CoreError::common(CommonError::General(error)))?;
-    conn.execute_batch(&sql)
-        .map_err(|error| CoreError::common(CommonError::General(format!("加载文件失败：{error}"))))?;
+    conn.execute_batch(&sql).map_err(|error| {
+        CoreError::common(CommonError::General(format!("加载文件失败：{error}")))
+    })?;
     Ok(alias)
 }
 
@@ -181,7 +182,9 @@ pub fn clear_file_views(conn: &Connection) -> Result<usize, CoreError> {
 /// 切项目在 UI 线程上跑，后台任务可能正持着内存库连接；排队等锁 = 界面假死到那个
 /// 任务结束（与 mock / 结果集两条清场口同一纪律）。
 pub fn try_clear_file_views_global() -> Option<usize> {
-    let guard = crate::duckdb::manager::DuckDBManager::global().try_lock().ok()?;
+    let guard = crate::duckdb::manager::DuckDBManager::global()
+        .try_lock()
+        .ok()?;
     match clear_file_views(&guard) {
         Ok(count) => Some(count),
         Err(error) => {
@@ -305,7 +308,9 @@ pub fn detach_database(conn: &Connection, alias: &str) -> Result<(), CoreError> 
     let quoted = alias.replace('"', "\"\"");
     conn.execute_batch(&format!("USE memory; DETACH \"{quoted}\""))
         .map_err(|error| {
-            CoreError::common(CommonError::General(format!("卸载「{alias}」失败：{error}")))
+            CoreError::common(CommonError::General(format!(
+                "卸载「{alias}」失败：{error}"
+            )))
         })
 }
 
@@ -332,25 +337,19 @@ pub fn detach_database_global(alias: &str) -> Result<(), CoreError> {
 ///
 /// 与联邦 / 加速源同一份列举实现（`duckdb_tables()` / `duckdb_views()` 按别名过滤，
 /// 限定名三段）——数据对象面板「源行展开」不分挂的是网络源还是本机库文件。
-pub fn list_tables_global(
-    alias: &str,
-) -> Result<Vec<crate::duckdb::accel::MountedTable>, String> {
+pub fn list_tables_global(alias: &str) -> Result<Vec<crate::duckdb::accel::MountedTable>, String> {
     let conn = crate::duckdb::manager::DuckDBManager::global()
         .lock()
         .map_err(|_| "内存库连接锁被污染".to_string())?;
-    crate::duckdb::accel::list_mounted_tables(
-        &conn,
-        alias,
-        crate::duckdb::accel::AccelKind::DuckDb,
-    )
+    crate::duckdb::accel::list_mounted_tables(&conn, alias, crate::duckdb::accel::AccelKind::DuckDb)
 }
 
 #[cfg(test)]
 mod tests {
     // 安全模式：**不通配导入**
     use super::{
-        alias_for, clear_file_views, detach_database, is_database_file, load_database,
-        load_database_global, load_file, load_file_as, list_tables_global,
+        alias_for, clear_file_views, detach_database, is_database_file, list_tables_global,
+        load_database, load_database_global, load_file, load_file_as,
     };
     use std::path::PathBuf;
 
@@ -401,7 +400,8 @@ mod tests {
         let catalog = load_database(&conn, dbfile.to_str().expect("路径")).expect("挂载");
         assert_eq!(clear_file_views(&conn).expect("清视图"), 1);
         assert!(
-            conn.execute_batch(&format!("SELECT count(*) FROM \"{view}\"")).is_err(),
+            conn.execute_batch(&format!("SELECT count(*) FROM \"{view}\""))
+                .is_err(),
             "文件视图应当已删：{view}"
         );
         assert!(
@@ -445,8 +445,7 @@ mod tests {
         std::fs::create_dir_all(&other_dir).expect("建目录");
         let second = other_dir.join("warehouse.duckdb");
         std::fs::copy(&source, &second).expect("复制一份同名库");
-        let alias_again =
-            load_database(&conn, second.to_str().expect("路径")).expect("重挂要能成");
+        let alias_again = load_database(&conn, second.to_str().expect("路径")).expect("重挂要能成");
         assert_eq!(alias_again, "f_warehouse", "别名稳定（覆盖语义）");
         let _ = std::fs::remove_dir_all(dir);
     }

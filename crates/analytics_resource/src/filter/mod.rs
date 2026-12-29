@@ -6,9 +6,9 @@
 //! 面板的空态判定依赖 [`ResourcesFilter::is_empty`]：
 //! **空筛选 + 无行 = "还没有任何存档"**（引导归档）；**非空筛选 + 无行 = "没有匹配的存档"**（引导清筛选）。
 
-use shared::i18n::tr;
 use crate::model::{ArchiveKind, ArchiveStatus};
 use crate::resource_view::{ArchiveRow, GroupOption};
+use shared::i18n::tr;
 
 /// 「全部分组」头的 key（分组折叠区最上面那行）。
 pub const GROUP_ALL: &str = "__all__";
@@ -275,9 +275,7 @@ impl ResourcesFilter {
 ///
 /// 这份清单与 [`search_haystack`] 是同一件事的两种表达：一份给程序拼串，一份给用户看
 /// （[`no_match_hint`]）。加字段时两边一起改——单测会拦住“清单与实现不同步”。
-pub const SEARCH_FIELDS: [&str; 6] = [
-    "显示名", "别名", "标签", "来源表", "尾部信息", "业务口径",
-];
+pub const SEARCH_FIELDS: [&str; 6] = ["显示名", "别名", "标签", "来源表", "尾部信息", "业务口径"];
 
 /// 无匹配空态的副文案（原型 §5）。
 ///

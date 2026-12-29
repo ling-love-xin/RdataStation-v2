@@ -7,12 +7,12 @@ use plugin::{
 };
 
 use super::widgets::{
-    contribution_summary, driver_id_conflicts, driver_registry_rows, filtered_plugins,
-    plugin_backend_label, plugin_diagnostics, plugin_disable_block_reason, plugin_driver_chain,
+    DriverChainLevel, DriverRegistryStatus, PluginFilter, contribution_summary,
+    driver_id_conflicts, driver_registry_rows, filtered_plugins, plugin_backend_label,
+    plugin_diagnostics, plugin_disable_block_reason, plugin_driver_chain,
     plugin_driver_registration_label, plugin_driver_stats, plugin_driver_stats_label,
     plugin_kind_label, plugin_receives_database_credentials, plugin_state_is_active,
-    plugin_state_label, plugin_stats, plugin_uninstall_block_reason, DriverChainLevel,
-    DriverRegistryStatus, PluginFilter,
+    plugin_state_label, plugin_stats, plugin_uninstall_block_reason,
 };
 
 fn info(name: &str, id: &str, state: PluginState, description: &str) -> PluginInfo {
@@ -73,7 +73,12 @@ fn filter_matches_state_buckets() {
 
 #[test]
 fn driver_filter_keeps_only_plugins_that_declare_drivers() {
-    let mut oracle = info("Oracle 驱动", "rds.driver.oracle-rust", PluginState::Active, "");
+    let mut oracle = info(
+        "Oracle 驱动",
+        "rds.driver.oracle-rust",
+        PluginState::Active,
+        "",
+    );
     oracle.drivers = vec![PluginDriverSummary {
         id: "oracle".to_string(),
         display_name: "Oracle Database (Rust)".to_string(),
@@ -483,7 +488,9 @@ fn disable_blocks_only_when_dependents_are_known() {
     ]);
     assert_eq!(
         plugin_disable_block_reason(&plugin).as_deref(),
-        Some("被 rds.insight.sales、rds.mock.orders 依赖，停用会让它们立即失效；请先停用或卸载依赖方")
+        Some(
+            "被 rds.insight.sales、rds.mock.orders 依赖，停用会让它们立即失效；请先停用或卸载依赖方"
+        )
     );
 }
 
@@ -668,18 +675,32 @@ fn operation_target_prefers_plugin_then_driver() {
         "rds.driver.sqlx"
     );
     assert_eq!(
-        operation_target(&row(2, "missing_driver", "fail", None, Some("mysql"), Some("未注册"))),
+        operation_target(&row(
+            2,
+            "missing_driver",
+            "fail",
+            None,
+            Some("mysql"),
+            Some("未注册")
+        )),
         "驱动 mysql"
     );
 }
 
 #[test]
 fn operation_result_filter_keeps_the_right_rows() {
-    use super::widgets::{filtered_operations, OperationResultFilter};
+    use super::widgets::{OperationResultFilter, filtered_operations};
     let rows = [
         row(1, "install", "ok", Some("a"), None, None),
         row(2, "install", "fail", Some("b"), None, Some("包损坏")),
-        row(3, "missing_driver", "fail", None, Some("mysql"), Some("未注册")),
+        row(
+            3,
+            "missing_driver",
+            "fail",
+            None,
+            Some("mysql"),
+            Some("未注册"),
+        ),
     ];
     let all = filtered_operations(&rows, OperationResultFilter::All);
     assert_eq!(all.len(), 3);
@@ -697,12 +718,16 @@ fn operation_result_filter_keeps_the_right_rows() {
 fn export_writes_a_self_describing_json_file() {
     let rows = [
         row(1, "install", "ok", Some("rds.driver.sqlx"), None, None),
-        row(2, "missing_driver", "fail", None, Some("mysql"), Some("驱动未注册")),
+        row(
+            2,
+            "missing_driver",
+            "fail",
+            None,
+            Some("mysql"),
+            Some("驱动未注册"),
+        ),
     ];
-    let dir = std::env::temp_dir().join(format!(
-        "rds-d8e-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("rds-d8e-{}", std::process::id()));
     let path = dir.join("driver_operations_test.json");
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -714,7 +739,10 @@ fn export_writes_a_self_describing_json_file() {
     assert_eq!(value["count"], 2, "{text}");
     assert_eq!(value["limit"], super::audit::OPERATION_EXPORT_LIMIT);
     assert!(
-        value["note"].as_str().unwrap_or_default().contains("occurred_at"),
+        value["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("occurred_at"),
         "说明里要说清时间列是库内原值：{text}"
     );
     // 行内容原样保留（含失败原因与驱动 id）
@@ -729,5 +757,3 @@ fn export_writes_a_self_describing_json_file() {
     assert!(path.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
-
-

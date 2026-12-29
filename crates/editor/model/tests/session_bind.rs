@@ -87,22 +87,31 @@ fn legal_matrix_is_exhaustive() {
 #[test]
 fn with_exec_never_builds_illegal_combo() {
     // 内核执行器默认落到 Inline；切换不会沿用旧的 Dock/File 之外的值
-    let b = SessionBind::default().with_exec(kernel()).expect("内核 + 默认呈现位应合法");
+    let b = SessionBind::default()
+        .with_exec(kernel())
+        .expect("内核 + 默认呈现位应合法");
     assert_eq!(b.backend(), BackendKind::Kernel);
     assert_eq!(b.presentation(), Presentation::Inline);
 
-    let b = SessionBind::default().with_exec(conn()).expect("连接 + 默认呈现位应合法");
+    let b = SessionBind::default()
+        .with_exec(conn())
+        .expect("连接 + 默认呈现位应合法");
     assert_eq!(b.backend(), BackendKind::Connection);
     assert_eq!(b.presentation(), Presentation::Dock);
 
-    let b = SessionBind::default().with_exec(process()).expect("进程 + 默认呈现位应合法");
+    let b = SessionBind::default()
+        .with_exec(process())
+        .expect("进程 + 默认呈现位应合法");
     assert_eq!(b.backend(), BackendKind::Process);
     assert_eq!(b.presentation(), Presentation::Dock);
 }
 
 #[test]
 fn clear_exec_returns_to_readonly() {
-    let b = SessionBind::default().with_exec(conn()).unwrap().clear_exec();
+    let b = SessionBind::default()
+        .with_exec(conn())
+        .unwrap()
+        .clear_exec();
     assert!(!b.is_runnable());
     assert_eq!(b.presentation(), Presentation::None);
 }

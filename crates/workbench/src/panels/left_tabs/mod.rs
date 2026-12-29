@@ -42,7 +42,6 @@ use scratchpad::ScratchpadView;
 
 use super::Shared;
 
-
 mod database_nav;
 mod plugin_tab;
 mod resources;

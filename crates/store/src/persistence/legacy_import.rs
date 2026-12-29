@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use shared::error::{CoreError, StorageError};
 
@@ -139,7 +139,8 @@ pub fn run_in_project(root: &std::path::Path) -> Result<ImportReport, CoreError>
     if !path.exists() {
         return Ok(ImportReport::default());
     }
-    let conn = Connection::open(&path).map_err(|e| storage_err("open_project_db", e.to_string()))?;
+    let conn =
+        Connection::open(&path).map_err(|e| storage_err("open_project_db", e.to_string()))?;
     run(&conn)
 }
 
@@ -209,8 +210,7 @@ fn import_one(conn: &Connection, row: &LegacyRow) -> Result<Option<()>, String> 
         display_name: format!("{}（旧登记导入）", row.alias),
         secret_type,
         scope: None,
-        keys_enc: credentials::encode_keys_for_conn(&keys, conn)
-            .map_err(|e| format!("{e:?}"))?,
+        keys_enc: credentials::encode_keys_for_conn(&keys, conn).map_err(|e| format!("{e:?}"))?,
         note: "由旧登记密文导入".to_string(),
         created_at: String::new(),
         updated_at: String::new(),
@@ -374,21 +374,37 @@ mod tests {
     #[test]
     fn imports_pg_dsn_into_credential() {
         let c = old_db();
-        seed(&c, "src_1", "pg_one", "postgres", "postgres://u1:p1@db.local:5432/analytics");
+        seed(
+            &c,
+            "src_1",
+            "pg_one",
+            "postgres",
+            "postgres://u1:p1@db.local:5432/analytics",
+        );
         let report = run(&c).expect("run");
         assert_eq!(report.scanned, 1);
         assert_eq!(report.imported, 1, "应导入一条：{:?}", report.skipped);
-        let attach = attach_sources::find(&c, "src_1").expect("find").expect("row");
+        let attach = attach_sources::find(&c, "src_1")
+            .expect("find")
+            .expect("row");
         let cred_id = attach.cred_id.expect("cred_id 回填");
-        let cred = credentials::find(&c, &cred_id).expect("find").expect("cred");
+        let cred = credentials::find(&c, &cred_id)
+            .expect("find")
+            .expect("cred");
         assert_eq!(cred.secret_type, "postgres");
         assert!(!cred.is_cloud(), "数据库凭据不是云类");
         let keys = credentials::decode_keys(&cred.keys_enc).expect("decode");
-        assert_eq!(keys.fields.get("host").map(String::as_str), Some("db.local"));
+        assert_eq!(
+            keys.fields.get("host").map(String::as_str),
+            Some("db.local")
+        );
         assert_eq!(keys.fields.get("port").map(String::as_str), Some("5432"));
         assert_eq!(keys.fields.get("user").map(String::as_str), Some("u1"));
         assert_eq!(keys.fields.get("password").map(String::as_str), Some("p1"));
-        assert_eq!(keys.fields.get("database").map(String::as_str), Some("analytics"));
+        assert_eq!(
+            keys.fields.get("database").map(String::as_str),
+            Some("analytics")
+        );
         // 幂等：再跑一次不再建凭据
         let again = run(&c).expect("run again");
         assert_eq!(again.imported, 0);
@@ -399,14 +415,25 @@ mod tests {
     #[test]
     fn oracle_uses_service_name() {
         let c = old_db();
-        seed(&c, "src_o", "ora_one", "oracle", "oracle://scott:tiger@ora.local:1521/ORCLPDB1");
+        seed(
+            &c,
+            "src_o",
+            "ora_one",
+            "oracle",
+            "oracle://scott:tiger@ora.local:1521/ORCLPDB1",
+        );
         run(&c).expect("run");
-        let attach = attach_sources::find(&c, "src_o").expect("find").expect("row");
+        let attach = attach_sources::find(&c, "src_o")
+            .expect("find")
+            .expect("row");
         let cred = credentials::find(&c, &attach.cred_id.expect("cred"))
             .expect("find")
             .expect("cred");
         let keys = credentials::decode_keys(&cred.keys_enc).expect("decode");
-        assert_eq!(keys.fields.get("service_name").map(String::as_str), Some("ORCLPDB1"));
+        assert_eq!(
+            keys.fields.get("service_name").map(String::as_str),
+            Some("ORCLPDB1")
+        );
         assert!(!keys.fields.contains_key("database"));
     }
 
@@ -437,18 +464,38 @@ mod tests {
         let report = run(&c).expect("run");
         assert_eq!(report.imported, 0);
         assert_eq!(report.skipped.len(), 1);
-        assert!(report.skipped[0].1.contains("解不开"), "{:?}", report.skipped);
+        assert!(
+            report.skipped[0].1.contains("解不开"),
+            "{:?}",
+            report.skipped
+        );
         assert!(credentials::list(&c).expect("list").is_empty());
     }
 
     #[test]
     fn dsn_without_port_or_user_is_rejected() {
-        assert!(split_dsn("postgres", "postgres://u:p@host/db").is_none(), "缺端口");
-        assert!(split_dsn("postgres", "postgres://host:5432/db").is_none(), "缺用户");
-        assert!(split_dsn("duckdb", "duckdb://x:1/db").is_none(), "不是网络协议");
-        assert!(split_dsn("mysql", "mysql://u:p@h:3306/").is_none(), "缺库名");
+        assert!(
+            split_dsn("postgres", "postgres://u:p@host/db").is_none(),
+            "缺端口"
+        );
+        assert!(
+            split_dsn("postgres", "postgres://host:5432/db").is_none(),
+            "缺用户"
+        );
+        assert!(
+            split_dsn("duckdb", "duckdb://x:1/db").is_none(),
+            "不是网络协议"
+        );
+        assert!(
+            split_dsn("mysql", "mysql://u:p@h:3306/").is_none(),
+            "缺库名"
+        );
         let ok = split_dsn("mysql", "mysql://u:p@h:3306/sales?ssl=true").expect("ok");
-        assert_eq!(ok.get("database").map(String::as_str), Some("sales"), "查询串要丢掉");
+        assert_eq!(
+            ok.get("database").map(String::as_str),
+            Some("sales"),
+            "查询串要丢掉"
+        );
     }
 
     #[test]

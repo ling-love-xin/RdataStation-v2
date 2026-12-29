@@ -60,9 +60,10 @@ fn expired_time_window(window: &str, now_year: i32) -> bool {
             continue;
         };
         if let Ok(year) = text.parse::<i32>()
-            && (1900..=2100).contains(&year) {
-                return year < now_year;
-            }
+            && (1900..=2100).contains(&year)
+        {
+            return year < now_year;
+        }
     }
     false
 }
@@ -130,10 +131,13 @@ pub(super) async fn run_refresh(job: &RefreshJob) -> Result<ResourcesSnapshot, S
         .map_err(|e| format!("读取存档列表失败：{e}"))?;
     // 表资产没有 `file_rel_path`，必须和文件行一起进面板；按 id 身份返回，
     // 不再按显示名去重（同名不同 id 的资产各自是一行）。
-    let table_versions = store.all_table_asset_versions().await.unwrap_or_else(|error| {
-        tracing::warn!(error = %error, "读取表资产版本链失败，表版本区降级为空");
-        Default::default()
-    });
+    let table_versions = store
+        .all_table_asset_versions()
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(error = %error, "读取表资产版本链失败，表版本区降级为空");
+            Default::default()
+        });
     // 先补齐上次「索引已提交、本体未替换」的暂存内容，再扫描——否则 scan 会把这种
     // 可自动恢复的状态误报成 `ContentChanged` 交给用户手工处理。
     replay_staging(&job.project_root, &rows).await;
@@ -469,9 +473,7 @@ pub(crate) fn free_dest(dest: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{
-        ArchiveBinding, ArchiveKind, NewArchiveInput, PayloadMode,
-    };
+    use crate::model::{ArchiveBinding, ArchiveKind, NewArchiveInput, PayloadMode};
     use crate::service::table_asset::ArchiveTableRequest;
 
     async fn exec(manager: &ProjectDatabaseManager, sql: &str) {
@@ -512,8 +514,11 @@ mod tests {
             .await
             .expect("open project");
         exec(&manager, "CREATE TABLE main.orders_v1 AS SELECT 1 AS id;").await;
-        exec(&manager, "CREATE TABLE main.orders_v2 AS SELECT 1 AS id UNION ALL SELECT 2;")
-            .await;
+        exec(
+            &manager,
+            "CREATE TABLE main.orders_v2 AS SELECT 1 AS id UNION ALL SELECT 2;",
+        )
+        .await;
         let store = AnalyticsResourceStore::new(manager.sqlite_pool());
         let file = store
             .insert_archive(file_input("留存文件", "resources/keep.txt"))

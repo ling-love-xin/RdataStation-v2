@@ -97,14 +97,24 @@ mod tests {
 
     #[test]
     fn classifies_known_schemes() {
-        assert_eq!(classify_root("s3://lake/a.parquet").unwrap().secret_type, "s3");
+        assert_eq!(
+            classify_root("s3://lake/a.parquet").unwrap().secret_type,
+            "s3"
+        );
         assert_eq!(classify_root("gs://b/x").unwrap().secret_type, "gcs");
         assert_eq!(classify_root("gcs://b/x").unwrap().secret_type, "gcs");
         assert_eq!(classify_root("az://c/x").unwrap().secret_type, "azure");
         assert_eq!(classify_root("abfss://c/x").unwrap().secret_type, "azure");
         assert_eq!(classify_root("r2://b/x").unwrap().secret_type, "r2");
-        assert_eq!(classify_root("https://h/x.csv").unwrap().secret_type, "http");
-        assert_eq!(classify_root("S3://lake").unwrap().scheme, "s3", "协议大小写不敏感");
+        assert_eq!(
+            classify_root("https://h/x.csv").unwrap().secret_type,
+            "http"
+        );
+        assert_eq!(
+            classify_root("S3://lake").unwrap().scheme,
+            "s3",
+            "协议大小写不敏感"
+        );
     }
 
     #[test]

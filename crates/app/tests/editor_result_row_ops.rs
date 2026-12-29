@@ -22,7 +22,7 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use rds_app::editor_result::entry_of;
 use rds_app::editor_result_edit::EditInputs;
 use rds_app::editor_result_store::EditorResultStore;
-use rds_app::editor_result_view::{sync_input, EditorResultHost};
+use rds_app::editor_result_view::{EditorResultHost, sync_input};
 use result_panel::changes::CellChange;
 use result_panel::ports::ResultRequest;
 use result_panel::rowset::RowOp;
@@ -90,7 +90,11 @@ fn boot(
 }
 
 /// 造一份「有主键 + 有活动槽」的结果，宿主投影一次（网格与存储对齐）。
-fn push_result(store: &Rc<RefCell<EditorResultStore>>, host: &Entity<EditorResultHost>, cx: &mut VisualTestContext) {
+fn push_result(
+    store: &Rc<RefCell<EditorResultStore>>,
+    host: &Entity<EditorResultHost>,
+    cx: &mut VisualTestContext,
+) {
     let mut entry = entry_of(envelope()).expect("表格回执能转成条目");
     entry.key_columns = Some(vec!["id".to_string()]);
     store
@@ -106,10 +110,9 @@ fn dirty_one_cell(store: &Rc<RefCell<EditorResultStore>>) {
     let change = CellChange::pending(0, 1, "甲".to_string(), "乙".to_string());
     let mut guard = store.borrow_mut();
     let inner = guard.store_mut();
-    inner
-        .mutate_change_set(&doc(), 0, |changes| {
-            changes.upsert(change.clone());
-        });
+    inner.mutate_change_set(&doc(), 0, |changes| {
+        changes.upsert(change.clone());
+    });
     inner.mutate_history(&doc(), 0, |history| history.push(change));
 }
 
@@ -163,7 +166,11 @@ fn reset_cell_clears_the_dirty_cell(cx: &mut TestAppContext) {
     dispatch(cx, &host, vec![ResultRequest::ResetCell { row: 0, col: 2 }]);
 
     assert_eq!(pending(&store), 0, "重置后这条变更不存在了");
-    assert_eq!(projection(&store), (0, true, false), "撤销栈不参与重置（旧实现同口径）");
+    assert_eq!(
+        projection(&store),
+        (0, true, false),
+        "撤销栈不参与重置（旧实现同口径）"
+    );
 }
 
 /// 行号槽（组件列 0）不是数据格：点它不改任何格子。
@@ -196,7 +203,11 @@ fn undo_walks_the_cell_stack_then_the_row_stack(cx: &mut TestAppContext) {
     // ① 格级撤销：待提交清零；行级那一步还在（仍可撤销）
     dispatch(cx, &host, vec![ResultRequest::UndoAction]);
     assert_eq!(pending(&store), 0, "格级撤销把这条变更从集合里退掉");
-    assert_eq!(projection(&store), (0, true, true), "行级还能撤，格级可重做");
+    assert_eq!(
+        projection(&store),
+        (0, true, true),
+        "行级还能撤，格级可重做"
+    );
 
     // ② 再撤销：格级栈空 → 走行级，取消删除标记
     dispatch(cx, &host, vec![ResultRequest::UndoAction]);
@@ -225,7 +236,11 @@ fn undo_and_redo_on_empty_stacks_touch_nothing(cx: &mut TestAppContext) {
     dispatch(cx, &host, vec![ResultRequest::UndoAction]);
     dispatch(cx, &host, vec![ResultRequest::RedoAction]);
 
-    assert_eq!(projection(&store), (0, false, false), "没有历史栈，状态原样");
+    assert_eq!(
+        projection(&store),
+        (0, false, false),
+        "没有历史栈，状态原样"
+    );
 }
 
 // ---------- 3-6-6：行增删复制 ----------
@@ -281,7 +296,11 @@ fn insert_row_appends_a_local_row_and_a_row_op(cx: &mut TestAppContext) {
     dispatch(cx, &host, vec![ResultRequest::InsertRowBelow(Some(0))]);
 
     assert_eq!(local_count(&store), 1, "末尾区段多一条本地行");
-    assert_eq!(local_cells(&store, 0), vec![String::new(), String::new()], "空行按列数铺空串");
+    assert_eq!(
+        local_cells(&store, 0),
+        vec![String::new(), String::new()],
+        "空行按列数铺空串"
+    );
     assert_eq!(row_undo_len(&store), 1, "行级栈记一步（可撤销）");
 }
 
@@ -294,7 +313,10 @@ fn duplicate_row_copies_the_data_row_snapshot(cx: &mut TestAppContext) {
     dispatch(cx, &host, vec![ResultRequest::DuplicateRow(0)]);
 
     assert_eq!(local_count(&store), 1);
-    assert_eq!(local_cells(&store, 0), vec!["1".to_string(), "甲".to_string()]);
+    assert_eq!(
+        local_cells(&store, 0),
+        vec!["1".to_string(), "甲".to_string()]
+    );
     assert_eq!(row_undo_len(&store), 1);
 }
 
@@ -322,13 +344,24 @@ fn copy_row_values_from_above_writes_the_dirty_cells(cx: &mut TestAppContext) {
     dispatch(
         cx,
         &host,
-        vec![ResultRequest::CopyRowValuesFrom { row: 1, above: true }],
+        vec![ResultRequest::CopyRowValuesFrom {
+            row: 1,
+            above: true,
+        }],
     );
 
     assert_eq!(local_count(&store), 0, "邻行复制不新增本地行");
     assert_eq!(pending(&store), 2, "两列都写进变更集");
-    assert_eq!(edited_of(&store, 1, 0).as_deref(), Some("1"), "id 列取源行值");
-    assert_eq!(edited_of(&store, 1, 1).as_deref(), Some("甲"), "name 列取源行值");
+    assert_eq!(
+        edited_of(&store, 1, 0).as_deref(),
+        Some("1"),
+        "id 列取源行值"
+    );
+    assert_eq!(
+        edited_of(&store, 1, 1).as_deref(),
+        Some("甲"),
+        "name 列取源行值"
+    );
 }
 
 /// 没有活动结果集时四条行动作都静默（不建槽、不写历史）。
@@ -343,9 +376,15 @@ fn row_actions_without_a_result_set_touch_nothing(cx: &mut TestAppContext) {
     dispatch(
         cx,
         &host,
-        vec![ResultRequest::CopyRowValuesFrom { row: 1, above: true }],
+        vec![ResultRequest::CopyRowValuesFrom {
+            row: 1,
+            above: true,
+        }],
     );
 
-    assert!(store.borrow().store().local_rows(&doc(), 0).is_none(), "不建本地叠加层");
+    assert!(
+        store.borrow().store().local_rows(&doc(), 0).is_none(),
+        "不建本地叠加层"
+    );
     assert_eq!(row_undo_len(&store), 0, "行级栈仍是空的");
 }

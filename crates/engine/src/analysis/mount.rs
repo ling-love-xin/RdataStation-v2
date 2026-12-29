@@ -122,9 +122,10 @@ impl MountSpec {
     /// catalog 默认取 stem）；表 = 它所在的 catalog。
     fn owner_name(&self) -> &str {
         match self {
-            Self::SqlConnection { conn_id, alias } => {
-                alias.as_deref().filter(|a| !a.is_empty()).unwrap_or(conn_id)
-            }
+            Self::SqlConnection { conn_id, alias } => alias
+                .as_deref()
+                .filter(|a| !a.is_empty())
+                .unwrap_or(conn_id),
             Self::DuckDbTable { catalog, .. } => catalog,
             Self::FileSource { path, alias, .. } => alias
                 .as_deref()
@@ -209,13 +210,13 @@ pub fn plan_for(
                 0 => {
                     return Err(invalid(
                         "本地加速需要一个源：没有源就没有可挂的对象，请改用源库直连".to_string(),
-                    ))
+                    ));
                 }
                 1 => {}
                 n => {
                     return Err(invalid(format!(
                         "本地加速是单源会话：给了 {n} 个源，多源请用联邦"
-                    )))
+                    )));
                 }
             }
             let mount = &mounts[0];
@@ -279,7 +280,7 @@ fn invalid(message: String) -> CoreError {
 
 #[cfg(test)]
 mod tests {
-    use super::{plan_for, MountSpec};
+    use super::{MountSpec, plan_for};
     use crate::analysis::channel::AnalysisChannel;
 
     fn federated() -> AnalysisChannel {
@@ -359,7 +360,9 @@ mod tests {
 
     #[test]
     fn federated_rejects_empty_owner() {
-        let ownerless = AnalysisChannel::Federated { owner: String::new() };
+        let ownerless = AnalysisChannel::Federated {
+            owner: String::new(),
+        };
         let err = plan_for(&ownerless, &single_conn(), None, "t").unwrap_err();
         assert!(format!("{err}").contains("owner 不能为空"));
     }

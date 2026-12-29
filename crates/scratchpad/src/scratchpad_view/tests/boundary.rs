@@ -13,7 +13,10 @@ const CHROME_SOURCES: &[(&str, &str)] = &[
     ("chrome_header.rs", include_str!("../chrome_header.rs")),
     ("chrome_search.rs", include_str!("../chrome_search.rs")),
     ("chrome_tree.rs", include_str!("../chrome_tree.rs")),
-    ("chrome_refs_trash.rs", include_str!("../chrome_refs_trash.rs")),
+    (
+        "chrome_refs_trash.rs",
+        include_str!("../chrome_refs_trash.rs"),
+    ),
     ("chrome_dialogs.rs", include_str!("../chrome_dialogs.rs")),
     ("rows.rs", include_str!("../rows.rs")),
 ];

@@ -1,7 +1,7 @@
 //! 回收站对话框的渲染件：表头与条目行。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 /// 表头（列名与下面各行的列宽一一对应）。
 pub(super) fn header_line(theme: &Theme) -> Div {
@@ -16,7 +16,12 @@ pub(super) fn header_line(theme: &Theme) -> Div {
         .border_color(theme.colors.border)
         .text_xs()
         .text_color(theme.colors.muted_foreground)
-        .child(div().w(rems(ui::TRASH_COL_NAME)).flex_none().child(tr("名称")))
+        .child(
+            div()
+                .w(rems(ui::TRASH_COL_NAME))
+                .flex_none()
+                .child(tr("名称")),
+        )
         .child(div().flex_1().min_w_0().child(tr("原位置")))
         .child(
             div()
@@ -24,7 +29,12 @@ pub(super) fn header_line(theme: &Theme) -> Div {
                 .flex_none()
                 .child(tr("删除时间")),
         )
-        .child(div().w(rems(ui::TRASH_COL_SIZE)).flex_none().child(tr("大小")))
+        .child(
+            div()
+                .w(rems(ui::TRASH_COL_SIZE))
+                .flex_none()
+                .child(tr("大小")),
+        )
         .child(div().w(rems(ui::TRASH_COL_ACTION)).flex_none().child(""))
 }
 
@@ -207,4 +217,3 @@ pub(super) fn trash_line(
                 ),
         )
 }
-

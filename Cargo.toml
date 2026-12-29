@@ -79,7 +79,7 @@ should_implement_trait = "allow"
 await_holding_lock = "allow"
 
 [workspace.package]
-version = "0.2.21"
+version = "0.2.22"
 edition = "2024"
 license = "MIT"
 

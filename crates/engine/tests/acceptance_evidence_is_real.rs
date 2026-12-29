@@ -96,9 +96,10 @@ fn every_cited_acceptance_case_exists() {
         if f.parent()
             .and_then(|p| p.file_name())
             .is_some_and(|d| d == "tests")
-            && let Some(stem) = f.file_stem().and_then(|s| s.to_str()) {
-                known.insert(stem.to_string());
-            }
+            && let Some(stem) = f.file_stem().and_then(|s| s.to_str())
+        {
+            known.insert(stem.to_string());
+        }
         if let Ok(src) = std::fs::read_to_string(f) {
             function_names(&src, &mut known);
         }

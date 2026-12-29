@@ -101,9 +101,7 @@ async fn empty_result_still_carries_types() {
 #[tokio::test]
 async fn expression_columns_say_nothing_instead_of_lying() {
     let db = open_db();
-    db.query("CREATE TABLE t (n INTEGER)")
-        .await
-        .expect("建表");
+    db.query("CREATE TABLE t (n INTEGER)").await.expect("建表");
     db.query("INSERT INTO t VALUES (7)").await.expect("灌数据");
 
     let (columns, types) = first_page_types(&db, "SELECT n * 2, n FROM t").await;
@@ -124,10 +122,7 @@ async fn plain_query_matches_paged_fetch() {
         .await
         .expect("灌数据");
 
-    let result = db
-        .query("SELECT amount, d FROM t")
-        .await
-        .expect("普通查询");
+    let result = db.query("SELECT amount, d FROM t").await.expect("普通查询");
     assert_eq!(
         result.column_types,
         vec!["DECIMAL(12,3)".to_string(), "DATE".to_string()]

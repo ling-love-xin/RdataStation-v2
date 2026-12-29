@@ -61,9 +61,12 @@ async fn run(db: &DynDatabase) {
     eprintln!("① PRAGMA journal_mode {before:?} → {after:?}（真的执行了）");
 
     // ---- ② 白名单是硬的（配置错误，勾了忽略也拦） ----
-    let err = apply(db, Some(opts("CREATE TABLE boot_should_not_exist (id INT)")))
-        .await
-        .expect_err("自由 SQL 必须被白名单拦下");
+    let err = apply(
+        db,
+        Some(opts("CREATE TABLE boot_should_not_exist (id INT)")),
+    )
+    .await
+    .expect_err("自由 SQL 必须被白名单拦下");
     assert!(
         err.contains("第 1 条") && err.contains("只允许会话设置类语句"),
         "错误要指出第几条与允许范围：{err}"

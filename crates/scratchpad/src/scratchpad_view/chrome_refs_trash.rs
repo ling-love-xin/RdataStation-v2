@@ -2,8 +2,8 @@
 //
 //! 由 `chrome.rs` 拆分而来（W5）：纯搬迁，行为与职责边界未变。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
@@ -54,10 +54,11 @@ impl<'a> ScratchpadChrome<'a> {
         for r in &external_refs {
             // 本引用正在改名 → 行内输入（插在该引用行自己的位置，随 `ref_rows` 进分区）。
             if let Some(ScratchpadEdit::RenameReference { alias }) = &edit
-                && alias == &r.alias {
-                    ref_rows = ref_rows.child(self.render_scratchpad_edit_row(0, cx));
-                    continue;
-                }
+                && alias == &r.alias
+            {
+                ref_rows = ref_rows.child(self.render_scratchpad_edit_row(0, cx));
+                continue;
+            }
 
             let rename_ref = {
                 let entity = entity.clone();
@@ -145,8 +146,7 @@ impl<'a> ScratchpadChrome<'a> {
                             .id(format!("sp-ref-chev-{}", r.alias))
                             .when(is_ref_dir, |d| d.cursor_pointer().on_click(toggle_dir))
                             .children(
-                                is_ref_dir
-                                    .then(|| tree::disclosure_icon(ref_dir_expanded, muted)),
+                                is_ref_dir.then(|| tree::disclosure_icon(ref_dir_expanded, muted)),
                             ),
                     )
                     .child(div().w_2().h_2().flex_none().rounded_sm().bg(ref_color))
@@ -258,19 +258,16 @@ impl<'a> ScratchpadChrome<'a> {
             .when(!refs_expanded, |s| s.flex_none())
             .child(ref_head)
             .child(
-                Collapsible::new()
-                    .open(refs_expanded)
-                    .h_full()
-                    .content(
-                        div()
-                            .w_full()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scrollbar()
-                            .px_1()
-                            .pb_1()
-                            .child(ref_rows),
-                    ),
+                Collapsible::new().open(refs_expanded).h_full().content(
+                    div()
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .px_1()
+                        .pb_1()
+                        .child(ref_rows),
+                ),
             );
 
         let trash_section;
@@ -329,14 +326,12 @@ impl<'a> ScratchpadChrome<'a> {
                             .small()
                             .label(tr("清空"))
                             .on_click(
-                            move |_: &gpui_kit::ClickEvent,
-                                  _: &mut gpui_kit::Window,
-                                  app: &mut App| {
-                                entity.update(app, |this, cx| {
-                                    this.empty_scratchpad_trash(cx)
-                                });
-                            },
-                        ),
+                                move |_: &gpui_kit::ClickEvent,
+                                      _: &mut gpui_kit::Window,
+                                      app: &mut App| {
+                                    entity.update(app, |this, cx| this.empty_scratchpad_trash(cx));
+                                },
+                            ),
                     )
                 }
             };
@@ -393,19 +388,16 @@ impl<'a> ScratchpadChrome<'a> {
                 .child(trash_head)
                 .children(asset_trash_row)
                 .child(
-                    Collapsible::new()
-                        .open(trash_expanded)
-                        .h_full()
-                        .content(
-                            div()
-                                .w_full()
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scrollbar()
-                                .px_1()
-                                .pb_1()
-                                .child(trash_rows),
-                        ),
+                    Collapsible::new().open(trash_expanded).h_full().content(
+                        div()
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .px_1()
+                            .pb_1()
+                            .child(trash_rows),
+                    ),
                 );
         }
         (refs_section, trash_section)
@@ -480,7 +472,7 @@ impl<'a> ScratchpadChrome<'a> {
                             .min_w_0()
                             .text_xs()
                             .text_color(muted)
-                            .child(tr("无法读取"))
+                            .child(tr("无法读取")),
                     )
                     .child(
                         Button::new(format!("sp-ref-retry-{}", dir.display()))
@@ -577,10 +569,7 @@ impl<'a> ScratchpadChrome<'a> {
         }
 
         if payload.truncated {
-            col = col.child(hint(format!(
-                "仅显示前 {} 项",
-                crate::jobs::REF_DIR_LIMIT
-            )));
+            col = col.child(hint(format!("仅显示前 {} 项", crate::jobs::REF_DIR_LIMIT)));
         }
         col
     }

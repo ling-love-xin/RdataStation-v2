@@ -142,7 +142,10 @@ mod tests {
         assert_eq!(intent.mode, "verify-full");
         assert!(intent.verify_chain);
         assert!(intent.verify_hostname);
-        assert!(intent.ca.is_none(), "没填 CA 就用系统信任库，不能凭空造路径");
+        assert!(
+            intent.ca.is_none(),
+            "没填 CA 就用系统信任库，不能凭空造路径"
+        );
     }
 
     #[test]

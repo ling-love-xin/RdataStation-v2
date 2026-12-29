@@ -48,25 +48,43 @@ fn toolbar_follows_the_layout_order_and_visibility() {
     let first = &model.sections()[0];
     assert_eq!(first.title, "切换书签");
     assert_eq!(
-        first.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        first
+            .entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
         ["editor.toggle-bookmark", "editor.function-manual"]
     );
-    assert_eq!(first.group, 0, "段号 = 布局里的组 id，渲染侧拿它出稳定的 ElementId");
+    assert_eq!(
+        first.group, 0,
+        "段号 = 布局里的组 id，渲染侧拿它出稳定的 ElementId"
+    );
 
     // 第二段 = 布局的执行组：执行 / 全部运行 / 新结果集
     // （执行当前语句、执行选区、批量执行目录里有、默认隐藏 → 不摆）
     let exec = &model.sections()[1];
     assert_eq!(exec.title, "执行");
     assert_eq!(
-        exec.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
-        ["editor.execute", "editor.execute-all", "editor.execute-new-set"]
+        exec.entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "editor.execute",
+            "editor.execute-all",
+            "editor.execute-new-set"
+        ]
     );
 
     // 第三段 = 布局的分析组：执行计划（第九刀）、模板（第十一刀）、血缘与资源（刀 7）、
     // 方言转译（刀 6）都已有命令 → 五格
     assert_eq!(model.sections()[2].title, "执行计划");
     assert_eq!(
-        model.sections()[2].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        model.sections()[2]
+            .entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
         [
             "editor.explain",
             "editor.translate",
@@ -77,9 +95,17 @@ fn toolbar_follows_the_layout_order_and_visibility() {
         "分析组里执行计划 / 模板 / 血缘 / 资源 / 方言转译都接了命令"
     );
 
-    assert_eq!(model.sections()[3].title, "事务", "第四段的组首是事务开关（刀 9 接上命令）");
     assert_eq!(
-        model.sections()[3].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        model.sections()[3].title,
+        "事务",
+        "第四段的组首是事务开关（刀 9 接上命令）"
+    );
+    assert_eq!(
+        model.sections()[3]
+            .entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
         ["editor.tx-auto-commit", "editor.format", "editor.history"],
         "事务开关已接上命令，与格式化 / 历史同段"
     );
@@ -89,7 +115,13 @@ fn toolbar_follows_the_layout_order_and_visibility() {
         .sections()
         .iter()
         .skip(4)
-        .map(|section| section.entries.iter().map(|entry| entry.id.as_str()).collect())
+        .map(|section| {
+            section
+                .entries
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect()
+        })
         .collect();
     assert_eq!(
         tail,
@@ -128,8 +160,15 @@ fn collapsing_a_group_only_folds_the_panel_not_the_toolbar() {
     let exec = &model.sections()[1];
     assert_eq!(exec.title, "执行");
     assert_eq!(
-        exec.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
-        ["editor.execute", "editor.execute-all", "editor.execute-new-set"],
+        exec.entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "editor.execute",
+            "editor.execute-all",
+            "editor.execute-new-set"
+        ],
         "折叠不改工具栏段：三格仍在（渲染层摆成 DropdownButton）"
     );
     assert_eq!(model.entries().count(), 21, "在场格数一格不少");
@@ -147,7 +186,10 @@ fn a_single_entry_group_has_nothing_to_fold() {
 
     let exec = &model.sections()[1];
     assert_eq!(
-        exec.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        exec.entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
         ["editor.execute"]
     );
 }
@@ -167,7 +209,11 @@ fn toolbar_hidden_items_disappear_and_order_comes_from_the_layout() {
     assert!(!ids.contains(&"editor.execute-all"), "藏掉的项不摆");
     // `move_item` 把历史挪到格式化前面：工具栏顺序跟着布局走，不是跟命令表走
     assert_eq!(
-        model.sections()[3].entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+        model.sections()[3]
+            .entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
         ["editor.tx-auto-commit", "editor.history", "editor.format"],
         "段内顺序 = 布局顺序（事务开关仍在本段组首）"
     );
@@ -183,7 +229,10 @@ fn toolbar_covers_every_layout_command() {
     for item in ToolbarItemId::ALL.iter().copied() {
         match toolbar::command_of(item) {
             Some(id) if item.fixed_visible() || item.visible_by_default() => {
-                assert!(ids.contains(&id.as_str()), "{item:?} 有命令且默认可见，工具栏必须摆它")
+                assert!(
+                    ids.contains(&id.as_str()),
+                    "{item:?} 有命令且默认可见，工具栏必须摆它"
+                )
             }
             _ => {}
         }
@@ -266,7 +315,11 @@ fn toolbar_reports_toggle_states() {
     };
     assert_eq!(toggled("editor.toggle-bookmark"), Some(true));
     assert_eq!(toggled("editor.toggle-lsp"), Some(true));
-    assert_eq!(toggled("editor.execute"), Some(false), "非开关命令不得带 toggled");
+    assert_eq!(
+        toggled("editor.execute"),
+        Some(false),
+        "非开关命令不得带 toggled"
+    );
 }
 
 #[test]
@@ -344,8 +397,16 @@ fn menu_sections_have_stable_titles() {
         .iter()
         .map(|section| section.group.title())
         .collect();
-    assert_eq!(titles, vec!["文件", "编辑", "运行", "导航", "结果", "语言服务"]);
-    assert_eq!(model.find(CommandId::new("editor.execute-all")).map(|i| i.enabled), Some(false));
+    assert_eq!(
+        titles,
+        vec!["文件", "编辑", "运行", "导航", "结果", "语言服务"]
+    );
+    assert_eq!(
+        model
+            .find(CommandId::new("editor.execute-all"))
+            .map(|i| i.enabled),
+        Some(false)
+    );
 }
 
 #[test]
@@ -358,10 +419,22 @@ fn menu_enabled_matches_predicates() {
     let enabled = |id: &'static str| model.find(CommandId::new(id)).map(|item| item.enabled);
     assert_eq!(enabled("editor.save"), Some(true), "有改动时保存可点");
     assert_eq!(enabled("editor.execute"), Some(true));
-    assert_eq!(enabled("editor.run-script"), Some(false), "SQL 档案没有进程候选");
-    assert_eq!(enabled("editor.signature-help"), Some(false), "语言服务未就绪");
+    assert_eq!(
+        enabled("editor.run-script"),
+        Some(false),
+        "SQL 档案没有进程候选"
+    );
+    assert_eq!(
+        enabled("editor.signature-help"),
+        Some(false),
+        "语言服务未就绪"
+    );
     assert_eq!(enabled("editor.export-result"), Some(false), "没有结果");
-    assert_eq!(enabled("editor.function-manual"), Some(true), "编辑态即可看函数手册");
+    assert_eq!(
+        enabled("editor.function-manual"),
+        Some(true),
+        "编辑态即可看函数手册"
+    );
 }
 
 #[test]
@@ -543,7 +616,10 @@ fn status_center_reports_executor_and_language_service() {
         diagnostics: None,
     };
     let model = status_bar::build(&model_input);
-    assert_eq!(model.text_for(Slot::Center).as_deref(), Some("未绑定执行器"));
+    assert_eq!(
+        model.text_for(Slot::Center).as_deref(),
+        Some("未绑定执行器")
+    );
     assert_eq!(model.tone_for(Slot::Center), Tone::Muted);
 
     model_input.exec = Some(BackendKind::Kernel);
@@ -553,7 +629,11 @@ fn status_center_reports_executor_and_language_service() {
         model.text_for(Slot::Center).as_deref(),
         Some("内核 · 语言服务：降级")
     );
-    assert_eq!(model.tone_for(Slot::Center), Tone::Normal, "执行器正常即正常");
+    assert_eq!(
+        model.tone_for(Slot::Center),
+        Tone::Normal,
+        "执行器正常即正常"
+    );
 
     model_input.lsp = Some("语言服务：就绪");
     model_input.lsp_ready = true;
@@ -591,7 +671,10 @@ fn status_right_reports_cursor_selection_and_diagnostics() {
         lsp: None,
         audit: None,
         lsp_ready: false,
-        cursor: Some(CursorSpot { line: 12, column: 5 }),
+        cursor: Some(CursorSpot {
+            line: 12,
+            column: 5,
+        }),
         selections: 3,
         language: None,
         dialect: None,
@@ -711,7 +794,10 @@ fn status_left_reports_file_tier_only_when_not_normal() {
 
     // 常规档不摆档位段（"常规"是一个没有信息量的词）
     let model = status_bar::build(&base(FileTier::Normal));
-    assert_eq!(model.text_for(Slot::Left).as_deref(), Some("big.sql · 单文档"));
+    assert_eq!(
+        model.text_for(Slot::Left).as_deref(),
+        Some("big.sql · 单文档")
+    );
     assert_eq!(
         model.tone_for(Slot::Left),
         Tone::Normal,
@@ -786,9 +872,12 @@ fn status_left_contrasts_the_connection_dialect_when_it_differs() {
         "不一致时两份方言都要摆出来，且对照段带前缀"
     );
     assert!(
-        model.segments().iter().any(|segment| segment.text == "连接 PostgreSQL"
-            && segment.slot == Slot::Left
-            && segment.tone == Tone::Warning),
+        model
+            .segments()
+            .iter()
+            .any(|segment| segment.text == "连接 PostgreSQL"
+                && segment.slot == Slot::Left
+                && segment.tone == Tone::Warning),
         "对照段是警告色：{:?}",
         model.segments()
     );
@@ -1008,8 +1097,15 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         invisibles: Default::default(),
         diagnostics: None,
     });
-    assert_eq!(bare.text_for(Slot::Right).as_deref(), Some("Python · 不可见"));
-    assert_eq!(bare.tone_for(Slot::Right), Tone::Muted, "语言是中性补充说明");
+    assert_eq!(
+        bare.text_for(Slot::Right).as_deref(),
+        Some("Python · 不可见")
+    );
+    assert_eq!(
+        bare.tone_for(Slot::Right),
+        Tone::Muted,
+        "语言是中性补充说明"
+    );
 
     // 状态栏右段的入口点 = 行列（转到行列）、选中（选区详情）、缩进 / 编码 / 行尾 / 磁盘大小
     // （各自弹层）、语言（换语言）、光标数（多光标三条动作）、不可见字符；「诊断」仍是纯文案。
@@ -1025,7 +1121,10 @@ fn status_right_puts_the_language_between_selection_and_diagnostics() {
         "语言段必须标成可点：点开 = 换语言"
     );
     // 本用例的输入只有光标 / 多光标 / 语言 / 诊断四项
-    let actions: Vec<(String, Option<rds_editor_ui::chrome::status_bar::SegmentAction>)> = model
+    let actions: Vec<(
+        String,
+        Option<rds_editor_ui::chrome::status_bar::SegmentAction>,
+    )> = model
         .segments()
         .iter()
         .filter(|segment| segment.slot == Slot::Right && segment.text != "Python")

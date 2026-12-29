@@ -335,7 +335,9 @@ fn starts_with_with(text: &str) -> bool {
             }
             b'/' if bytes.get(index + 1) == Some(&b'*') => {
                 index += 2;
-                while index < bytes.len() && !(bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/')) {
+                while index < bytes.len()
+                    && !(bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/'))
+                {
                     index += 1;
                 }
                 index = (index + 2).min(bytes.len());
@@ -357,7 +359,9 @@ fn kind_of(statement: &Statement) -> StatementKind {
         Statement::Delete(_) => StatementKind::Delete,
         Statement::Merge(_) => StatementKind::Merge,
         // 没有 AS SELECT 的 CREATE TABLE 只是建表，没有数据来源
-        Statement::CreateTable(create) if create.as_select.is_some() => StatementKind::CreateTableAs,
+        Statement::CreateTable(create) if create.as_select.is_some() => {
+            StatementKind::CreateTableAs
+        }
         Statement::CreateView(_) => StatementKind::CreateView,
         _ => StatementKind::Other,
     }
@@ -442,7 +446,10 @@ pub fn statement_briefs(sql: &str, dialect: SqlDialect) -> Vec<StatementBrief> {
 /// 首行预览：按字符截断（不按字节，避免切坏中文）
 fn preview_of(text: &str) -> String {
     const LIMIT: usize = 60;
-    let first = text.lines().find(|line| !line.trim().is_empty()).unwrap_or("");
+    let first = text
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("");
     let trimmed = first.trim();
     if trimmed.chars().count() <= LIMIT {
         return trimmed.to_string();
@@ -487,11 +494,17 @@ mod tests {
         let lineage = graph("INSERT INTO dw.fact SELECT * FROM shop.orders");
         assert_eq!(names(&lineage), vec!["shop.orders", "dw.fact"]);
         assert_eq!(lineage.kind, StatementKind::Insert);
-        assert!(lineage.edges.iter().all(|edge| edge.written), "真实写入走实线");
+        assert!(
+            lineage.edges.iter().all(|edge| edge.written),
+            "真实写入走实线"
+        );
         assert_eq!(lineage.source_count(), 1);
         let mermaid = lineage.to_mermaid();
         assert!(mermaid.contains("--> "), "实线箭头：{mermaid}");
-        assert!(!mermaid.contains("-.->"), "有真实目标时不该出现虚线：{mermaid}");
+        assert!(
+            !mermaid.contains("-.->"),
+            "有真实目标时不该出现虚线：{mermaid}"
+        );
     }
 
     #[test]
@@ -518,9 +531,7 @@ mod tests {
 
     #[test]
     fn ctes_are_intermediate_nodes_not_sources() {
-        let lineage = graph(
-            "WITH c AS (SELECT id FROM orders) SELECT * FROM c",
-        );
+        let lineage = graph("WITH c AS (SELECT id FROM orders) SELECT * FROM c");
         assert_eq!(names(&lineage), vec!["c", "orders", RESULT_SET]);
         assert_eq!(lineage.nodes[0].kind, TableNodeKind::Cte);
         assert_eq!(lineage.cte_count(), 1);
@@ -618,8 +629,14 @@ WHERE cs.rn = 1";
             ]
         );
         let mermaid = lineage.to_mermaid();
-        assert!(mermaid.contains("{{\"customer_sales\"}}"), "CTE 用六边形：{mermaid}");
-        assert!(mermaid.contains("n1 --> n0"), "customers → CTE 实线：{mermaid}");
+        assert!(
+            mermaid.contains("{{\"customer_sales\"}}"),
+            "CTE 用六边形：{mermaid}"
+        );
+        assert!(
+            mermaid.contains("n1 --> n0"),
+            "customers → CTE 实线：{mermaid}"
+        );
         assert!(mermaid.contains("n0 --> n3"), "CTE 之间实线：{mermaid}");
         assert_eq!(
             mermaid.matches("-.->").count(),
@@ -658,9 +675,16 @@ WHERE cs.rn = 1";
         // 上游实测：`WITH … INSERT` 的 WITH 块在解析时被整段丢弃（`InsertStatement` 没有
         // `ctes` 字段），所以 `c` 会被当成真实表、`shop.orders` 收不到
         let lineage = graph("WITH c AS (SELECT id FROM orders) INSERT INTO t SELECT * FROM c");
-        assert_eq!(names(&lineage), vec!["c", "t"], "c 被当成真实表（不该假装追到了 orders）");
+        assert_eq!(
+            names(&lineage),
+            vec!["c", "t"],
+            "c 被当成真实表（不该假装追到了 orders）"
+        );
         assert!(
-            lineage.note.as_deref().is_some_and(|note| note.contains("CTE")),
+            lineage
+                .note
+                .as_deref()
+                .is_some_and(|note| note.contains("CTE")),
             "必须在图上说明 CTE 体没解析到"
         );
     }
@@ -683,7 +707,11 @@ WHERE cs.rn = 1";
     fn plain_create_table_has_no_flow() {
         let lineage = graph("CREATE TABLE t (id INT)");
         assert_eq!(lineage.kind, StatementKind::Other);
-        assert_eq!(names(&lineage), vec![RESULT_SET], "没有数据来源，只剩结果集");
+        assert_eq!(
+            names(&lineage),
+            vec![RESULT_SET],
+            "没有数据来源，只剩结果集"
+        );
         assert!(lineage.edges.is_empty());
     }
 
@@ -699,7 +727,11 @@ WHERE cs.rn = 1";
         let lineage = graph(
             "SELECT * FROM orders o JOIN orders o2 ON o.id = o2.id WHERE o.id IN (SELECT id FROM orders)",
         );
-        assert_eq!(names(&lineage), vec!["orders", RESULT_SET], "同名表只画一个节点");
+        assert_eq!(
+            names(&lineage),
+            vec!["orders", RESULT_SET],
+            "同名表只画一个节点"
+        );
     }
 
     #[test]

@@ -109,7 +109,10 @@ pub struct KernelEventEnvelope {
 impl KernelEventEnvelope {
     /// 会话级事件（无归属）
     pub fn session(event: KernelEvent) -> Self {
-        Self { msg_id: None, event }
+        Self {
+            msg_id: None,
+            event,
+        }
     }
 
     /// 归属某次执行的回复 / 输出
@@ -122,10 +125,15 @@ impl KernelEventEnvelope {
 #[derive(Debug)]
 enum Command {
     /// `msg_id` 由本层生成并写进 `execute_request` 的 header，供事件归属对账
-    Execute { code: String, msg_id: String },
+    Execute {
+        code: String,
+        msg_id: String,
+    },
     Interrupt,
     /// 把用户输入回给内核（回应 `InputRequest`；由 stdin 通道写出）
-    Input { value: String },
+    Input {
+        value: String,
+    },
     Shutdown,
 }
 
@@ -269,7 +277,10 @@ struct EventSink {
 }
 
 impl EventSink {
-    fn new(tx: mpsc::UnboundedSender<KernelEventEnvelope>, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
+    fn new(
+        tx: mpsc::UnboundedSender<KernelEventEnvelope>,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
         Self { tx, wake }
     }
 
@@ -355,16 +366,13 @@ async fn run_kernel_launch(
         // stdin：必须与 shell 共用同一个 PeerIdentity，内核才把 input_request 路由到本客户端。
         // 拆成读写两半（读在 select 里、写在命令处理里，避免同一 socket 双重借用）。
         // 连接失败不致命：降级为「不支持 input()」，execute 的 allow_stdin 会置 false。
-        let stdin = match create_client_stdin_connection_with_identity(
-            &info,
-            &session_id,
-            shell_identity,
-        )
-        .await
-        {
-            Ok(conn) => Some(conn.split()),
-            Err(_) => None,
-        };
+        let stdin =
+            match create_client_stdin_connection_with_identity(&info, &session_id, shell_identity)
+                .await
+            {
+                Ok(conn) => Some(conn.split()),
+                Err(_) => None,
+            };
 
         // 5. 等 iopub 握手（内核活着且订阅生效）；超时即判定启动失败
         match tokio::time::timeout(
@@ -405,7 +413,10 @@ async fn run_kernel_launch(
             }));
             // 事件循环直接跑在 launch 的 tokio runtime 上（runtime 存活期 = 会话存活期；
             // 若这里提前返回，runtime drop 会把未完成任务 abort 掉，事件通道随之断开）
-            event_loop(cmd_rx, &sink, iopub, shell, control, stdin, child, conn_file).await;
+            event_loop(
+                cmd_rx, &sink, iopub, shell, control, stdin, child, conn_file,
+            )
+            .await;
             Ok(())
         }
         Err(e) => {
@@ -751,7 +762,10 @@ mod tests {
         sink.send(KernelEventEnvelope::session(KernelEvent::Status(
             KernelStatus::Stopped,
         )));
-        assert!(rx.try_recv().is_ok(), "无 wake 时只入队，行为与旧裸 sender 一致");
+        assert!(
+            rx.try_recv().is_ok(),
+            "无 wake 时只入队，行为与旧裸 sender 一致"
+        );
         assert!(rx.try_recv().is_err());
     }
 
@@ -829,7 +843,10 @@ mod tests {
             match events.blocking_recv() {
                 Some(env) => {
                     if let Some(id) = env.msg_id.as_ref() {
-                        assert_eq!(id, &msg_id_plain, "第一段事件应归属 `1+1` 的 execute_request");
+                        assert_eq!(
+                            id, &msg_id_plain,
+                            "第一段事件应归属 `1+1` 的 execute_request"
+                        );
                     }
                     match env.event {
                         KernelEvent::Display(media) => {
@@ -982,9 +999,8 @@ mod tests {
             .unwrap_or_else(|e| panic!("启动内核失败（python={python}）：{e:#}"));
         let mut events = session.take_events();
 
-        let msg_id = session.execute(
-            "import getpass; p = getpass.getpass('pw? '); print('pw=' + p)".to_string(),
-        );
+        let msg_id = session
+            .execute("import getpass; p = getpass.getpass('pw? '); print('pw=' + p)".to_string());
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let mut flagged: Option<bool> = None;
@@ -1057,10 +1073,7 @@ mod tests {
                 assert_eq!(id, &msg_id, "事件归属错误：应属于本次执行");
             }
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "20s 没看到执行开始"
-        );
+        assert!(std::time::Instant::now() < deadline, "20s 没看到执行开始");
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::thread::sleep(std::time::Duration::from_millis(300));
         session.interrupt();
@@ -1096,7 +1109,9 @@ mod tests {
                 // Windows：ipykernel 明确不发 SIGINT（kernelbase.py `_send_interrupt_children`），
                 // 控制通道中断在这里是空操作——本用例把这个平台限制钉成判据，而不是假装它能中断。
                 if !cfg!(windows) {
-                    panic!("10s 内中断无效（事件数 {seen}，错误：{error:?}）——非 Windows 平台不该出现");
+                    panic!(
+                        "10s 内中断无效（事件数 {seen}，错误：{error:?}）——非 Windows 平台不该出现"
+                    );
                 }
                 println!("Windows：中断对运行中的代码无效（上游限制，已由面板改用关闭内核兜底）");
                 session.shutdown();
@@ -1126,10 +1141,7 @@ mod tests {
         let msg_id = session.execute("input('name? ')".to_string());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "30s 没等到输入请求"
-            );
+            assert!(std::time::Instant::now() < deadline, "30s 没等到输入请求");
             let Some(env) = events.blocking_recv() else {
                 panic!("事件通道断开");
             };
@@ -1178,7 +1190,9 @@ mod tests {
                 // Windows：控制通道中断是空操作（上游 `_send_interrupt_children` 直接 return），
                 // 这里把「解不开」钉成判据；非 Windows 出现这种情况才是缺陷。
                 if !cfg!(windows) {
-                    panic!("中断后 30s 没收到回执（错误：{error:?}，期间事件：{seen:?}）——非 Windows 平台不该出现");
+                    panic!(
+                        "中断后 30s 没收到回执（错误：{error:?}，期间事件：{seen:?}）——非 Windows 平台不该出现"
+                    );
                 }
                 println!(
                     "Windows：中断解不开阻塞中的 input()（上游限制）；面板侧已改用关闭内核兜底"
@@ -1194,7 +1208,9 @@ mod tests {
             "被中断的执行不能是 ok（实际 {status:?}，错误：{error:?}）"
         );
         assert!(
-            error.as_deref().is_some_and(|e| e.contains("KeyboardInterrupt")),
+            error
+                .as_deref()
+                .is_some_and(|e| e.contains("KeyboardInterrupt")),
             "阻塞中的 `input()` 被中断应报 KeyboardInterrupt（实际 {error:?}）"
         );
 

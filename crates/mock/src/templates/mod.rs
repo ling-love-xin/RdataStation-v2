@@ -40,7 +40,6 @@ mod data;
 // 导入模板函数
 use data::*;
 
-
 pub fn get_builtin_templates() -> Vec<ScenarioTemplate> {
     vec![
         ecommerce_template(),

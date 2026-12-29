@@ -58,10 +58,9 @@ fn lock_version(root: &Path, package: &str) -> Option<String> {
             matched = rest.trim_end_matches('"') == package;
             continue;
         }
-        if matched
-            && let Some(rest) = line.strip_prefix("version = \"") {
-                return Some(rest.trim_end_matches('"').to_string());
-            }
+        if matched && let Some(rest) = line.strip_prefix("version = \"") {
+            return Some(rest.trim_end_matches('"').to_string());
+        }
     }
     None
 }

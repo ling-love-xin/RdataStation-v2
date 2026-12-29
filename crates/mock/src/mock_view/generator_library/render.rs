@@ -1,7 +1,7 @@
 //! 浏览区行渲染：分组行、类型组行、生成器项行。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 /// 业务分组行：展开/收起按钮 + 行尾「＋」（键盘可达，`Button`）。
 pub(crate) fn render_group_row(
@@ -184,7 +184,10 @@ fn describe_spec(spec: &'static generator_catalog::GeneratorSpec) -> String {
             .collect::<Vec<_>>()
             .join(" / ")
     };
-    format!("{} · 产出 {output} · 参数：{params}", tr(spec.category.label()))
+    format!(
+        "{} · 产出 {output} · 参数：{params}",
+        tr(spec.category.label())
+    )
 }
 
 pub(crate) fn render_item_row(

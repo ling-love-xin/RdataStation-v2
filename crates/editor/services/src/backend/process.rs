@@ -17,7 +17,7 @@ use editor_model::contract::{BoxFuture, ContractError};
 use editor_model::result::{Envelope, Outcome, Stream, StreamChunk};
 use editor_model::session::{BackendKind, ExecTarget};
 
-use crate::process::{self, run_streaming, CancelProbe};
+use crate::process::{self, CancelProbe, run_streaming};
 
 /// 错误消息里最多带多少字的 stderr（长堆栈截尾，保留最有用的最后几行）
 const STDERR_TAIL: usize = 400;
@@ -144,7 +144,8 @@ impl ExecBackend for ProcessBackend {
             let started = Instant::now();
             // 超时在开跑这一刻取：设置改完，下一次执行（而不是下一次重启）就用新值
             let timeout_ms = self.timeout_ms();
-            let outcome = run_streaming(&spec, request.code(), timeout_ms, Some(probe), Some(sink)).await;
+            let outcome =
+                run_streaming(&spec, request.code(), timeout_ms, Some(probe), Some(sink)).await;
             self.forget(&handle);
 
             let mut outcome = outcome?;

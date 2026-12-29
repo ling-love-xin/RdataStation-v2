@@ -14,7 +14,7 @@
 //! （`conn_id` 由 053 补上）；本模块另留 [`ensure_tables`] 作回退修复
 //! （与 `analysis_sources` 同一种做法）。
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashSet;
@@ -123,8 +123,11 @@ pub fn ensure_tables(conn: &Connection) -> Result<(), CoreError> {
         )
         .unwrap_or(false);
     if !has_conn_id {
-        conn.execute("ALTER TABLE analysis_attach_sources ADD COLUMN conn_id TEXT", [])
-            .map_err(|e| storage_err("add_conn_id", e.to_string()))?;
+        conn.execute(
+            "ALTER TABLE analysis_attach_sources ADD COLUMN conn_id TEXT",
+            [],
+        )
+        .map_err(|e| storage_err("add_conn_id", e.to_string()))?;
     }
     Ok(())
 }
@@ -205,9 +208,8 @@ pub fn find_by_conn(
     conn_id: &str,
 ) -> Result<Option<AttachSourceRow>, CoreError> {
     ensure_tables(conn)?;
-    let sql = format!(
-        "SELECT {COLUMNS} FROM analysis_attach_sources WHERE conn_id = ?1 ORDER BY alias"
-    );
+    let sql =
+        format!("SELECT {COLUMNS} FROM analysis_attach_sources WHERE conn_id = ?1 ORDER BY alias");
     let mut stmt = conn
         .prepare(&sql)
         .map_err(|e| storage_err("find_by_conn_prepare", e.to_string()))?;
@@ -231,7 +233,9 @@ pub fn taken_aliases(conn: &Connection, except_id: Option<&str>) -> Result<Vec<S
         .prepare("SELECT alias FROM analysis_attach_sources WHERE id <> ?1")
         .map_err(|e| storage_err("taken_aliases_prepare", e.to_string()))?;
     let rows = stmt
-        .query_map(params![except_id.unwrap_or("")], |row| row.get::<_, String>(0))
+        .query_map(params![except_id.unwrap_or("")], |row| {
+            row.get::<_, String>(0)
+        })
         .map_err(|e| storage_err("taken_aliases_query", e.to_string()))?;
     let mut out = Vec::new();
     for row in rows {
@@ -252,10 +256,7 @@ pub fn validate(row: &AttachSourceRow, taken: &[String]) -> Result<(), String> {
     if alias.is_empty() {
         return Err("别名不能为空".to_string());
     }
-    if !alias
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
+    if !alias.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err("别名只能用字母、数字、下划线".to_string());
     }
     if alias.len() > 64 {
@@ -302,10 +303,7 @@ pub fn validate(row: &AttachSourceRow, taken: &[String]) -> Result<(), String> {
     }
 
     // 口令占位与凭据互斥：既没凭据又要口令，等于没处解密
-    if row.conn_kind == "conn"
-        && row.attach_before.contains(":pwd")
-        && row.cred_id.is_none()
-    {
+    if row.conn_kind == "conn" && row.attach_before.contains(":pwd") && row.cred_id.is_none() {
         return Err("连接串用了 :pwd，但没有指定凭据".to_string());
     }
     Ok(())
@@ -387,9 +385,12 @@ pub fn set_enabled(conn: &Connection, id: &str, enabled: bool) -> Result<bool, C
 /// 删一行（挂载状态由调用方一并清，这里不跨表级联）。
 pub fn delete(conn: &Connection, id: &str) -> Result<bool, CoreError> {
     ensure_tables(conn)?;
-    conn.execute("DELETE FROM analysis_attach_sources WHERE id = ?1", params![id])
-        .map(|n| n > 0)
-        .map_err(|e| storage_err("delete", e.to_string()))
+    conn.execute(
+        "DELETE FROM analysis_attach_sources WHERE id = ?1",
+        params![id],
+    )
+    .map(|n| n > 0)
+    .map_err(|e| storage_err("delete", e.to_string()))
 }
 
 /// 引用了某条凭据的行（删凭据前的护栏；也是界面上的"被 N 个源引用"）。
@@ -519,7 +520,8 @@ mod tests {
 
         // 重放 047：清空新表与账本里 >=47 的记录后再跑一次迁移（就为了跑一遍回填语句）。
         // 文件层那张表要先退回"050 之前的形状"——否则 050 的 ADD COLUMN 会撞上已有列。
-        c.execute("DELETE FROM analysis_attach_sources", []).unwrap();
+        c.execute("DELETE FROM analysis_attach_sources", [])
+            .unwrap();
         c.execute_batch("DELETE FROM schema_version WHERE version >= 47")
             .unwrap();
         // 051 加的那一列同理：带索引的列要先删索引再删列（SQLite 不允许删被索引的列）。
@@ -558,9 +560,16 @@ mod tests {
         );
 
         let rows = list(&c).expect("回填后应能读");
-        assert_eq!(rows.len(), 3, "加速档行也要补进登记表（连接表有值 ⇒ 登记表有行）");
+        assert_eq!(
+            rows.len(),
+            3,
+            "加速档行也要补进登记表（连接表有值 ⇒ 登记表有行）"
+        );
         // 051：加速档行补进登记表，显示名取连接名，类型按驱动对齐，AS 前留空
-        let accel = rows.iter().find(|r| r.alias == "rds_src").expect("加速档补入行");
+        let accel = rows
+            .iter()
+            .find(|r| r.alias == "rds_src")
+            .expect("加速档补入行");
         assert_eq!(accel.display_name, "商城库");
         assert_eq!(accel.data_type, "postgres");
         assert_eq!(accel.conn_kind, "conn");
@@ -600,7 +609,10 @@ mod tests {
                 |r| r.get(0),
             )
             .expect("查 sqlite_master");
-        assert_eq!(renamed, 1, "旧表应改名退成一次性导入表，等 legacy_import 搬完再删");
+        assert_eq!(
+            renamed, 1,
+            "旧表应改名退成一次性导入表，等 legacy_import 搬完再删"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -631,7 +643,9 @@ mod tests {
         assert_eq!(all[1].attach_before, "D:/data/wh.duckdb");
         assert_eq!(all[1].conn_id, None, "库文件行不来自连接");
         // 来源连接 → 那一行（全局 / 项目连接同一入口）
-        let found = find_by_conn(&c, "G_conn_shop").expect("按连接找行").expect("应有行");
+        let found = find_by_conn(&c, "G_conn_shop")
+            .expect("按连接找行")
+            .expect("应有行");
         assert_eq!(found.alias, "shop");
         assert!(find_by_conn(&c, "G_conn_missing").expect("查空").is_none());
 

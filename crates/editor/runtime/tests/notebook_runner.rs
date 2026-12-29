@@ -23,13 +23,25 @@ fn run_all_continues_after_a_failure_and_numbers_every_execution() {
     assert_eq!(first, "c1");
     assert_eq!(runner.next(), None, "单飞：没回喂结果就不给第二格");
 
-    assert_eq!(runner.finished(ResultKind::Error, "boom"), BatchAction::RunNext);
+    assert_eq!(
+        runner.finished(ResultKind::Error, "boom"),
+        BatchAction::RunNext
+    );
     assert_eq!(runner.executed("c1"), 1, "失败也占了 In[1]");
-    assert_eq!(runner.next().map(|cell| cell.id().to_string()), Some("c2".to_string()));
+    assert_eq!(
+        runner.next().map(|cell| cell.id().to_string()),
+        Some("c2".to_string())
+    );
 
     assert_eq!(runner.finished(ResultKind::Table, ""), BatchAction::RunNext);
-    assert_eq!(runner.next().map(|cell| cell.id().to_string()), Some("c3".to_string()));
-    assert_eq!(runner.finished(ResultKind::Stream, ""), BatchAction::RunNext);
+    assert_eq!(
+        runner.next().map(|cell| cell.id().to_string()),
+        Some("c3".to_string())
+    );
+    assert_eq!(
+        runner.finished(ResultKind::Stream, ""),
+        BatchAction::RunNext
+    );
 
     assert_eq!(runner.next(), None, "跑完就没了");
     assert_eq!(runner.remaining(), 0);
@@ -43,7 +55,10 @@ fn stop_on_error_really_stops_and_keeps_the_reason() {
     assert!(runner.next().is_some());
     assert_eq!(runner.finished(ResultKind::Table, ""), BatchAction::RunNext);
     assert!(runner.next().is_some());
-    assert_eq!(runner.finished(ResultKind::Error, "SyntaxError"), BatchAction::Stop);
+    assert_eq!(
+        runner.finished(ResultKind::Error, "SyntaxError"),
+        BatchAction::Stop
+    );
 
     assert_eq!(runner.next(), None);
     assert_eq!(runner.remaining(), 0);
@@ -63,11 +78,7 @@ fn user_cancel_stops_whatever_the_policy_is() {
         let mut runner = NotebookRunner::new(policy, cells());
         assert!(runner.next().is_some());
         runner.cancel();
-        assert_eq!(
-            runner.next(),
-            None,
-            "中断之后不许再给下一格（{policy:?}）"
-        );
+        assert_eq!(runner.next(), None, "中断之后不许再给下一格（{policy:?}）");
         assert_eq!(runner.stop(), Some(&Stop::Cancelled));
         assert_eq!(runner.stop().unwrap().label(), "已中断");
     }
@@ -77,7 +88,10 @@ fn user_cancel_stops_whatever_the_policy_is() {
 fn a_cancelled_result_stops_even_in_continue_mode() {
     let mut runner = NotebookRunner::new(BatchPolicy::ContinueOnError, cells());
     assert!(runner.next().is_some());
-    assert_eq!(runner.finished(ResultKind::Cancelled, ""), BatchAction::Stop);
+    assert_eq!(
+        runner.finished(ResultKind::Cancelled, ""),
+        BatchAction::Stop
+    );
     assert_eq!(runner.next(), None);
     assert_eq!(runner.stop(), Some(&Stop::Cancelled));
     assert_eq!(runner.executed("c1"), 0, "取消那格不占执行序号");

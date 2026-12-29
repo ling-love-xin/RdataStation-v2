@@ -41,7 +41,11 @@ pub fn open_object_props(
         ("所在段".to_string(), object.group.title().to_string()),
         (
             "挂载状态".to_string(),
-            if object.mounted { "已挂载".to_string() } else { "未挂载".to_string() },
+            if object.mounted {
+                "已挂载".to_string()
+            } else {
+                "未挂载".to_string()
+            },
         ),
     ];
     if let Some(reference) = object.sql_ref.as_ref().filter(|r| !r.trim().is_empty()) {
@@ -97,35 +101,29 @@ pub fn open_object_props(
     //
     // 表层临时表（`memory.rds_tmp`）活在当前会话进程里，项目库连接看不到它——它的列
     // 就在面板行里展开（已加载的表都有列叶子），不需要也不该再开一条查询。
-    let in_project_analytics = matches!(
-        object.key.split(':').next(),
-        Some("project" | "asset")
-    );
-    let columns: Result<Vec<(String, String, bool)>, String> = match object
-        .sql_ref
-        .as_ref()
-        .filter(|_| in_project_analytics)
-    {
-        // parquet 快照：分析库里没有这张表，列结构只在 blob 自己的元数据里（`DESCRIBE`）
-        Some(reference) if sql_ref_is_expression(reference) => {
-            crate::services::mock_generator::columns_of_from_expr(reference)
-        }
-        Some(reference) => crate::services::mock_generator::table_columns_in_analytics(
-            shared.project_root().as_deref(),
-            &bare_table_name(reference),
-        ),
-        None => Err(match object.group {
-            data_objects::Group::Source => {
-                "源行 / schema 行不是表：展开到这个对象本身才有列".to_string()
+    let in_project_analytics = matches!(object.key.split(':').next(), Some("project" | "asset"));
+    let columns: Result<Vec<(String, String, bool)>, String> =
+        match object.sql_ref.as_ref().filter(|_| in_project_analytics) {
+            // parquet 快照：分析库里没有这张表，列结构只在 blob 自己的元数据里（`DESCRIBE`）
+            Some(reference) if sql_ref_is_expression(reference) => {
+                crate::services::mock_generator::columns_of_from_expr(reference)
             }
-            data_objects::Group::Table => {
-                "临时表活在当前会话的 memory.rds_tmp 里，项目库连接看不到它；\
+            Some(reference) => crate::services::mock_generator::table_columns_in_analytics(
+                shared.project_root().as_deref(),
+                &bare_table_name(reference),
+            ),
+            None => Err(match object.group {
+                data_objects::Group::Source => {
+                    "源行 / schema 行不是表：展开到这个对象本身才有列".to_string()
+                }
+                data_objects::Group::Table => {
+                    "临时表活在当前会话的 memory.rds_tmp 里，项目库连接看不到它；\
                  它的列就在面板行里展开（已加载的表都有字段层）"
-                    .to_string()
-            }
-            _ => "这一行不是项目分析库里的表：列结构看面板行里展开的字段层".to_string(),
-        }),
-    };
+                        .to_string()
+                }
+                _ => "这一行不是项目分析库里的表：列结构看面板行里展开的字段层".to_string(),
+            }),
+        };
 
     let title = format!("{} · 属性", object.name);
     let copy_text = object.sql_ref.clone();
@@ -140,16 +138,12 @@ pub fn open_object_props(
         // 列结构区：「读到了就列表，读不到就说原因」——不假装这张表没有列
         let columns_block: gpui_kit::Div = match columns.clone() {
             Ok(columns) => {
-                let mut block = div()
-                    .v_flex()
-                    .w_full()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.colors.muted_foreground)
-                            .child(format!("列结构 · {} 列", columns.len())),
-                    );
+                let mut block = div().v_flex().w_full().gap_1().child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(format!("列结构 · {} 列", columns.len())),
+                );
                 for (name, data_type, nullable) in columns {
                     block = block.child(
                         div()
@@ -208,9 +202,7 @@ pub fn open_object_props(
                         .label("复制引用名")
                         .on_click(move |_, _window, cx| match copy_text.clone() {
                             Some(reference) => {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    reference.clone(),
-                                ));
+                                cx.write_to_clipboard(ClipboardItem::new_string(reference.clone()));
                                 shared.say(format!("已复制引用名：{reference}"), cx);
                             }
                             None => shared.say_error(

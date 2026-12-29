@@ -69,7 +69,10 @@ impl ArchiveService {
         };
 
         match req.existing_resource_id.clone() {
-            None => self.archive_new(req, content_hash, file_size, prepared).await,
+            None => {
+                self.archive_new(req, content_hash, file_size, prepared)
+                    .await
+            }
             Some(resource_id) => {
                 self.archive_into_existing(
                     &resource_id,
@@ -134,12 +137,7 @@ impl ArchiveService {
                 .map_err(|error| service_err("archive_meta", &error.to_string()))
         })
         .await
-        .map_err(|error| {
-            service_err(
-                "archive_meta",
-                &format!("同步读取任务失败：{error}"),
-            )
-        })??;
+        .map_err(|error| service_err("archive_meta", &format!("同步读取任务失败：{error}")))??;
         Ok(Some(meta))
     }
 
@@ -245,13 +243,14 @@ impl ArchiveService {
                 // 回滚本体（copy / CAS 物化）：宁可回到"文件还在草稿箱"，也不要"副本留了、记录没有"。
                 // reference 模式没搬任何东西，无需回滚。
                 if mode == PayloadMode::Copy
-                    && let Err(rollback) = self.payload.remove_payload(&req.rel_path).await {
-                        tracing::error!(
-                            error = %rollback,
-                            rel = %req.rel_path,
-                            "归档回滚失败：副本留在 resources/，需经索引修复处理"
-                        );
-                    }
+                    && let Err(rollback) = self.payload.remove_payload(&req.rel_path).await
+                {
+                    tracing::error!(
+                        error = %rollback,
+                        rel = %req.rel_path,
+                        "归档回滚失败：副本留在 resources/，需经索引修复处理"
+                    );
+                }
                 return Err(error);
             }
         };
@@ -261,18 +260,20 @@ impl ArchiveService {
             .await;
         // 归档消费草稿：只有来自 scratchpad 的源才删；本地文件归档不动用户原文件。
         // 登记事务已提交，删除失败不回滚归档，只把事实写进回执。
-        if prepared.is_some() && is_scratchpad_source(&req)
-            && let Err(error) = tokio::fs::remove_file(&req.source_path).await {
-                tracing::warn!(
-                    error = %error,
-                    path = %req.source_path.display(),
-                    "归档后清理草稿失败，已保留待用户处理"
-                );
-                notes.push(format!(
-                    "归档已完成，但草稿未删除：{}（可稍后手动清理）",
-                    req.source_path.display()
-                ));
-            }
+        if prepared.is_some()
+            && is_scratchpad_source(&req)
+            && let Err(error) = tokio::fs::remove_file(&req.source_path).await
+        {
+            tracing::warn!(
+                error = %error,
+                path = %req.source_path.display(),
+                "归档后清理草稿失败，已保留待用户处理"
+            );
+            notes.push(format!(
+                "归档已完成，但草稿未删除：{}（可稍后手动清理）",
+                req.source_path.display()
+            ));
+        }
         self.emit(ChangeReason::Archived, Some(resource.id.clone()));
 
         Ok(ArchiveOutcome {
@@ -378,10 +379,11 @@ impl ArchiveService {
                 Some(file) => {
                     let cas = self.payload.cas();
                     let manifest = cas.read_manifest(&file.manifest_id).await?;
-                    let temp = self.payload.project_root().join(".RSmeta/cas/staging").join(format!(
-                        "rearchive-{}.tmp",
-                        uuid::Uuid::new_v4().simple()
-                    ));
+                    let temp = self
+                        .payload
+                        .project_root()
+                        .join(".RSmeta/cas/staging")
+                        .join(format!("rearchive-{}.tmp", uuid::Uuid::new_v4().simple()));
                     cas.materialize_content(&manifest, &temp).await?;
                     let staged = self.payload.stage_payload(&temp, &rel_path).await;
                     if let Err(error) = tokio::fs::remove_file(&temp).await {
@@ -459,7 +461,11 @@ impl ArchiveService {
         if prepared.is_some() {
             match self.store.active_lease(resource_id).await {
                 Ok(Some(lease)) => {
-                    if let Err(error) = self.store.consume_lease(&lease.lease_id, updated.version).await {
+                    if let Err(error) = self
+                        .store
+                        .consume_lease(&lease.lease_id, updated.version)
+                        .await
+                    {
                         tracing::error!(error = %error, lease_id = %lease.lease_id, "再归档后消费取回租约失败");
                     }
                 }
@@ -497,18 +503,20 @@ impl ArchiveService {
             .apply_labels(&updated.id, &req.tags, req.group_id.as_deref())
             .await;
         // 再归档同样消费草稿工作副本；本地文件 / reference 不动源。
-        if prepared.is_some() && is_scratchpad_source(&req)
-            && let Err(error) = tokio::fs::remove_file(&req.source_path).await {
-                tracing::warn!(
-                    error = %error,
-                    path = %req.source_path.display(),
-                    "再归档后清理草稿失败，已保留待用户处理"
-                );
-                notes.push(format!(
-                    "再归档已完成，但草稿未删除：{}（可稍后手动清理）",
-                    req.source_path.display()
-                ));
-            }
+        if prepared.is_some()
+            && is_scratchpad_source(&req)
+            && let Err(error) = tokio::fs::remove_file(&req.source_path).await
+        {
+            tracing::warn!(
+                error = %error,
+                path = %req.source_path.display(),
+                "再归档后清理草稿失败，已保留待用户处理"
+            );
+            notes.push(format!(
+                "再归档已完成，但草稿未删除：{}（可稍后手动清理）",
+                req.source_path.display()
+            ));
+        }
         self.emit(ChangeReason::Updated, Some(resource_id.to_string()));
 
         Ok(ArchiveOutcome {
@@ -520,7 +528,6 @@ impl ArchiveService {
             notes,
         })
     }
-
 }
 
 /// 源文件是否来自草稿箱（只有这类归档才消费源文件）。
@@ -546,9 +553,10 @@ fn source_meta_path(project_root: &Path, req: &ArchiveRequest) -> Option<PathBuf
         let relative = Path::new(rel);
         let mut sidecar = paths::ProjectPaths::new(project_root).scratchpad_sidecar_root();
         if let Some(parent) = relative.parent()
-            && !parent.as_os_str().is_empty() {
-                sidecar = sidecar.join(parent);
-            }
+            && !parent.as_os_str().is_empty()
+        {
+            sidecar = sidecar.join(parent);
+        }
         let name = relative.file_name()?.to_string_lossy();
         return Some(sidecar.join(format!("{name}.meta.json")));
     }

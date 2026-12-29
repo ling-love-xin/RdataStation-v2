@@ -3,8 +3,8 @@
 //! 一条历史 = 一次生成运行（表名 / 场景名 · 行数 · 耗时 · 时间），行尾两件事：重放 / 删除。
 //! 重放只填 `seed` / `locale`——列配置在库里另存，不靠历史恢复。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl MockPanel {
     /// 第四区渲染。

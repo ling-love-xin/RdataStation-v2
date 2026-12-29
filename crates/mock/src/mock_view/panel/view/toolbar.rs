@@ -1,7 +1,7 @@
 //! 右栏第一区：工具栏（`＋ 表` / `＋ 场景` / 搜索框 + 搜索范围开关），一行。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl MockPanel {
     /// 搜索框（懒创建：`InputState` 要 window；搜索词存在框里，不另存一份）。
@@ -78,7 +78,9 @@ impl MockPanel {
             .on_click(move |_, window, app| {
                 let entity = entity.clone();
                 let id = entity.update(app, |panel, cx| panel.new_table(cx));
-                entity.update(app, |panel, cx| panel.open_table_detail_by_id(id, window, cx));
+                entity.update(app, |panel, cx| {
+                    panel.open_table_detail_by_id(id, window, cx)
+                });
             })
         };
 
@@ -127,18 +129,16 @@ impl MockPanel {
                     let choice_entity = entity.clone();
                     let template_id = choice.id.clone();
                     let label = choice.menu_label();
-                    menu = menu.item(PopupMenuItem::new(label).on_click(
-                        move |_, window, app| {
-                            let choice_entity = choice_entity.clone();
-                            let template_id = template_id.clone();
-                            choice_entity.update(app, |panel, cx| {
-                                let Some(id) = panel.new_scene_from_template(&template_id, cx) else {
-                                    return;
-                                };
-                                panel.open_scene_dialog(id, window, cx);
-                            });
-                        },
-                    ));
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, app| {
+                        let choice_entity = choice_entity.clone();
+                        let template_id = template_id.clone();
+                        choice_entity.update(app, |panel, cx| {
+                            let Some(id) = panel.new_scene_from_template(&template_id, cx) else {
+                                return;
+                            };
+                            panel.open_scene_dialog(id, window, cx);
+                        });
+                    }));
                 }
                 menu
             })

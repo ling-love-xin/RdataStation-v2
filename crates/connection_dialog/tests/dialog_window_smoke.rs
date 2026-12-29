@@ -17,10 +17,10 @@ use gpui_kit::{
     VisualTestContext, Window, div,
 };
 
+use project::ui::OpenProject;
+use rds_connection_dialog::ConnectionDialogState;
 use rds_connection_dialog::components::connection_dialog::ManagerKind;
 use rds_connection_dialog::host::ConnectionDialogHost;
-use rds_connection_dialog::ConnectionDialogState;
-use project::ui::OpenProject;
 use workbench_shell::model::ConnectionItem;
 
 struct SharedState {
@@ -253,7 +253,11 @@ fn identity_group_is_on_the_page_in_both_modes(cx: &mut TestAppContext) {
     let host = host_slot.borrow().clone().expect("宿主已创建");
 
     for editing in [None, Some("identity-probe".to_string())] {
-        let label = if editing.is_some() { "编辑态" } else { "新建态" };
+        let label = if editing.is_some() {
+            "编辑态"
+        } else {
+            "新建态"
+        };
         cx.update(|window, cx| {
             state.open(
                 host.clone(),

@@ -39,7 +39,7 @@ mod inventory;
 mod reconcile;
 mod verify;
 
-pub use activity::{ExtensionActivity, record_policy_change, recent_activity};
+pub use activity::{ExtensionActivity, recent_activity, record_policy_change};
 pub use connection::{
     ConnectionExtensionFile, ConnectionLoadPlan, ConnectionPolicyView, allow_connection_extension,
     connection_extension_files, install_connection_extension, load_connection_policy,
@@ -212,7 +212,8 @@ pub fn install_to_extensions_dir(ability: ExtensionAbility) -> Result<String, St
 
 /// [`install_to_extensions_dir`] 的本体（留痕由外层记，成功路径由 `record_best_effort` 记）
 fn install_impl(ability: ExtensionAbility) -> Result<String, String> {
-    let conn = Connection::open_in_memory().map_err(|error| format!("开临时内存连接失败：{error}"))?;
+    let conn =
+        Connection::open_in_memory().map_err(|error| format!("开临时内存连接失败：{error}"))?;
     rds_store::duckdb_config::configure(&conn, rds_store::duckdb_config::DuckDbScope::System)
         .map_err(|error| format!("按系统作用域配置扩展目录失败：{error}"))?;
     let loaded = ensure(&conn, ability)?;
@@ -252,7 +253,8 @@ pub fn reinstall_to_extensions_dir(ability: ExtensionAbility) -> Result<String, 
 
 /// [`reinstall_to_extensions_dir`] 的本体
 fn reinstall_impl(ability: ExtensionAbility) -> Result<String, String> {
-    let conn = Connection::open_in_memory().map_err(|error| format!("开临时内存连接失败：{error}"))?;
+    let conn =
+        Connection::open_in_memory().map_err(|error| format!("开临时内存连接失败：{error}"))?;
     rds_store::duckdb_config::configure(&conn, rds_store::duckdb_config::DuckDbScope::System)
         .map_err(|error| format!("按系统作用域配置扩展目录失败：{error}"))?;
     let name = ability.extension();
@@ -261,9 +263,7 @@ fn reinstall_impl(ability: ExtensionAbility) -> Result<String, String> {
         None => format!("INSTALL {name}; LOAD {name}"),
     };
     conn.execute_batch(&install_sql).map_err(|error| {
-        format!(
-            "重装 {name} 失败（需要能访问 DuckDB 扩展源）：{error}；磁盘上的旧文件可能没被替换"
-        )
+        format!("重装 {name} 失败（需要能访问 DuckDB 扩展源）：{error}；磁盘上的旧文件可能没被替换")
     })?;
     let loaded = describe(&conn, ability, true);
     record_best_effort("ui", &loaded);
@@ -274,7 +274,11 @@ fn reinstall_impl(ability: ExtensionAbility) -> Result<String, String> {
 }
 
 /// 查权威 install_path 并从路径解析内核版本 / 平台，组装结果
-fn describe(conn: &Connection, ability: ExtensionAbility, freshly_installed: bool) -> LoadedExtension {
+fn describe(
+    conn: &Connection,
+    ability: ExtensionAbility,
+    freshly_installed: bool,
+) -> LoadedExtension {
     let name = ability.extension();
     let install_path = install_path_of(conn, name);
     let (kernel_version, platform) = install_path
@@ -370,13 +374,15 @@ pub fn load_by_engine_policy(
         .allow
         .iter()
         .map(|name| {
-            let outcome = conn.execute_batch(&format!("LOAD {name}")).map_err(|error| {
-                format!(
-                    "引擎扩展 {name} 没能加载：{error}（字节应在 {}；离线时把 \
+            let outcome = conn
+                .execute_batch(&format!("LOAD {name}"))
+                .map_err(|error| {
+                    format!(
+                        "引擎扩展 {name} 没能加载：{error}（字节应在 {}；离线时把 \
                      {name}.duckdb_extension 放进该目录的 <版本>/<平台>/ 下）",
-                    paths::extensions_dir().display()
-                )
-            });
+                        paths::extensions_dir().display()
+                    )
+                });
             (name.clone(), outcome)
         })
         .collect()
@@ -483,10 +489,7 @@ pub fn project_gate_by_extension(
 /// （它只知道"这个能力被拦了，要不要启用"）。
 ///
 /// 没有项目根就报错：能力开关属于项目，不存在"落到全局"的退路。
-pub fn enable_project_ability(
-    project_root: Option<&Path>,
-    extension: &str,
-) -> Result<(), String> {
+pub fn enable_project_ability(project_root: Option<&Path>, extension: &str) -> Result<(), String> {
     let Some(project) = project_root else {
         return Err("还没有打开项目：能力的启用开关属于项目，不落在全局".to_string());
     };
@@ -508,10 +511,7 @@ pub fn enable_project_ability(
 ///
 /// 写的是同一份 `engine_extensions.policy`（`allow` 是**完整白名单**）：停用 = 从名单里
 /// 摘掉那一项。没有这一半，界面上的开关就只能是单向的（打开容易、关回去要手改文件）。
-pub fn disable_project_ability(
-    project_root: Option<&Path>,
-    extension: &str,
-) -> Result<(), String> {
+pub fn disable_project_ability(project_root: Option<&Path>, extension: &str) -> Result<(), String> {
     let Some(project) = project_root else {
         return Err("还没有打开项目：能力的启用开关属于项目，不落在全局".to_string());
     };
@@ -521,7 +521,10 @@ pub fn disable_project_ability(
         Ok(Some(policy)) => policy,
         Ok(None) => rds_store::duckdb_policy::EngineExtensionsPolicy::default(),
         Err(error) => {
-            return Err(format!("读项目策略失败（{}）：{error}", policy_path.display()));
+            return Err(format!(
+                "读项目策略失败（{}）：{error}",
+                policy_path.display()
+            ));
         }
     };
     if !policy.allows(extension) {
@@ -610,9 +613,7 @@ pub fn project_policy_snapshot(
 }
 
 /// 列出全部引擎能力在本项目的启用状态（兼容旧调用；新界面用 [`project_policy_snapshot`]）。
-pub fn project_ability_rows(
-    project_root: Option<&Path>,
-) -> Result<Vec<AbilityPolicyRow>, String> {
+pub fn project_ability_rows(project_root: Option<&Path>) -> Result<Vec<AbilityPolicyRow>, String> {
     project_policy_snapshot(project_root).map(|snapshot| snapshot.rows)
 }
 
@@ -692,7 +693,12 @@ async fn write_records(actor: &str, loaded: &LoadedExtension) -> Result<(), Stri
             old.file_path.as_deref() == Some(now.as_str())
                 && old
                     .size_bytes
-                    .zip(loaded.install_path.as_deref().and_then(|p| std::fs::metadata(p).ok()))
+                    .zip(
+                        loaded
+                            .install_path
+                            .as_deref()
+                            .and_then(|p| std::fs::metadata(p).ok()),
+                    )
                     .is_some_and(|(old_size, meta)| meta.len() as i64 == old_size)
         }
         _ => false,
@@ -840,11 +846,7 @@ mod tests {
         );
 
         // 空白名单 = 明确"什么都不给" → 一条都不 LOAD
-        std::fs::write(
-            rsmeta.join("engine_extensions.policy"),
-            "allow = []\n",
-        )
-        .expect("写 policy");
+        std::fs::write(rsmeta.join("engine_extensions.policy"), "allow = []\n").expect("写 policy");
         assert!(
             load_by_engine_policy(&conn, &dir).is_empty(),
             "空 allow 不该加载任何扩展"
@@ -905,9 +907,7 @@ mod tests {
 
         // 显式 allow：放行写进去的那个，同时**不**顺带放开别的
         std::fs::write(&policy, "allow = [\"oracle_scanner\"]\n").expect("写 policy");
-        assert!(
-            project_gate_by_extension(Some(&dir), "oracle_scanner", "Oracle 联邦扫描").is_ok()
-        );
+        assert!(project_gate_by_extension(Some(&dir), "oracle_scanner", "Oracle 联邦扫描").is_ok());
         assert!(
             project_gate_by_extension(Some(&dir), "postgres", "PostgreSQL 联邦扫描").is_err(),
             "policy 是完整白名单，不是黑名单"
@@ -918,8 +918,7 @@ mod tests {
         let broken = project_gate_by_extension(Some(&dir), "postgres", "PostgreSQL 联邦扫描")
             .expect_err("解析失败必须拦");
         assert!(
-            broken.detail.is_some()
-                && broken.message().contains("engine_extensions.policy"),
+            broken.detail.is_some() && broken.message().contains("engine_extensions.policy"),
             "解析失败的原因要带文件路径：{}",
             broken.message()
         );
@@ -993,12 +992,16 @@ mod tests {
                 .unwrap_or_else(|| panic!("清单里该有 {name}"))
         };
         assert!(
-            allowed_of("postgres_scanner") && allowed_of("mysql_scanner") && allowed_of("sqlite_scanner"),
+            allowed_of("postgres_scanner")
+                && allowed_of("mysql_scanner")
+                && allowed_of("sqlite_scanner"),
             "清单里用的是真名（内核的叫法），不是别名"
         );
         assert!(!allowed_of("excel") && !allowed_of("oracle_scanner"));
         assert!(
-            !paths::ProjectPaths::new(&dir).engine_extensions_policy().exists(),
+            !paths::ProjectPaths::new(&dir)
+                .engine_extensions_policy()
+                .exists(),
             "只读不该顺手落盘：未表态就是未表态"
         );
 
@@ -1058,7 +1061,9 @@ mod tests {
         );
         assert_eq!(missing.rows.len(), ExtensionAbility::ALL.len());
         assert!(
-            !paths::ProjectPaths::new(&dir).engine_extensions_policy().exists(),
+            !paths::ProjectPaths::new(&dir)
+                .engine_extensions_policy()
+                .exists(),
             "快照读取不得顺手落盘"
         );
 
@@ -1083,8 +1088,7 @@ mod tests {
 
     #[test]
     fn layout_is_parsed_from_the_install_path() {
-        let path =
-            PathBuf::from("/rds/extensions/v1.1.5/windows_amd64/excel.duckdb_extension");
+        let path = PathBuf::from("/rds/extensions/v1.1.5/windows_amd64/excel.duckdb_extension");
         assert_eq!(
             parse_layout(&path),
             Some(("v1.1.5".to_string(), "windows_amd64".to_string()))

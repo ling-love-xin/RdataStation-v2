@@ -5,7 +5,7 @@
 // 真到内核的框选路径（`select_columnar_block` → 每行一条选区）需要有窗口的 L3 组，
 // 与 M4-12 一起做。
 
-use rds_editor_ui::body::colsel::{is_multi_line, normalize_offsets, BlockSelect};
+use rds_editor_ui::body::colsel::{BlockSelect, is_multi_line, normalize_offsets};
 
 #[test]
 fn single_line_text_is_rejected_for_column_editing() {
@@ -18,9 +18,17 @@ fn single_line_text_is_rejected_for_column_editing() {
 
 #[test]
 fn offsets_are_clamped_into_the_text() {
-    assert_eq!(normalize_offsets(0, 10, 6), Some((0, 6)), "右端越界夹到文本长度");
+    assert_eq!(
+        normalize_offsets(0, 10, 6),
+        Some((0, 6)),
+        "右端越界夹到文本长度"
+    );
     assert_eq!(normalize_offsets(10, 2, 6), Some((2, 6)), "两端越界且倒序");
-    assert_eq!(normalize_offsets(0, 0, 6), Some((0, 0)), "零宽区间合法（只放光标）");
+    assert_eq!(
+        normalize_offsets(0, 0, 6),
+        Some((0, 0)),
+        "零宽区间合法（只放光标）"
+    );
     assert_eq!(normalize_offsets(6, 6, 6), Some((6, 6)), "端点在文末合法");
 }
 
@@ -45,5 +53,9 @@ fn block_select_outcomes_are_distinguishable() {
     assert_ne!(single, empty);
     assert_ne!(single, applied);
     assert_ne!(empty, applied);
-    assert_eq!(BlockSelect::Applied { start: 1, end: 7 }, applied, "结果按端点比较");
+    assert_eq!(
+        BlockSelect::Applied { start: 1, end: 7 },
+        applied,
+        "结果按端点比较"
+    );
 }

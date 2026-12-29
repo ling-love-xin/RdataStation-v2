@@ -2,15 +2,13 @@
 //
 //! Split out of `store.rs` (W5) - pure move, behavior unchanged.
 
-
 use tokio::fs;
 
 use crate::models::{
-    DiffLine, DiffLineKind, DiffResult, ReplaceApplyOutcome, ReplacePlanFile,
-    ReplacePlanHunk, ReplaceRequest, ReplaceResult, REPLACE_PLAN_HUNKS_PER_FILE,
+    DiffLine, DiffLineKind, DiffResult, REPLACE_PLAN_HUNKS_PER_FILE, ReplaceApplyOutcome,
+    ReplacePlanFile, ReplacePlanHunk, ReplaceRequest, ReplaceResult,
 };
 use shared::error::{CoreError, StorageError};
-
 
 use super::*;
 
@@ -38,13 +36,14 @@ impl ScratchpadStore {
             ))
         })?;
 
-        let re = compile_replace_regex(pattern, is_regex, case_sensitive, whole_word).map_err(|e| {
-            CoreError::storage(StorageError::io(
-                file_path.display().to_string(),
-                "regex_compile",
-                e.to_string(),
-            ))
-        })?;
+        let re =
+            compile_replace_regex(pattern, is_regex, case_sensitive, whole_word).map_err(|e| {
+                CoreError::storage(StorageError::io(
+                    file_path.display().to_string(),
+                    "regex_compile",
+                    e.to_string(),
+                ))
+            })?;
         let (replaced, new_content) =
             apply_replacement(&re, &original, replacement, is_regex, preserve_case);
         if let Some(new_content) = new_content {
@@ -261,7 +260,8 @@ pub(super) fn apply_replacement(
     } else if is_regex {
         re.replace_all(original, replacement).to_string()
     } else {
-        re.replace_all(original, regex::NoExpand(replacement)).to_string()
+        re.replace_all(original, regex::NoExpand(replacement))
+            .to_string()
     };
     (replaced, Some(new_content))
 }

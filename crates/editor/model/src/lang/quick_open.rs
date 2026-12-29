@@ -136,7 +136,12 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    pub fn new(key: impl Into<String>, title: impl Into<String>, group: &'static str, kind: &'static str) -> Self {
+    pub fn new(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        group: &'static str,
+        kind: &'static str,
+    ) -> Self {
         Self {
             key: key.into(),
             title: title.into(),
@@ -198,7 +203,8 @@ impl Candidate {
 pub struct Hit {
     candidate: Candidate,
     rank: Rank,
-}impl Hit {
+}
+impl Hit {
     pub fn candidate(&self) -> &Candidate {
         &self.candidate
     }
@@ -258,7 +264,11 @@ pub fn match_span(title: &str, needle: &str) -> Option<(usize, usize)> {
     let hay = title.to_lowercase();
     let ndl = needle.to_lowercase();
     if hay.len() != title.len() || ndl.len() != needle.len() {
-        return if title.contains(needle) { Some((0, 0)) } else { None };
+        return if title.contains(needle) {
+            Some((0, 0))
+        } else {
+            None
+        };
     }
     hay.find(&ndl).map(|pos| (pos, pos + ndl.len()))
 }
@@ -301,8 +311,7 @@ fn is_word_start(title: &str, pos: usize) -> bool {
     let cur = title[pos..].chars().next();
     match (prev, cur) {
         (Some(prev), Some(cur)) => {
-            matches!(prev, '_' | '-' | ' ' | '.')
-                || (prev.is_lowercase() && cur.is_uppercase())
+            matches!(prev, '_' | '-' | ' ' | '.') || (prev.is_lowercase() && cur.is_uppercase())
         }
         _ => false,
     }
@@ -327,7 +336,12 @@ pub fn rank_candidates(candidates: &[Candidate], query: &Query, limit: usize) ->
             .then(left.rank.tier.cmp(&right.rank.tier))
             .then(left.rank.span_len().cmp(&right.rank.span_len()))
             .then(left.rank.span.0.cmp(&right.rank.span.0))
-            .then(left.candidate.title().len().cmp(&right.candidate.title().len()))
+            .then(
+                left.candidate
+                    .title()
+                    .len()
+                    .cmp(&right.candidate.title().len()),
+            )
             .then(left.candidate.title().cmp(right.candidate.title()))
             .then(left.candidate.key().cmp(right.candidate.key()))
     });

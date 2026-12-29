@@ -1,5 +1,5 @@
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl PropertyHostPanel {
     /// 属性面板（DBeaver 式：tab 页签 + 描述驱动渲染）。
@@ -22,9 +22,11 @@ impl PropertyHostPanel {
                         EmptyHeader::new()
                             .media(EmptyMedia::new())
                             .title(EmptyTitle::new().child(tr("还没有选中的对象")))
-                            .description(EmptyDescription::new().child(
-                                "双击导航树里的连接 / 数据库 / 表，属性会开在中央标签页。",
-                            )),
+                            .description(
+                                EmptyDescription::new().child(
+                                    "双击导航树里的连接 / 数据库 / 表，属性会开在中央标签页。",
+                                ),
+                            ),
                     ),
                 );
         };
@@ -142,13 +144,12 @@ impl PropertyHostPanel {
                                             .as_ref()
                                             .map(|p| p.data.is_some())
                                             .unwrap_or(false);
-                                        if !has_data
-                                            && let Some(req) = target.borrow().clone() {
-                                                let mut req = req;
-                                                req.data = Some(TableDataRequest::default());
-                                                this.show_properties(req, cx);
-                                                return;
-                                            }
+                                        if !has_data && let Some(req) = target.borrow().clone() {
+                                            let mut req = req;
+                                            req.data = Some(TableDataRequest::default());
+                                            this.show_properties(req, cx);
+                                            return;
+                                        }
                                     }
                                     cx.notify();
                                 });
@@ -190,7 +191,10 @@ impl PropertyHostPanel {
                 .border_t_1()
                 .border_color(border)
                 .child(
-                    div().text_xs().text_color(muted).child(format!("{} 项未保存", dirty_count)),
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!("{} 项未保存", dirty_count)),
                 )
                 .child(
                     Button::new("property-revert")

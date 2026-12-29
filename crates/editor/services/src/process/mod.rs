@@ -97,12 +97,13 @@ pub async fn run(
 
     // 写完就 drop（关管道）：不关的话子进程永远等不到 EOF，表现为"假死到超时"
     if let Some(mut stdin) = child.stdin.take()
-        && !code.is_empty() {
-            stdin
-                .write_all(code.as_bytes())
-                .await
-                .map_err(|error| ContractError::new(format!("写入代码失败：{error}")))?;
-        }
+        && !code.is_empty()
+    {
+        stdin
+            .write_all(code.as_bytes())
+            .await
+            .map_err(|error| ContractError::new(format!("写入代码失败：{error}")))?;
+    }
 
     let mut stdout = child
         .stdout
@@ -136,8 +137,8 @@ pub async fn run(
     let mut kill = None;
     let (exit_code, timed_out, cancelled_flag) = match end {
         Terminal::Finished(status) => {
-            let status = status
-                .map_err(|error| ContractError::new(format!("等待子进程失败：{error}")))?;
+            let status =
+                status.map_err(|error| ContractError::new(format!("等待子进程失败：{error}")))?;
             (status.code(), false, false)
         }
         Terminal::TimedOut => {
@@ -296,12 +297,13 @@ pub async fn run_streaming(
     let started = Instant::now();
 
     if let Some(mut stdin) = child.stdin.take()
-        && !code.is_empty() {
-            stdin
-                .write_all(code.as_bytes())
-                .await
-                .map_err(|error| ContractError::new(format!("写入代码失败：{error}")))?;
-        }
+        && !code.is_empty()
+    {
+        stdin
+            .write_all(code.as_bytes())
+            .await
+            .map_err(|error| ContractError::new(format!("写入代码失败：{error}")))?;
+    }
 
     let mut stdout = child
         .stdout
@@ -350,20 +352,16 @@ pub async fn run_streaming(
     let mut kill = None;
     let (exit_code, timed_out, cancelled_flag) = match end {
         Terminal::Finished(status) => {
-            let status = status
-                .map_err(|error| ContractError::new(format!("等待子进程失败：{error}")))?;
+            let status =
+                status.map_err(|error| ContractError::new(format!("等待子进程失败：{error}")))?;
             (status.code(), false, false)
         }
         Terminal::TimedOut => {
-            kill = Some(
-                terminate_pumps(&mut child, &mut stdout, &mut stderr, &mut pumps).await,
-            );
+            kill = Some(terminate_pumps(&mut child, &mut stdout, &mut stderr, &mut pumps).await);
             (None, true, false)
         }
         Terminal::Cancelled => {
-            kill = Some(
-                terminate_pumps(&mut child, &mut stdout, &mut stderr, &mut pumps).await,
-            );
+            kill = Some(terminate_pumps(&mut child, &mut stdout, &mut stderr, &mut pumps).await);
             (None, false, true)
         }
     };
@@ -393,10 +391,7 @@ struct Pump {
 }
 
 impl Pump {
-    fn new(
-        stream: Stream,
-        sink: Option<editor_model::contract::exec::ChunkSink>,
-    ) -> Self {
+    fn new(stream: Stream, sink: Option<editor_model::contract::exec::ChunkSink>) -> Self {
         Self {
             stream,
             sink,
@@ -421,12 +416,13 @@ impl Pump {
             self.text.push_str(&part);
             self.non_utf8 |= bad;
             if let Some(sink) = &self.sink
-                && !part.is_empty() {
-                    sink(editor_model::result::StreamChunk::new(
-                        self.stream,
-                        part.clone(),
-                    ));
-                }
+                && !part.is_empty()
+            {
+                sink(editor_model::result::StreamChunk::new(
+                    self.stream,
+                    part.clone(),
+                ));
+            }
             self.pending.drain(..cut);
         }
     }
@@ -439,12 +435,13 @@ impl Pump {
         self.text.push_str(&part);
         self.non_utf8 |= bad;
         if let Some(sink) = &self.sink
-            && !part.is_empty() {
-                sink(editor_model::result::StreamChunk::new(
-                    self.stream,
-                    part.clone(),
-                ));
-            }
+            && !part.is_empty()
+        {
+            sink(editor_model::result::StreamChunk::new(
+                self.stream,
+                part.clone(),
+            ));
+        }
         self.pending.clear();
     }
 }

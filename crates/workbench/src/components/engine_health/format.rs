@@ -209,7 +209,10 @@ mod tests {
         assert_eq!(health_level(true, Some(0.85), 0), HealthLevel::Danger);
         // 溢写只看有没有 / 超没超 1 GB，不看占用率
         assert_eq!(health_level(true, Some(0.10), 1), HealthLevel::High);
-        assert_eq!(health_level(true, None, DANGER_SPILL_BYTES), HealthLevel::Danger);
+        assert_eq!(
+            health_level(true, None, DANGER_SPILL_BYTES),
+            HealthLevel::Danger
+        );
         // 上限读不出（None）时不因占用率误判
         assert_eq!(health_level(true, None, 0), HealthLevel::Normal);
     }

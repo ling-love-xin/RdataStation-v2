@@ -3,8 +3,8 @@
 //! 行结构：`[勾选] 状态点 表名  N 列 · N 行  [✕]`，表下面挂它的关系子行（`↳ 子.列 → 父.列`）。
 //! 点一行 = 在中央打开这张表；勾选 = 加入多选集合（≥2 张时区底出现集合出口条）。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl MockPanel {
     /// 表行的状态点（六态：三档落库 + 三档生成）。
@@ -98,8 +98,7 @@ impl MockPanel {
                             panel.toggle_pick_table(id);
                             cx.notify();
                         });
-                    },
-                ),
+                    }),
             );
 
             card = card

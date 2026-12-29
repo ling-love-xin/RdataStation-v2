@@ -99,9 +99,7 @@ async fn mysql_native_rows_reach_the_temp_table() {
         eprintln!("⏭️  未设 RDS_TEST_MYSQL_URL，跳过");
         return;
     };
-    let db = MySqlNativeDatabase::new(&url)
-        .await
-        .expect("连接 MySQL");
+    let db = MySqlNativeDatabase::new(&url).await.expect("连接 MySQL");
     probe(&db, "MySQL（官方原生驱动）").await;
 }
 

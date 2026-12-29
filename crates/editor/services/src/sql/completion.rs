@@ -139,7 +139,13 @@ impl CatalogCache {
     }
 
     /// 写回一次载入结果（代际不符即丢弃）
-    pub fn commit(&mut self, conn_id: &str, generation: u64, catalog: Catalog, now_ms: i64) -> Commit {
+    pub fn commit(
+        &mut self,
+        conn_id: &str,
+        generation: u64,
+        catalog: Catalog,
+        now_ms: i64,
+    ) -> Commit {
         match self.in_flight.get(conn_id) {
             Some(current) if *current == generation => {
                 self.in_flight.remove(conn_id);
@@ -209,7 +215,11 @@ impl CatalogCache {
 /// `needs_secret()` 为真时取对象名的**最后一段**，否则保留原限定名。
 ///
 /// 返回是否并入（源目录还没载好 → 不并，`false`——不拿半份数据冒充全量）。
-pub fn merge_mounted(target: &mut Catalog, mounted: &MountedSource, source: Option<&Catalog>) -> bool {
+pub fn merge_mounted(
+    target: &mut Catalog,
+    mounted: &MountedSource,
+    source: Option<&Catalog>,
+) -> bool {
     let Some(source) = source else {
         return false;
     };
@@ -227,7 +237,9 @@ pub fn merge_mounted(target: &mut Catalog, mounted: &MountedSource, source: Opti
         } else {
             object.qualified()
         };
-        target.objects.push(TableMeta::new(None, format!("{alias}.{tail}")));
+        target
+            .objects
+            .push(TableMeta::new(None, format!("{alias}.{tail}")));
     }
     for (key, columns) in &source.columns {
         target
@@ -698,7 +710,9 @@ mod tests {
 
     fn catalog() -> Catalog {
         let mut catalog = Catalog::new();
-        catalog.objects.push(TableMeta::new(Some("public"), "orders"));
+        catalog
+            .objects
+            .push(TableMeta::new(Some("public"), "orders"));
         catalog
             .objects
             .push(TableMeta::new(Some("public"), "order_items"));

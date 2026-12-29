@@ -91,10 +91,7 @@ impl FakeGateway {
 
 impl SqlGateway for FakeGateway {
     fn query(&self, conn_id: &str, sql: &str) -> Result<TableData, ContractError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(format!("{conn_id}:{sql}"));
+        self.calls.lock().unwrap().push(format!("{conn_id}:{sql}"));
         if let Some(message) = self.fail_with {
             return Err(ContractError::new(message));
         }
@@ -122,10 +119,7 @@ impl SqlGateway for FakeGateway {
     }
 
     fn rollback(&self, conn_id: &str, _owner: &str) -> Result<(), ContractError> {
-        self.tx
-            .lock()
-            .unwrap()
-            .push(format!("rollback:{conn_id}"));
+        self.tx.lock().unwrap().push(format!("rollback:{conn_id}"));
         Ok(())
     }
 
@@ -278,10 +272,7 @@ fn connection(id: &str) -> ExecTarget {
     ExecTarget::Connection(ConnRef::new(id))
 }
 
-fn executor(
-    gateway: Arc<FakeGateway>,
-    channel: ExecChannel,
-) -> ConnectionExecutor {
+fn executor(gateway: Arc<FakeGateway>, channel: ExecChannel) -> ConnectionExecutor {
     ConnectionExecutor::new(gateway, channel)
 }
 
@@ -293,16 +284,16 @@ fn successful_run_produces_a_table_envelope_with_elapsed() {
     let executor = executor(gateway.clone(), ExecChannel::Source);
     assert_eq!(executor.kind(), BackendKind::Connection);
 
-    let envelope = block_on(run(&executor, request("doc-1", "h-1", connection("c1"), "SELECT 1")))
-        .expect("源库档读语句应放行");
+    let envelope = block_on(run(
+        &executor,
+        request("doc-1", "h-1", connection("c1"), "SELECT 1"),
+    ))
+    .expect("源库档读语句应放行");
 
     assert_eq!(envelope.document().as_str(), "doc-1");
     assert_eq!(envelope.handle(), "h-1");
     assert!(envelope.elapsed_ms().is_some());
-    assert_eq!(
-        envelope.kind(),
-        editor_model::result::ResultKind::Table
-    );
+    assert_eq!(envelope.kind(), editor_model::result::ResultKind::Table);
     match envelope.outcome() {
         Outcome::Table(table) => {
             assert_eq!(table.row_count(), 1);
@@ -323,12 +314,7 @@ fn local_channels_pass_write_statements_to_the_analysis_port() {
 
     let envelope = block_on(run(
         &executor,
-        request(
-            "doc-1",
-            "h-1",
-            connection("c1"),
-            "INSERT INTO t VALUES (1)",
-        ),
+        request("doc-1", "h-1", connection("c1"), "INSERT INTO t VALUES (1)"),
     ))
     .expect("分析档不再由编辑器前置拒绝写语句");
 
@@ -354,11 +340,7 @@ impl SqlGateway for DmlGateway {
         Ok(TableData::new(Vec::new(), Vec::new(), false).unwrap())
     }
 
-    fn query_with_meta(
-        &self,
-        conn_id: &str,
-        sql: &str,
-    ) -> Result<QueryOutcome, ContractError> {
+    fn query_with_meta(&self, conn_id: &str, sql: &str) -> Result<QueryOutcome, ContractError> {
         let _ = (conn_id, sql);
         Ok(QueryOutcome {
             table: TableData::new(Vec::new(), Vec::new(), false).unwrap(),
@@ -371,8 +353,10 @@ impl SqlGateway for DmlGateway {
 
 #[test]
 fn zero_column_write_outcomes_become_messages_not_empty_grids() {
-    let write_executor =
-        ConnectionExecutor::new(Arc::new(DmlGateway { affected: Some(3) }), ExecChannel::Source);
+    let write_executor = ConnectionExecutor::new(
+        Arc::new(DmlGateway { affected: Some(3) }),
+        ExecChannel::Source,
+    );
 
     let envelope = block_on(run(
         &write_executor,
@@ -481,17 +465,23 @@ fn non_connection_target_and_empty_code_are_refused() {
     let executor = executor(gateway, ExecChannel::Source);
 
     // 内核目标不该进连接后端
-    let error = block_on(run(&executor, request(
-        "doc-1",
-        "h-1",
-        ExecTarget::Kernel(editor_model::ids::KernelRef::new("k1")),
-        "SELECT 1",
-    )))
+    let error = block_on(run(
+        &executor,
+        request(
+            "doc-1",
+            "h-1",
+            ExecTarget::Kernel(editor_model::ids::KernelRef::new("k1")),
+            "SELECT 1",
+        ),
+    ))
     .unwrap_err();
     assert!(error.message().contains("连接目标"));
 
-    let error = block_on(run(&executor, request("doc-1", "h-1", connection("c1"), "   ")))
-        .unwrap_err();
+    let error = block_on(run(
+        &executor,
+        request("doc-1", "h-1", connection("c1"), "   "),
+    ))
+    .unwrap_err();
     assert!(error.message().contains("没有可执行内容"));
 }
 
@@ -501,12 +491,16 @@ fn check_no_longer_gates_statement_types_on_local_channels() {
     let gateway = FakeGateway::ok();
     let executor = executor(gateway.clone(), ExecChannel::Federated);
 
-    assert!(executor
-        .check(&request("doc-1", "h-1", connection("c1"), "SELECT 1"))
-        .is_ok());
-    assert!(executor
-        .check(&request("doc-1", "h-1", connection("c1"), "DELETE FROM t"))
-        .is_ok());
+    assert!(
+        executor
+            .check(&request("doc-1", "h-1", connection("c1"), "SELECT 1"))
+            .is_ok()
+    );
+    assert!(
+        executor
+            .check(&request("doc-1", "h-1", connection("c1"), "DELETE FROM t"))
+            .is_ok()
+    );
     assert!(gateway.calls().is_empty(), "check 不执行 SQL");
 }
 
@@ -515,8 +509,11 @@ fn gateway_failure_becomes_an_error_outcome_not_a_backend_error() {
     let gateway = FakeGateway::failing("表不存在");
     let executor = executor(gateway.clone(), ExecChannel::Source);
 
-    let envelope = block_on(run(&executor, request("doc-1", "h-1", connection("c1"), "SELECT * FROM t")))
-        .expect("驱动报错不是后端失败，信封照常交出");
+    let envelope = block_on(run(
+        &executor,
+        request("doc-1", "h-1", connection("c1"), "SELECT * FROM t"),
+    ))
+    .expect("驱动报错不是后端失败，信封照常交出");
 
     assert_eq!(envelope.kind(), editor_model::result::ResultKind::Error);
     assert_eq!(envelope.outcome().summary(), "表不存在");
@@ -547,8 +544,11 @@ fn channel_is_reported_verbatim() {
 fn envelope_keeps_handle_and_document_of_the_request() {
     let gateway = FakeGateway::ok();
     let executor = executor(gateway, ExecChannel::Source);
-    let envelope: Envelope =
-        block_on(run(&executor, request("doc-A", "h-9", connection("c1"), "SELECT 1"))).unwrap();
+    let envelope: Envelope = block_on(run(
+        &executor,
+        request("doc-A", "h-9", connection("c1"), "SELECT 1"),
+    ))
+    .unwrap();
     assert_eq!(envelope.document().as_str(), "doc-A");
     assert_eq!(envelope.handle(), "h-9");
 }
@@ -565,7 +565,10 @@ fn the_envelope_carries_the_meta_the_result_panel_reads() {
     .expect("跑得通");
 
     let meta = envelope.meta();
-    assert_eq!(meta.sql, " SELECT 1 ", "SQL 原样带回（标签显示的就是跑的那句）");
+    assert_eq!(
+        meta.sql, " SELECT 1 ",
+        "SQL 原样带回（标签显示的就是跑的那句）"
+    );
     assert_eq!(
         meta.connection.as_deref(),
         Some("c1"),
@@ -598,14 +601,13 @@ impl SqlGateway for MetaGateway {
         conn_id: &str,
         sql: &str,
     ) -> Result<rds_editor_services::sql::executor::QueryOutcome, ContractError> {
-        self.query(conn_id, sql).map(|table| {
-            rds_editor_services::sql::executor::QueryOutcome {
+        self.query(conn_id, sql)
+            .map(|table| rds_editor_services::sql::executor::QueryOutcome {
                 table,
                 affected_rows: Some(3),
                 audit: Some("已记入审计 · prod".to_string()),
                 spill: None,
-            }
-        })
+            })
     }
 }
 
@@ -665,9 +667,11 @@ fn a_user_cancellation_is_a_cancelled_outcome_not_an_error() {
 fn a_truncated_table_flips_has_more() {
     let gateway = FakeGateway::ok_truncated();
     let executor = executor(gateway, ExecChannel::Source);
-    let envelope =
-        block_on(run(&executor, request("doc-A", "h-9", connection("c1"), "SELECT * FROM t")))
-            .expect("跑得通");
+    let envelope = block_on(run(
+        &executor,
+        request("doc-A", "h-9", connection("c1"), "SELECT * FROM t"),
+    ))
+    .expect("跑得通");
     assert!(
         envelope.meta().has_more,
         "表被截断时结果区必须知道还有下一段"
@@ -678,16 +682,17 @@ fn a_truncated_table_flips_has_more() {
 fn a_failed_query_still_says_which_sql_and_connection_it_was() {
     let gateway = FakeGateway::failing("表不存在");
     let executor = executor(gateway, ExecChannel::Federated);
-    let envelope =
-        block_on(run(&executor, request("doc-A", "h-9", connection("c1"), "SELECT * FROM t")))
-            .expect("驱动报错不是后端失败");
+    let envelope = block_on(run(
+        &executor,
+        request("doc-A", "h-9", connection("c1"), "SELECT * FROM t"),
+    ))
+    .expect("驱动报错不是后端失败");
 
     let meta = envelope.meta();
     assert_eq!(meta.sql, "SELECT * FROM t", "失败也得说明是哪句");
     assert_eq!(meta.connection.as_deref(), Some("c1"));
     assert!(!meta.has_more);
 }
-
 
 // ---- M7-2：原子写回（整段一个事务） ----------------------------------------------------------
 
@@ -698,7 +703,13 @@ fn an_atomic_request_commits_the_whole_batch() {
     let executor = executor(gateway.clone(), ExecChannel::Source);
     let envelope = block_on(run(
         &executor,
-        request("doc-1", "h-1", connection("c1"), "INSERT INTO t VALUES (1);").with_atomic(true),
+        request(
+            "doc-1",
+            "h-1",
+            connection("c1"),
+            "INSERT INTO t VALUES (1);",
+        )
+        .with_atomic(true),
     ))
     .expect("原子写回成功应照常交信封");
 
@@ -708,7 +719,10 @@ fn an_atomic_request_commits_the_whole_batch() {
         vec!["begin:c1".to_string(), "commit:c1".to_string()],
         "成功路径必须先开事务再提交"
     );
-    assert_eq!(gateway.calls(), vec!["c1:INSERT INTO t VALUES (1);".to_string()]);
+    assert_eq!(
+        gateway.calls(),
+        vec!["c1:INSERT INTO t VALUES (1);".to_string()]
+    );
 }
 
 /// 失败路径：`begin` → 执行报错 → `rollback`；错误里要写明"已回滚"，不能只说失败。
@@ -718,7 +732,13 @@ fn a_failed_atomic_request_rolls_the_batch_back() {
     let executor = executor(gateway.clone(), ExecChannel::Source);
     let envelope = block_on(run(
         &executor,
-        request("doc-1", "h-1", connection("c1"), "INSERT INTO t VALUES (1);").with_atomic(true),
+        request(
+            "doc-1",
+            "h-1",
+            connection("c1"),
+            "INSERT INTO t VALUES (1);",
+        )
+        .with_atomic(true),
     ))
     .expect("驱动报错不是后端失败");
 
@@ -766,10 +786,7 @@ fn a_bound_atomic_batch_runs_statement_by_statement() {
     .expect("绑定批成功应照常交信封");
 
     // 绑定批是 DML：零列结果转消息（影响行数累计为 2），不造假网格
-    assert_eq!(
-        envelope.kind(),
-        editor_model::result::ResultKind::Message
-    );
+    assert_eq!(envelope.kind(), editor_model::result::ResultKind::Message);
     assert_eq!(envelope.meta().affected_rows, Some(2));
     assert_eq!(
         gateway.calls(),
@@ -830,6 +847,9 @@ fn a_failed_bound_batch_rolls_the_whole_batch_back() {
 fn a_plain_request_never_touches_transactions() {
     let gateway = FakeGateway::ok();
     let executor = executor(gateway.clone(), ExecChannel::Source);
-    let _ = block_on(run(&executor, request("doc-1", "h-1", connection("c1"), "SELECT 1")));
+    let _ = block_on(run(
+        &executor,
+        request("doc-1", "h-1", connection("c1"), "SELECT 1"),
+    ));
     assert!(gateway.tx().is_empty(), "普通查询不该开事务");
 }

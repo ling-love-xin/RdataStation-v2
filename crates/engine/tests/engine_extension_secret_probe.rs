@@ -49,7 +49,9 @@ fn configure_engine(conn: &duckdb::Connection, project: &Path) {
 
 fn secret_rows(conn: &duckdb::Connection) -> Vec<(String, String, bool, String)> {
     let mut stmt = conn
-        .prepare("SELECT name, type, persistent, storage FROM duckdb_secrets() ORDER BY name, storage")
+        .prepare(
+            "SELECT name, type, persistent, storage FROM duckdb_secrets() ORDER BY name, storage",
+        )
         .expect("准备 duckdb_secrets()");
     let rows = stmt
         .query_map([], |row| {
@@ -80,7 +82,10 @@ fn files_in(dir: &Path) -> Vec<String> {
 fn engine_scope_extends_and_persists_secrets() {
     let ext_dir = repo_extensions_dir();
     if !ext_dir.is_dir() {
-        eprintln!("⏭️ {} 不存在，跳过（本机没有预置扩展字节）", ext_dir.display());
+        eprintln!(
+            "⏭️ {} 不存在，跳过（本机没有预置扩展字节）",
+            ext_dir.display()
+        );
         return;
     }
     // SAFETY: 本进程内唯一设置点（用例串行）
@@ -93,7 +98,8 @@ fn engine_scope_extends_and_persists_secrets() {
     let secrets_dir = project.join(".RSmeta").join("secrets").join("engine");
 
     let conn = duckdb::Connection::open(&db).expect("打开项目库");
-    conn.execute_batch("ATTACH ':memory:' AS memory").expect("附加内存库");
+    conn.execute_batch("ATTACH ':memory:' AS memory")
+        .expect("附加内存库");
     configure_engine(&conn, &project);
 
     // 事实 1：扩展目录 = 仓库 third_party（`LOAD` 的解析根）
@@ -116,7 +122,10 @@ fn engine_scope_extends_and_persists_secrets() {
             |row| row.get(0),
         )
         .expect("读 autoload_known_extensions");
-    assert!(!autoload, "引擎作用域必须关掉自动加载，否则一条 LOAD 就能绕过 policy");
+    assert!(
+        !autoload,
+        "引擎作用域必须关掉自动加载，否则一条 LOAD 就能绕过 policy"
+    );
 
     // 事实 3：`LOAD <name>` 能从 third_party 真的加载（缺字节时跳过余下断言）
     if let Err(error) = conn.execute_batch("LOAD postgres_scanner") {

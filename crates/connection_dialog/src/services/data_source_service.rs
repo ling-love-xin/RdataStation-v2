@@ -176,9 +176,7 @@ impl DataSourceService {
         conn_id: &str,
     ) -> bool {
         match self.secret_dir.as_deref() {
-            Some(dir) => {
-                super::secret_integration::remove_connection_secret_in_dir(dir, conn_id)
-            }
+            Some(dir) => super::secret_integration::remove_connection_secret_in_dir(dir, conn_id),
             None => super::secret_integration::remove_connection_secret_at(scope, conn_id),
         }
     }
@@ -208,7 +206,7 @@ impl DataSourceService {
     ) -> Result<Vec<engine::persistence::driver_operation_store::DriverOperationRow>, CoreError>
     {
         const DECLARE_ROWS: usize = 300;
-        use engine::persistence::driver_operation_store::{list_operations, DriverOperationFilter};
+        use engine::persistence::driver_operation_store::{DriverOperationFilter, list_operations};
 
         let conn = self.global_db.sqlite_pool().acquire().await?;
         let conn_ref = conn.inner()?;
@@ -276,41 +274,42 @@ impl DataSourceService {
         // 展示两份等于同一个档案出现两次）。
         let mut nodes: Vec<NetworkConfig> = Vec::new();
         if let Ok(pool_conn) = self.global_db.sqlite_pool().acquire().await
-            && let Ok(conn) = pool_conn.inner() {
-                use engine::persistence::network_two_layer as tl;
-                if let Ok(resources) = tl::list_resources(conn, None) {
-                    for r in resources {
-                        nodes.push(NetworkConfig {
-                            id: r.id,
-                            name: Some(r.name),
-                            network_type: network_type_of_kind(&r.kind).to_string(),
-                            config: String::new(),
-                            auth_config_id: r.auth_config_id,
-                            origin: r.origin,
-                            source_id: r.source_id,
-                            snapshot_at: r.snapshot_at,
-                            created_at: r.created_at,
-                            updated_at: r.updated_at,
-                        });
-                    }
-                }
-                if let Ok(chains) = tl::list_chains(conn) {
-                    for c in chains {
-                        nodes.push(NetworkConfig {
-                            id: c.id,
-                            name: Some(c.name),
-                            network_type: "chain".to_string(),
-                            config: String::new(),
-                            auth_config_id: None,
-                            origin: c.origin,
-                            source_id: c.source_id,
-                            snapshot_at: c.snapshot_at,
-                            created_at: c.created_at,
-                            updated_at: c.updated_at,
-                        });
-                    }
+            && let Ok(conn) = pool_conn.inner()
+        {
+            use engine::persistence::network_two_layer as tl;
+            if let Ok(resources) = tl::list_resources(conn, None) {
+                for r in resources {
+                    nodes.push(NetworkConfig {
+                        id: r.id,
+                        name: Some(r.name),
+                        network_type: network_type_of_kind(&r.kind).to_string(),
+                        config: String::new(),
+                        auth_config_id: r.auth_config_id,
+                        origin: r.origin,
+                        source_id: r.source_id,
+                        snapshot_at: r.snapshot_at,
+                        created_at: r.created_at,
+                        updated_at: r.updated_at,
+                    });
                 }
             }
+            if let Ok(chains) = tl::list_chains(conn) {
+                for c in chains {
+                    nodes.push(NetworkConfig {
+                        id: c.id,
+                        name: Some(c.name),
+                        network_type: "chain".to_string(),
+                        config: String::new(),
+                        auth_config_id: None,
+                        origin: c.origin,
+                        source_id: c.source_id,
+                        snapshot_at: c.snapshot_at,
+                        created_at: c.created_at,
+                        updated_at: c.updated_at,
+                    });
+                }
+            }
+        }
         let node_ids: Vec<String> = nodes.iter().map(|n| n.id.clone()).collect();
         let mut list = self.global_db.list_network_configs(None).await?;
         list.retain(|n| !node_ids.contains(&n.id));
@@ -373,17 +372,18 @@ impl DataSourceService {
         name: &str,
     ) -> Result<Option<(String, String)>, CoreError> {
         if let Ok(pool_conn) = self.global_db.sqlite_pool().acquire().await
-            && let Ok(conn) = pool_conn.inner() {
-                use engine::persistence::network_two_layer as tl;
-                if let Ok(Some(chain)) = tl::chain_by_name(conn, name) {
-                    let cfg = tl::expand_chain_config(conn, &chain.id)?
-                        .unwrap_or_else(|| "[]".to_string());
-                    return Ok(Some(("chain".to_string(), cfg)));
-                }
-                if let Ok(Some(r)) = tl::resource_by_name(conn, name) {
-                    return Ok(Some((network_type_of_kind(&r.kind).to_string(), r.props)));
-                }
+            && let Ok(conn) = pool_conn.inner()
+        {
+            use engine::persistence::network_two_layer as tl;
+            if let Ok(Some(chain)) = tl::chain_by_name(conn, name) {
+                let cfg =
+                    tl::expand_chain_config(conn, &chain.id)?.unwrap_or_else(|| "[]".to_string());
+                return Ok(Some(("chain".to_string(), cfg)));
             }
+            if let Ok(Some(r)) = tl::resource_by_name(conn, name) {
+                return Ok(Some((network_type_of_kind(&r.kind).to_string(), r.props)));
+            }
+        }
         let items = self.global_db.list_network_configs(None).await?;
         let Some(id) = items
             .iter()
@@ -402,15 +402,16 @@ impl DataSourceService {
     /// 按名称找两层节点的 id（删除守卫要 id；资源 / 链 / 旧表同名行都查）。
     pub async fn network_node_id_by_name(&self, name: &str) -> Result<Option<String>, CoreError> {
         if let Ok(pool_conn) = self.global_db.sqlite_pool().acquire().await
-            && let Ok(conn) = pool_conn.inner() {
-                use engine::persistence::network_two_layer as tl;
-                if let Ok(Some(chain)) = tl::chain_by_name(conn, name) {
-                    return Ok(Some(chain.id));
-                }
-                if let Ok(Some(r)) = tl::resource_by_name(conn, name) {
-                    return Ok(Some(r.id));
-                }
+            && let Ok(conn) = pool_conn.inner()
+        {
+            use engine::persistence::network_two_layer as tl;
+            if let Ok(Some(chain)) = tl::chain_by_name(conn, name) {
+                return Ok(Some(chain.id));
             }
+            if let Ok(Some(r)) = tl::resource_by_name(conn, name) {
+                return Ok(Some(r.id));
+            }
+        }
         Ok(self
             .global_db
             .list_network_configs(None)
@@ -565,9 +566,10 @@ impl DataSourceService {
                 match field {
                     ReferenceField::AuthConfig => {
                         if let Some(id) = c.auth_config_id.as_deref()
-                            && let Some(entry) = map.get_mut(id) {
-                                entry.global += 1;
-                            }
+                            && let Some(entry) = map.get_mut(id)
+                        {
+                            entry.global += 1;
+                        }
                     }
                     // 决策 #136：只认有序 `network_refs`（旧单值列不再参与建链，也不再计数）。
                     ReferenceField::NetworkConfig => {
@@ -579,9 +581,10 @@ impl DataSourceService {
                     }
                     ReferenceField::Environment => {
                         if let Some(id) = c.environment_id.as_deref()
-                            && let Some(entry) = map.get_mut(id) {
-                                entry.global += 1;
-                            }
+                            && let Some(entry) = map.get_mut(id)
+                        {
+                            entry.global += 1;
+                        }
                     }
                 }
             }
@@ -592,15 +595,16 @@ impl DataSourceService {
             use engine::persistence::network_two_layer as tl;
             if let Ok(pool_conn) = self.global_db.sqlite_pool().acquire().await
                 && let Ok(conn) = pool_conn.inner()
-                    && let Ok(chains) = tl::list_chains(conn) {
-                        for c in chains {
-                            for hop in tl::chain_hop_ids(&c) {
-                                if let Some(entry) = map.get_mut(&hop) {
-                                    entry.global += 1;
-                                }
-                            }
+                && let Ok(chains) = tl::list_chains(conn)
+            {
+                for c in chains {
+                    for hop in tl::chain_hop_ids(&c) {
+                        if let Some(entry) = map.get_mut(&hop) {
+                            entry.global += 1;
                         }
                     }
+                }
+            }
         }
 
         // 项目侧：当前打开项目 + **名册里的其它项目**（#33：删除守卫不再漏掉已关闭项目；
@@ -640,9 +644,10 @@ impl DataSourceService {
                 match field {
                     ReferenceField::AuthConfig => {
                         if let Some(id) = c.auth_config_id.as_deref()
-                            && map.contains_key(id) {
-                                hit_ids.push(id.to_string());
-                            }
+                            && map.contains_key(id)
+                        {
+                            hit_ids.push(id.to_string());
+                        }
                     }
                     // 决策 #136：一条连接可引用多个节点，逐行计数（停用行也计数——
                     // 删除档案仍会改变该连接的行为）。
@@ -655,9 +660,10 @@ impl DataSourceService {
                     }
                     ReferenceField::Environment => {
                         if let Some(id) = c.environment_id.as_deref()
-                            && map.contains_key(id) {
-                                hit_ids.push(id.to_string());
-                            }
+                            && map.contains_key(id)
+                        {
+                            hit_ids.push(id.to_string());
+                        }
                     }
                 }
             }
@@ -984,12 +990,8 @@ impl DataSourceService {
         // 项目侧：P_ 本地连接（GP_ 快照已退役，项目侧不再保存全局副本）。
         if let Some((path, store)) = project_store {
             let pid = id_prefix::generate_pid("conn");
-            let proj = project_connection_from_input(
-                &pid,
-                input,
-                &url,
-                std::path::Path::new(&path),
-            )?;
+            let proj =
+                project_connection_from_input(&pid, input, &url, std::path::Path::new(&path))?;
             store.create_connection(&proj).await?;
             sync_connection_tags(self.global_db, &pid, input.tags.as_deref(), Some(&path));
             // Secret 联动（项目侧补齐）：只按能力门控——有对应扩展才注册，
@@ -1037,12 +1039,8 @@ impl DataSourceService {
             };
             ensure_project_root(path)?;
             let store = open_project_store(path).await?;
-            let proj = project_connection_from_input(
-                conn_id,
-                input,
-                &url,
-                std::path::Path::new(path),
-            )?;
+            let proj =
+                project_connection_from_input(conn_id, input, &url, std::path::Path::new(path))?;
             store.update_connection(&proj).await?;
             sync_connection_tags(self.global_db, conn_id, input.tags.as_deref(), Some(path));
             // Secret 联动（项目侧）：只按能力门控——有对应扩展就注册；作用域为项目。
@@ -1409,9 +1407,7 @@ impl DataSourceService {
             .map_err(|e| CoreError::common(shared::error::CommonError::General(e)))?;
         let password = match ds.password_encrypted.as_deref() {
             Some(enc) if !enc.is_empty() => Some(match secret_root {
-                Some(root) => {
-                    shared::project_vault::decrypt_for_project(root, enc)?.plaintext
-                }
+                Some(root) => shared::project_vault::decrypt_for_project(root, enc)?.plaintext,
                 None => shared::crypto::decrypt_password(enc)?,
             }),
             _ => None,
@@ -2006,10 +2002,7 @@ mod tests {
         }
 
         let before = service.chain_hop_ids("C_hop_order").await.expect("read");
-        assert_eq!(
-            before,
-            vec!["NR_hop_a".to_string(), "NR_hop_b".to_string()]
-        );
+        assert_eq!(before, vec!["NR_hop_a".to_string(), "NR_hop_b".to_string()]);
 
         service
             .set_chain_hops(
@@ -2022,10 +2015,12 @@ mod tests {
         assert_eq!(after, vec!["NR_hop_b".to_string(), "NR_hop_a".to_string()]);
 
         // 链不存在 → Err，不新建。
-        assert!(service
-            .set_chain_hops("C_missing_hop", &["NR_hop_a".to_string()])
-            .await
-            .is_err());
+        assert!(
+            service
+                .set_chain_hops("C_missing_hop", &["NR_hop_a".to_string()])
+                .await
+                .is_err()
+        );
     }
 
     /// 刀 4（决策 #136）：删除守卫只认有序 `network_refs`——每行各计 1，
@@ -2043,12 +2038,11 @@ mod tests {
                 .unwrap_or(0)
         ));
         std::fs::create_dir_all(&dir).expect("mkdir temp");
-        let manager: &'static GlobalDatabaseManager =
-            Box::leak(Box::new(
-                GlobalDatabaseManager::new(dir.join("global.db"), 2)
-                    .await
-                    .expect("init global db"),
-            ));
+        let manager: &'static GlobalDatabaseManager = Box::leak(Box::new(
+            GlobalDatabaseManager::new(dir.join("global.db"), 2)
+                .await
+                .expect("init global db"),
+        ));
         let service = DataSourceService::new(manager);
 
         const NODE: &str = "C_refs_count_node";

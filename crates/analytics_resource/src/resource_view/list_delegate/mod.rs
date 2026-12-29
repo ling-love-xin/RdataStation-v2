@@ -139,7 +139,6 @@ impl ArchiveListDelegate {
     }
 }
 
-
 impl ListDelegate for ArchiveListDelegate {
     type Item = ListItem;
 
@@ -168,7 +167,7 @@ impl ListDelegate for ArchiveListDelegate {
             ));
         }
         let row = self.row_at(ix)?.clone();
-        // 全局行（§13）：本体在全局 DuckDB / 全局登记，项目侧动作一律不可用。
+        // 全局行（§13）：本体在全局 CAS / 全局登记，项目侧动作一律不可用。
         let is_global = row.scope == crate::model::RowScope::Global;
         let multi_count = self.multi_ids.len();
         let multi_selected = self.multi_selected(&row.id);
@@ -211,7 +210,9 @@ impl ListDelegate for ArchiveListDelegate {
         let ctx = open_detail
             .as_ref()
             .map(|detail| detail.action_context(read_only, multi_count))
-            .unwrap_or_else(|| ActionContext::from_row(row.scope, row.status, read_only, multi_count));
+            .unwrap_or_else(|| {
+                ActionContext::from_row(row.scope, row.status, read_only, multi_count)
+            });
         // 逐项判据（变量名带 `_row` 后缀：避免遮蔽同名判定函数，下面还有调用）。
         let can_open_row = can_open(&ctx);
         // 「查看统计」按种类判（`can_view_stats` 要本体路径与连接信息，比只判状态细）。
@@ -269,9 +270,10 @@ impl ListDelegate for ArchiveListDelegate {
                 let id = click_id.clone();
                 let _ = panel.update(cx, |panel, cx| panel.handle_row_click(&id, click, cx));
                 if click == RowClick::Open
-                    && let Some(detail) = click_detail.as_ref() {
-                        host.request_open(detail, window, cx);
-                    }
+                    && let Some(detail) = click_detail.as_ref()
+                {
+                    host.request_open(detail, window, cx);
+                }
             }
         };
 

@@ -1,6 +1,6 @@
 # 资产库 / 分析存档模块 · 使用手册（M6）
 
-> ⚠️ **阶段快照（2026-11-12 回写）**：本文记录当时的设计与进度，正文里的测试数、迁移编号、待办状态**已过时**（027 / 028 / 029 已被时间线 / 语义 / 谱系占用，A6 顺延 030）。当前实现以 `crates/analytics_resource/README.md` 与 `D:\RdataStation\RDS\M6-终审问题清单-2026-11-12.md` 为准。
+> ⚠️ **历史快照（原文 2026-11-12）**：本文记录当时的设计与进度，正文里的测试数、迁移编号、待办状态**已过时**。现状以实现文档 [`table-asset-snapshot-design.md`](table-asset-snapshot-design.md)（11-27 定稿，含 12-10 parquet 修订）、[`file-asset-cas-design.md`](file-asset-cas-design.md)（11-27 定稿）与 [`crates/analytics_resource/README.md`](../../../crates/analytics_resource/README.md) 为准；原文引用的 `M6-终审问题清单-2026-11-12.md` 已不存在。
 
 
 > 读者：产品 / 测试 / 使用者。设计理念与原理见 `analytics-resource-architecture.md`；

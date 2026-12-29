@@ -1,7 +1,7 @@
 // 责任: Quick Open 匹配纯逻辑的 L1 单测（查询解析 / 档位 / 排序稳定性 / 高亮区间 / 截断）。
 
 use rds_editor_model::lang::quick_open::{
-    apply_mode, match_span, rank_candidate, rank_candidates, Candidate, QuickMode, Query, Tier,
+    Candidate, Query, QuickMode, Tier, apply_mode, match_span, rank_candidate, rank_candidates,
 };
 
 const COMMANDS: &str = "命令";
@@ -46,12 +46,31 @@ fn tiers_are_ordered_exact_prefix_wordstart_substring() {
     let word_start = candidate("order_items");
     let substring = candidate("myitemsx");
 
-    let results = rank_candidates(&[substring.clone(), word_start.clone(), prefix.clone(), exact.clone()], &Query::parse(needle), 0);
+    let results = rank_candidates(
+        &[
+            substring.clone(),
+            word_start.clone(),
+            prefix.clone(),
+            exact.clone(),
+        ],
+        &Query::parse(needle),
+        0,
+    );
     let tiers: Vec<Tier> = results.hits().iter().map(|hit| hit.tier()).collect();
-    assert_eq!(tiers, vec![Tier::Exact, Tier::Prefix, Tier::WordStart, Tier::Substring]);
+    assert_eq!(
+        tiers,
+        vec![Tier::Exact, Tier::Prefix, Tier::WordStart, Tier::Substring]
+    );
 
-    assert_eq!(rank_candidate(&candidate("orderItems"), needle).map(|r| r.tier()), Some(Tier::WordStart), "小驼峰边界也算词首");
-    assert_eq!(rank_candidate(&substring, needle).map(|r| r.tier()), Some(Tier::Substring));
+    assert_eq!(
+        rank_candidate(&candidate("orderItems"), needle).map(|r| r.tier()),
+        Some(Tier::WordStart),
+        "小驼峰边界也算词首"
+    );
+    assert_eq!(
+        rank_candidate(&substring, needle).map(|r| r.tier()),
+        Some(Tier::Substring)
+    );
 }
 
 #[test]
@@ -120,11 +139,19 @@ fn ordering_is_a_total_order_and_stable_across_runs() {
         candidate("tail"),
     ];
     let first = rank_candidates(&rows, &Query::parse("tail"), 0);
-    let second = rank_candidates(&rows.iter().rev().cloned().collect::<Vec<_>>(), &Query::parse("tail"), 0);
+    let second = rank_candidates(
+        &rows.iter().rev().cloned().collect::<Vec<_>>(),
+        &Query::parse("tail"),
+        0,
+    );
     let keys_first: Vec<&str> = first.hits().iter().map(|hit| hit.key()).collect();
     let keys_second: Vec<&str> = second.hits().iter().map(|hit| hit.key()).collect();
     assert_eq!(keys_first, keys_second, "输入顺序不同、结果顺序必须一致");
-    assert_eq!(keys_first.first().copied(), Some("k:tail"), "同档内短标题优先");
+    assert_eq!(
+        keys_first.first().copied(),
+        Some("k:tail"),
+        "同档内短标题优先"
+    );
 }
 
 #[test]
@@ -134,7 +161,11 @@ fn earlier_span_wins_inside_the_same_tier() {
     let late = candidate("xyz_id");
     let results = rank_candidates(&[late.clone(), early.clone()], &Query::parse(needle), 0);
     let keys: Vec<&str> = results.hits().iter().map(|hit| hit.key()).collect();
-    assert_eq!(keys, vec!["k:id_extra_long_name", "k:xyz_id"], "前缀档压过子串档");
+    assert_eq!(
+        keys,
+        vec!["k:id_extra_long_name", "k:xyz_id"],
+        "前缀档压过子串档"
+    );
 }
 
 #[test]

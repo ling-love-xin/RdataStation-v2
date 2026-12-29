@@ -127,7 +127,7 @@ impl GlobalInstanceStore {
         })
     }
 
-    /// 分发（全局 → 项目）：读全局登记 + 全局 DuckDB 表，落到当前项目库。
+    /// 分发（全局 → 项目）：读全局登记 + 全局快照（表型 parquet 快照 / 文件型 CAS 对象），落到当前项目库。
     ///
     /// 语义（§13.6）：跨项目唯一法定路径 = 项目 → 全局 → 项目，项目 ↔ 项目禁止直传。
     /// 形态判定：全局行 `file_rel_path` 非空 → 脚本内容表，分发**重建为文件**
@@ -215,8 +215,8 @@ impl GlobalInstanceStore {
             == Some(crate::store::table_asset::SnapshotStorage::PARQUET_SCHEMA);
         if !(is_file && manifest_id.is_some()) {
             // 表形态属 `rds_global` 当存储容器的存量时代：catalog 已退役，判"已被清理"。
-            let exists = is_parquet
-                && crate::table_asset::parquet::system_table_cas()?.has(&source_table);
+            let exists =
+                is_parquet && crate::table_asset::parquet::system_table_cas()?.has(&source_table);
             if !exists {
                 return Err(InstanceOpError::Core(CoreError::common(
                     CommonError::General(format!(
@@ -283,7 +283,7 @@ impl GlobalInstanceStore {
                 .await
                 .map_err(InstanceOpError::Core)?;
             let content_hash = global_hash.clone().unwrap_or(manifest.content_hash);
-            
+
             match self
                 .register_project_file(
                     project,
@@ -300,17 +300,20 @@ impl GlobalInstanceStore {
                 Err(error) => {
                     // 本体已经从全局 CAS 物化到 `resources/`：登记失败必须把这份
                     // 无主文件收掉，否则项目里会留下“文件在、资产不在”的残留。
-                    let dest = store
-                        .resolve(rel)
-                        .unwrap_or_else(|_| project_root.join(crate::payload::RESOURCES_DIR_NAME).join(rel));
+                    let dest = store.resolve(rel).unwrap_or_else(|_| {
+                        project_root
+                            .join(crate::payload::RESOURCES_DIR_NAME)
+                            .join(rel)
+                    });
                     if let Err(cleanup) = tokio::fs::remove_file(&dest).await
-                        && cleanup.kind() != std::io::ErrorKind::NotFound {
-                            tracing::error!(
-                                error = %cleanup,
-                                path = %dest.display(),
-                                "分发登记失败后清理已物化文件失败"
-                            );
-                        }
+                        && cleanup.kind() != std::io::ErrorKind::NotFound
+                    {
+                        tracing::error!(
+                            error = %cleanup,
+                            path = %dest.display(),
+                            "分发登记失败后清理已物化文件失败"
+                        );
+                    }
                     return Err(InstanceOpError::Core(error));
                 }
             }
@@ -440,18 +443,19 @@ impl GlobalInstanceStore {
                 // 回滚顺序与藏的顺序相反：登记先复活（成本最低，用户最先生效）。
                 if !hidden_registry.is_empty()
                     && let Err(rollback) = restore_project_registry(project, &hidden_registry).await
-                    {
-                        tracing::error!(error = %rollback, "覆盖分发回滚：复活登记行失败");
-                    }
+                {
+                    tracing::error!(error = %rollback, "覆盖分发回滚：复活登记行失败");
+                }
                 if let (Some(rel), Some(backup)) = (old_rel.as_deref(), backup_file.as_deref())
-                    && let Err(rollback) = restore_project_file(project_root, rel, backup).await {
-                        tracing::error!(error = %rollback, "覆盖分发回滚：旧文件搬回原位失败");
-                    }
+                    && let Err(rollback) = restore_project_file(project_root, rel, backup).await
+                {
+                    tracing::error!(error = %rollback, "覆盖分发回滚：旧文件搬回原位失败");
+                }
                 if let Some(backup) = backup_table.as_deref()
                     && let Err(rollback) = rename_project_table(project, backup, &target_name).await
-                    {
-                        tracing::error!(error = %rollback, "覆盖分发回滚：旧表改名回原位失败");
-                    }
+                {
+                    tracing::error!(error = %rollback, "覆盖分发回滚：旧表改名回原位失败");
+                }
                 Err(error)
             }
         }
@@ -811,9 +815,10 @@ async fn discard_backup_file(backup: Option<&Path>) {
         return;
     };
     if let Err(error) = tokio::fs::remove_file(backup).await
-        && error.kind() != std::io::ErrorKind::NotFound {
-            tracing::error!(error = %error, path = %backup.display(), "覆盖分发后清理备份文件失败");
-        }
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::error!(error = %error, path = %backup.display(), "覆盖分发后清理备份文件失败");
+    }
     discard_empty_backup_dirs(backup).await;
 }
 

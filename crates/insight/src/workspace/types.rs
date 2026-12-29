@@ -1,7 +1,7 @@
 //! 工作区数据类型：形态枚举 / 已打开目标 / 画像摘要 / 报告 Tab / 列卡区 / 关联 Tab。
 
-use crate::model::{ColumnCheckState, InsightSetEntry, InsightSetKind, TableProfileView};
 use crate::InsightTarget;
+use crate::model::{ColumnCheckState, InsightSetEntry, InsightSetKind, TableProfileView};
 
 /// 中间工作页的两种形态
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +43,9 @@ impl OpenedTarget {
                 (kind, source.label().to_string(), None)
             }
             // 多源目标：集合条目按**当前标签页**那一份呈现（用户看到的就是这一份）
-            InsightTarget::SourceTables { sources, active, .. } => {
+            InsightTarget::SourceTables {
+                sources, active, ..
+            } => {
                 let source = sources.get(*active)?;
                 let kind = if source.conn_id().is_some() {
                     InsightSetKind::SourceTable

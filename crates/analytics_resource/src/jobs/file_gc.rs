@@ -13,10 +13,7 @@ use engine::persistence::project_db::ProjectDatabaseManager;
 use crate::payload::cas::{CasGcReport, CasStore};
 
 /// 跑一轮项目 + 全局文件 CAS GC。任一侧失败只记日志，不影响另一侧。
-pub(crate) async fn run_file_gc(
-    project_root: Option<PathBuf>,
-    grace: Duration,
-) -> CasGcReport {
+pub(crate) async fn run_file_gc(project_root: Option<PathBuf>, grace: Duration) -> CasGcReport {
     let mut total = CasGcReport::default();
     if let Some(root) = project_root {
         match gc_project(&root, grace).await {

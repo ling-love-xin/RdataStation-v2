@@ -221,7 +221,10 @@ mod tests {
         let first_text = &out.text[first.start..first.end];
         // 前导注释跟着语句走（`transpile_with_comments` 的同一口径）：段里既有注释也有语句
         assert!(first_text.contains("SELECT 1"), "第一段：{first_text:?}");
-        assert!(first_text.contains("-- 头"), "前导注释算在语句段内：{first_text:?}");
+        assert!(
+            first_text.contains("-- 头"),
+            "前导注释算在语句段内：{first_text:?}"
+        );
         let second = out.segments[1];
         assert!(!second.rewritten, "第二条要能被界面标出来");
         assert_eq!(&out.text[second.start..second.end], "select (");

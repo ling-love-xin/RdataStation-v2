@@ -121,14 +121,16 @@ fn reject(path: &Path, head: &[u8]) -> CoreError {
 pub fn open_file_with_retry(path: &str) -> Result<Connection, CoreError> {
     let path = PathBuf::from(path);
     if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty() && !parent.exists() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                CoreError::common(CommonError::General(format!(
-                    "创建目录失败 {:?}: {}",
-                    parent, e
-                )))
-            })?;
-        }
+        && !parent.as_os_str().is_empty()
+        && !parent.exists()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            CoreError::common(CommonError::General(format!(
+                "创建目录失败 {:?}: {}",
+                parent, e
+            )))
+        })?;
+    }
     assert_native_format(&path)?;
     Connection::open(&path).map_err(|e| {
         CoreError::common(CommonError::General(format!(

@@ -35,9 +35,8 @@ pub async fn record_missing_driver(driver_id: &str, reason: impl Into<String>) {
 /// 连接**已经建立成功**（`result=ok`），但实际实现与连接记录里写的不是同一套。
 /// `before/after` 各放一个 `driver` 字段，读出时不必解析 reason 文案就能比对两个 id。
 pub async fn record_driver_fallback(requested: &str, resolved: &str) {
-    let reason = format!(
-        "驱动 '{requested}' 未注册，已按同族回退到 '{resolved}'（插件可能已停用或卸载）"
-    );
+    let reason =
+        format!("驱动 '{requested}' 未注册，已按同族回退到 '{resolved}'（插件可能已停用或卸载）");
     let op = DriverOperation::ok("runtime", "driver_fallback")
         .driver(requested)
         .reason(reason)

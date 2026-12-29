@@ -1,8 +1,8 @@
 // ==================== 尺寸常量（`crate::ui`：结构尺寸单一来源） ====================
 
 // 继承父模块（mock_view）的全部 use 绑定
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 // 行数 / 种子 / 参数输入宽、预览格宽等七个结构尺寸已登记到 `crates/mock/src/ui.rs`
 // （与外壳同源的走重导出）。视图内只引用 `ui::X`，不再就地声明。
@@ -209,7 +209,8 @@ pub(crate) fn parse_complex_param(key: &str, text: &str) -> Result<serde_json::V
 /// 加权选项的一行：`值, 权重`（分隔符取**最后一个**，值里可以带逗号 / 全角逗号 / 制表符）。
 fn split_choice(line: &str) -> Option<(&str, &str)> {
     let (index, separator) = line
-        .char_indices().rfind(|(_, c)| matches!(c, ',' | '，' | '\t'))?;
+        .char_indices()
+        .rfind(|(_, c)| matches!(c, ',' | '，' | '\t'))?;
     let name = line[..index].trim();
     let weight = line[index + separator.len_utf8()..].trim();
     (!name.is_empty() && !weight.is_empty()).then_some((name, weight))

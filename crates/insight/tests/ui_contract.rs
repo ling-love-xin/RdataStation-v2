@@ -332,7 +332,9 @@ fn view_sources() -> Vec<(String, &'static str)> {
             "workspace/view/set.rs" => include_str!("../src/workspace/view/set.rs"),
             "workspace/view/table.rs" => include_str!("../src/workspace/view/table.rs"),
             other => {
-                panic!("workspace/view/ 目录出现未登记的源文件：{other}（请在本函数补 include_str 分支）")
+                panic!(
+                    "workspace/view/ 目录出现未登记的源文件：{other}（请在本函数补 include_str 分支）"
+                )
             }
         };
         out.push((rel, src));

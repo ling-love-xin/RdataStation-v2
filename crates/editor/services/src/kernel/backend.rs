@@ -29,7 +29,9 @@ use super::{KernelClient, protocol};
 
 /// 互斥锁的唯一取法：被毒化（某线程 panic）时取回内部数据继续，不把整条执行链拖崩
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 // ===== 事件路由 ==============================================================================
@@ -111,7 +113,9 @@ impl Router {
         if let Some(pending) = &state.pending {
             let _ = pending
                 .tx
-                .send(KernelEventEnvelope::session(KernelEvent::Failed(text.to_string())));
+                .send(KernelEventEnvelope::session(KernelEvent::Failed(
+                    text.to_string(),
+                )));
         }
     }
 

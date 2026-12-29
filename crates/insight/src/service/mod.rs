@@ -556,9 +556,10 @@ pub fn rule_params(
 /// 面板展示的是给人的文案，不展示内部错误码。
 fn strip_error_code(text: &str) -> String {
     if let (Some(0), Some(end)) = (text.find('['), text.find(']'))
-        && end + 1 < text.len() {
-            return text[end + 1..].trim_start().to_string();
-        }
+        && end + 1 < text.len()
+    {
+        return text[end + 1..].trim_start().to_string();
+    }
     text.to_string()
 }
 

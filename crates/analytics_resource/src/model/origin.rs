@@ -33,7 +33,10 @@ pub fn describe(kind: Option<&str>, reference: Option<&str>) -> String {
         return String::new();
     };
     let (noun, id) = match kind {
-        ORIGIN_KIND_PROJECT => ("项目存档", value.get("resource_id").and_then(|v| v.as_str())),
+        ORIGIN_KIND_PROJECT => (
+            "项目存档",
+            value.get("resource_id").and_then(|v| v.as_str()),
+        ),
         ORIGIN_KIND_GLOBAL => ("全局实例", value.get("instance").and_then(|v| v.as_str())),
         _ => return String::new(),
     };
@@ -71,7 +74,10 @@ mod tests {
     #[test]
     fn label_names_both_hop_kinds() {
         assert_eq!(
-            describe(Some("project"), Some(r#"{"resource_id":"arp_1","version":5}"#)),
+            describe(
+                Some("project"),
+                Some(r#"{"resource_id":"arp_1","version":5}"#)
+            ),
             "项目存档 arp_1 的 v5"
         );
         assert_eq!(
@@ -83,7 +89,10 @@ mod tests {
     #[test]
     fn missing_version_still_names_the_upstream() {
         assert_eq!(
-            describe(Some("project"), Some(r#"{"resource_id":"arp_1","version":null}"#)),
+            describe(
+                Some("project"),
+                Some(r#"{"resource_id":"arp_1","version":null}"#)
+            ),
             "项目存档 arp_1"
         );
     }
@@ -94,15 +103,24 @@ mod tests {
         assert_eq!(describe(None, None), "");
         assert_eq!(describe(Some("project"), None), "");
         assert_eq!(describe(Some("project"), Some("not json")), "");
-        assert_eq!(describe(Some("future"), Some(r#"{"resource_id":"arp_1"}"#)), "");
+        assert_eq!(
+            describe(Some("future"), Some(r#"{"resource_id":"arp_1"}"#)),
+            ""
+        );
         assert_eq!(describe(Some("project"), Some(r#"{"resource_id":""}"#)), "");
     }
 
     #[test]
     fn builders_roundtrip_through_the_reader() {
         let project = project_ref("arp_1", Some(5));
-        assert_eq!(describe(Some("project"), Some(&project)), "项目存档 arp_1 的 v5");
+        assert_eq!(
+            describe(Some("project"), Some(&project)),
+            "项目存档 arp_1 的 v5"
+        );
         let global = global_ref("gi_1", 1);
-        assert_eq!(describe(Some("global"), Some(&global)), "全局实例 gi_1 的 v1");
+        assert_eq!(
+            describe(Some("global"), Some(&global)),
+            "全局实例 gi_1 的 v1"
+        );
     }
 }

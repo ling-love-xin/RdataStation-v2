@@ -187,7 +187,8 @@ pub fn list_resources(
         .filter_map(|r| r.ok())
         .collect();
     for it in &mut items {
-        if let Ok(plain) = decrypt_network_config_vault(&it.props, &CredentialVault::for_conn(conn)) {
+        if let Ok(plain) = decrypt_network_config_vault(&it.props, &CredentialVault::for_conn(conn))
+        {
             it.props = plain;
         }
     }
@@ -225,7 +226,8 @@ pub fn get_resource(conn: &Connection, id: &str) -> Result<Option<NetResource>, 
         .optional()
         .map_err(|e| storage_err("get_resource", e.to_string()))?;
     Ok(found.map(|mut r| {
-        if let Ok(plain) = decrypt_network_config_vault(&r.props, &CredentialVault::for_conn(conn)) {
+        if let Ok(plain) = decrypt_network_config_vault(&r.props, &CredentialVault::for_conn(conn))
+        {
             r.props = plain;
         }
         r
@@ -431,11 +433,8 @@ pub fn migrate_legacy_network_configs(conn: &Connection) -> Result<usize, CoreEr
     let mut created = 0usize;
     let now = now_iso();
     for (id, name, net_type, config_raw, auth_id) in legacy {
-        let config = decrypt_network_config_vault(
-            &config_raw,
-            &CredentialVault::for_conn(conn),
-        )
-        .unwrap_or(config_raw);
+        let config = decrypt_network_config_vault(&config_raw, &CredentialVault::for_conn(conn))
+            .unwrap_or(config_raw);
         if net_type.eq_ignore_ascii_case("chain") {
             if get_chain(conn, &id)?.is_some() {
                 continue;
@@ -554,7 +553,8 @@ pub fn resource_by_name(conn: &Connection, name: &str) -> Result<Option<NetResou
         .optional()
         .map_err(|e| storage_err("resource_by_name", e.to_string()))?;
     Ok(found.map(|mut r| {
-        if let Ok(plain) = decrypt_network_config_vault(&r.props, &CredentialVault::for_conn(conn)) {
+        if let Ok(plain) = decrypt_network_config_vault(&r.props, &CredentialVault::for_conn(conn))
+        {
             r.props = plain;
         }
         r
@@ -711,7 +711,10 @@ pub fn upsert_chain_from_config(
     let hops: Vec<serde_json::Value> = serde_json::from_str(config)
         .map_err(|e| storage_err("upsert_chain_parse", format!("链配置不是 JSON 数组: {e}")))?;
     if hops.is_empty() {
-        return Err(storage_err("upsert_chain_empty", "链至少需要一跳".to_string()));
+        return Err(storage_err(
+            "upsert_chain_empty",
+            "链至少需要一跳".to_string(),
+        ));
     }
     let keep = match existing_id {
         Some(id) => get_chain(conn, id)?,
@@ -784,7 +787,6 @@ pub fn upsert_chain_from_config(
     Ok(id)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -823,7 +825,9 @@ mod tests {
         );
         let created = migrate_legacy_network_configs(&c).expect("migrate");
         assert_eq!(created, 1);
-        let r = get_resource(&c, "G_net_ssh1").expect("get").expect("exists");
+        let r = get_resource(&c, "G_net_ssh1")
+            .expect("get")
+            .expect("exists");
         assert_eq!(r.kind, "ssh");
         assert_eq!(r.host, "10.0.0.1");
         assert_eq!(r.port, 22);
@@ -904,11 +908,16 @@ mod tests {
             updated_at: "x".into(),
         };
         create_chain(&c, &ch).expect("chain");
-        assert_eq!(node_kind(&c, "NR_1").expect("k"), Some(NetNodeKind::Resource));
+        assert_eq!(
+            node_kind(&c, "NR_1").expect("k"),
+            Some(NetNodeKind::Resource)
+        );
         assert_eq!(node_kind(&c, "C_1").expect("k"), Some(NetNodeKind::Chain));
         assert_eq!(node_kind(&c, "nope").expect("k"), None);
         // 展开结果按 JSON 值比较（键序不属于语义）
-        let expanded = expand_chain_config(&c, "C_1").expect("expand").expect("json");
+        let expanded = expand_chain_config(&c, "C_1")
+            .expect("expand")
+            .expect("json");
         let v: serde_json::Value = serde_json::from_str(&expanded).expect("json");
         assert_eq!(v[0]["type"], "http_proxy");
     }
@@ -961,7 +970,11 @@ mod tests {
         // 同一跳板机再来一条链 → 复用资源，不重复建
         let cfg2 = r#"[{"type":"ssh","host":"jump","port":22,"username":"u","password":"p1"}]"#;
         let id2 = upsert_chain_from_config(&c, None, "第二条", cfg2).expect("upsert2");
-        assert_eq!(list_resources(&c, None).expect("list").len(), 2, "复用既有资源");
+        assert_eq!(
+            list_resources(&c, None).expect("list").len(),
+            2,
+            "复用既有资源"
+        );
         assert_eq!(
             chain_hop_ids(&get_chain(&c, &id2).expect("g").expect("e")).len(),
             1
@@ -975,10 +988,15 @@ mod tests {
         let id = upsert_chain_from_config(&c, None, "c", good).expect("ok");
         let before = get_chain(&c, &id).expect("g").expect("e");
         let bad = r#"[{"type":"telnet","host":"x","port":23}]"#;
-        let err = upsert_chain_from_config(&c, Some(&id), "c", bad).expect_err("未知跳类型必须拒绝");
+        let err =
+            upsert_chain_from_config(&c, Some(&id), "c", bad).expect_err("未知跳类型必须拒绝");
         assert!(format!("{err}").contains("无法识别"), "{err}");
         let after = get_chain(&c, &id).expect("g").expect("e");
-        assert_eq!(chain_hop_ids(&after), chain_hop_ids(&before), "旧链不得被改坏");
+        assert_eq!(
+            chain_hop_ids(&after),
+            chain_hop_ids(&before),
+            "旧链不得被改坏"
+        );
     }
 
     #[test]
@@ -1011,15 +1029,12 @@ mod tests {
     #[test]
     fn delete_node_dispatching_by_kind() {
         let c = conn();
-        let rid = upsert_resource_from_config(&c, None, "r", "ssl", r#"{"verify_server_cert":true}"#)
-            .expect("res");
-        let cid = upsert_chain_from_config(
-            &c,
-            None,
-            "c",
-            r#"[{"type":"ssh","host":"h","port":22}]"#,
-        )
-        .expect("chain");
+        let rid =
+            upsert_resource_from_config(&c, None, "r", "ssl", r#"{"verify_server_cert":true}"#)
+                .expect("res");
+        let cid =
+            upsert_chain_from_config(&c, None, "c", r#"[{"type":"ssh","host":"h","port":22}]"#)
+                .expect("chain");
         assert!(delete_node(&c, &rid).expect("del res"));
         assert!(!delete_node(&c, "missing").expect("missing"));
         assert_eq!(node_kind(&c, &cid).expect("k"), Some(NetNodeKind::Chain));

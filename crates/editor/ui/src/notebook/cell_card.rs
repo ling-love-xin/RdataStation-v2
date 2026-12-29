@@ -174,8 +174,5 @@ pub fn build(cells: &[Cell], states: &[CellState]) -> CellList {
             card_of(index, cell, state, None)
         })
         .collect();
-    CellList {
-        cards,
-        selected: 0,
-    }
+    CellList { cards, selected: 0 }
 }

@@ -8,7 +8,7 @@ pub enum RowScope {
     /// 项目实例（登记在项目 SQLite，数据在项目 DuckDB / resources/）。
     #[default]
     Project,
-    /// 全局实例（登记在全局 SQLite 镜像表，数据在全局 DuckDB）。
+    /// 全局实例（登记在全局 SQLite 镜像表；本体是全局 CAS——表型 parquet 快照、文件型 CAS 对象）。
     Global,
 }
 
@@ -244,18 +244,19 @@ impl PayloadMode {
 
 /// 全局表版本表的保留策略（设置项 `resources.keep_versions` 的领域口径）。
 ///
-/// 只作用于**全局表型资产**的版本表：提升时按它裁剪旧表，当前表与引用钉住的表不动。
+/// 只作用于**全局表型资产**的版本表：裁剪的是历史版本行（物理快照交 `jobs::table_gc`
+/// 按引用计数回收），当前 head 与被项目 pin / 被 fork 引用的版本永远保留。
 /// 文件资产已改为 CAS + manifest 的不可变版本，"归档保留历史内容"这一设置
 /// 不再参与文件归档，也不再参与文件版本还原。
 /// 设置项那边是有符号数（`-1` 是哨兵），转换成领域类型的那一步在宿主侧做——
 /// 设置层不依赖 M6，转换放在两边都看得见的地方（`from_setting` / `to_setting`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeepVersions {
-    /// 全部保留（设置项写 `-1`）：不裁剪任何副本。
+    /// 全部保留（设置项写 `-1`）：不裁剪任何版本行。
     All,
     /// 只留当前 head 与受保护版本行，其余版本行删除、物理快照交给 GC（设置项写 `0`）。
     MetadataOnly,
-    /// 保留最近 `n` 份内容副本（`n ≥ 1`）。
+    /// 保留最近 `n` 份历史版本行（`n ≥ 1`）。
     Keep(u32),
 }
 

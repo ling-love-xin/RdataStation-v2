@@ -18,10 +18,11 @@ pub struct SnapshotInputs<'a> {
     pub history_counts: &'a VersionCounts,
     /// 每行最近的 N 条历史版本（详情「版本」区的明细；与 `history_counts` 同批取数）。
     pub recent_versions: &'a RecentVersions,
-    /// 每行**还有内容副本**的版本号（`None` = 没问到 / 无副本）。
+    /// 每行**还能还原**的版本号（`None` = 没问到 / 无 manifest 索引）。
     ///
-    /// 裁剪只删副本、不删版本行，所以详情要能说清“这一版还能不能还原”。
-    /// 由宿主在刷新时问一次 `.RSmeta`（每资源一次目录列举，规模是面板行数）。
+    /// 来源是 `file_asset_versions`（刷新时 `store.list_file_asset_versions`，按 manifest
+    /// 索引批量读，不再是目录列举），所以详情能说清“这一版还能不能还原”。
+    /// 只管文件型：文件版本永久保留；表型历史由 `KeepVersions` 裁**版本行**。
     pub restorable_versions: &'a std::collections::HashMap<String, Vec<i32>>,
     /// 项目表资产的版本链（按 asset_id 一次查完）：详情与版本对话框都要列历史节点。
     pub table_versions:

@@ -31,10 +31,7 @@ pub enum LspPolicy {
     /// 内置引擎（进程内）：不拉外部服务，语义能力表由引擎自己给（见 `LangProfile::completion`）
     Builtin,
     /// 允许启动；`autostart` 决定"打开文档就拉起来"还是"用户点了才拉"
-    On {
-        launch: LspLaunch,
-        autostart: bool,
-    },
+    On { launch: LspLaunch, autostart: bool },
 }
 
 impl LspPolicy {

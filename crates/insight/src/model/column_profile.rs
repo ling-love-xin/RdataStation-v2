@@ -157,17 +157,18 @@ fn fill_numeric(
         });
     }
     if let (Some(skew), Some(kurt)) = (n.skewness, n.kurtosis)
-        && let Some(judge) = normality_judge(skew, kurt) {
-            view.notes.push(QualityNote {
-                level: NoteLevel::Info,
-                text: format!(
-                    "分布{}（偏度 {} · 峰度 {}）",
-                    judge,
-                    fmt_num(skew),
-                    fmt_num(kurt)
-                ),
-            });
-        }
+        && let Some(judge) = normality_judge(skew, kurt)
+    {
+        view.notes.push(QualityNote {
+            level: NoteLevel::Info,
+            text: format!(
+                "分布{}（偏度 {} · 峰度 {}）",
+                judge,
+                fmt_num(skew),
+                fmt_num(kurt)
+            ),
+        });
+    }
     if !n.is_extreme.is_empty() {
         let listed: Vec<String> = n
             .is_extreme

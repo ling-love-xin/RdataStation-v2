@@ -345,7 +345,7 @@ pub fn picker_catalog_schemas(
         Ok(rt) => rt,
         Err(_) => return Vec::new(),
     };
-    
+
     rt.block_on(async {
         let catalogs = tokio::time::timeout(JOB_TIMEOUT, svc.list_all_catalogs(conn_id)).await;
         let catalogs = match catalogs {
@@ -1003,15 +1003,15 @@ pub(super) fn run_job(rt: &tokio::runtime::Runtime, job: Job) {
             if !estimates.is_empty()
                 && let Some(mut cache) =
                     crate::cache::NavCache::open_direct(&conn_id, project_root.as_deref())
-                {
-                    cache.update_row_estimates(&catalog, &schema, &estimates);
-                }
+            {
+                cache.update_row_estimates(&catalog, &schema, &estimates);
+            }
             if !sizes.is_empty()
                 && let Some(mut cache) =
                     crate::cache::NavCache::open_direct(&conn_id, project_root.as_deref())
-                {
-                    cache.update_table_sizes(&catalog, &schema, &sizes);
-                }
+            {
+                cache.update_table_sizes(&catalog, &schema, &sizes);
+            }
             lock(&shared().row_estimates).push(RowEstimateResult {
                 conn_id,
                 catalog,

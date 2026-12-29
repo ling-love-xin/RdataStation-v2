@@ -279,15 +279,16 @@ impl DuckDbDatabase {
 
         // 确保父目录存在
         if let Some(parent) = std::path::Path::new(path).parent()
-            && !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    CoreError::database(DatabaseError::Driver {
-                        db_type: "duckdb".to_string(),
-                        operation: "create_directory".to_string(),
-                        source: e.to_string(),
-                    })
-                })?;
-            }
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                CoreError::database(DatabaseError::Driver {
+                    db_type: "duckdb".to_string(),
+                    operation: "create_directory".to_string(),
+                    source: e.to_string(),
+                })
+            })?;
+        }
 
         let plan = plan_connection(props)?;
         // `AccessMode` 不是 Copy：先取一份给开库配置，`plan` 后续还要用（applied 日志 / 未知键）
@@ -368,9 +369,10 @@ impl DuckDbDatabase {
             .tx_leaked
             .swap(false, std::sync::atomic::Ordering::SeqCst)
             && let Ok(conn) = self.conn.lock()
-                && let Err(e) = conn.execute("ROLLBACK", []) {
-                    tracing::warn!(target: "duckdb", "回滚遗留事务失败: {}", e);
-                }
+            && let Err(e) = conn.execute("ROLLBACK", [])
+        {
+            tracing::warn!(target: "duckdb", "回滚遗留事务失败: {}", e);
+        }
         gate
     }
 }
@@ -749,9 +751,7 @@ impl Database for DuckDbDatabase {
                 ..
             } = result;
             let (n, page_rows) = match payload {
-                QueryPayload::Rows(rows) => {
-                    (rows.len() as u64, PageRows::Values(rows))
-                }
+                QueryPayload::Rows(rows) => (rows.len() as u64, PageRows::Values(rows)),
                 QueryPayload::Batches(batches) => (
                     batches.iter().map(|b| b.num_rows() as u64).sum::<u64>(),
                     PageRows::Arrow(batches),
@@ -874,11 +874,7 @@ impl Database for DuckDbDatabase {
             // 声明值取能力表（`fetch::declared_limit`），不在驱动里写第二份。
             limit: declared_limit("duckdb"),
             truncated: extra,
-            exhausted: if extra {
-                Exhausted::No
-            } else {
-                Exhausted::Yes
-            },
+            exhausted: if extra { Exhausted::No } else { Exhausted::Yes },
             scanned_hint: Some(scanned),
             // 续取 = 重新 `prepare` + 从头 drain：期间有写入就可能重复/漏行。
             consistency: Consistency::Moving,
@@ -1101,7 +1097,11 @@ impl Database for DuckDbDatabase {
         catalog: &str,
         schema: Option<&str>,
     ) -> Result<Vec<crate::NodeInfo>, CoreError> {
-        self.get_tables(catalog, schema.filter(|s| !s.trim().is_empty()).unwrap_or("main")).await
+        self.get_tables(
+            catalog,
+            schema.filter(|s| !s.trim().is_empty()).unwrap_or("main"),
+        )
+        .await
     }
 
     async fn list_columns(
@@ -1111,7 +1111,11 @@ impl Database for DuckDbDatabase {
         table: &str,
     ) -> Result<Vec<ColumnDetail>, CoreError> {
         let detail = self
-            .get_table_detail(catalog, schema.filter(|s| !s.trim().is_empty()).unwrap_or("main"), table)
+            .get_table_detail(
+                catalog,
+                schema.filter(|s| !s.trim().is_empty()).unwrap_or("main"),
+                table,
+            )
             .await?;
         Ok(detail.columns)
     }
@@ -1157,9 +1161,7 @@ impl Database for DuckDbDatabase {
         let result = self.query_with_params(&sql, params).await?;
         Ok(crate::utils::batch_to_string_rows(&result)
             .into_iter()
-            .map(|row| {
-                crate::NodeInfo::new(row[0].clone(), crate::SchemaObjectKind::Sequence)
-            })
+            .map(|row| crate::NodeInfo::new(row[0].clone(), crate::SchemaObjectKind::Sequence))
             .collect())
     }
 
@@ -1770,9 +1772,7 @@ impl crate::MetadataBrowser for DuckDbDatabase {
             .await?;
         Ok(crate::utils::batch_to_string_rows(&result)
             .into_iter()
-            .map(|row| {
-                crate::NodeInfo::new(row[0].clone(), crate::SchemaObjectKind::Schema)
-            })
+            .map(|row| crate::NodeInfo::new(row[0].clone(), crate::SchemaObjectKind::Schema))
             .collect())
     }
 
@@ -1972,8 +1972,8 @@ mod tests {
         db.query("CREATE TABLE t(a INT, b TEXT)").await?;
         db.query("CREATE VIEW v AS SELECT a FROM t").await?;
 
-        let objs = <DuckDbDatabase as crate::Database>::introspect_schema_objects(&db, "", "")
-            .await?;
+        let objs =
+            <DuckDbDatabase as crate::Database>::introspect_schema_objects(&db, "", "").await?;
         let names: Vec<&str> = objs.tables.iter().map(|n| n.name.as_str()).collect();
         assert!(
             names.contains(&"t"),
@@ -2015,8 +2015,7 @@ mod tests {
         db.query("DROP TABLE IF EXISTS main.t").await?;
         db.query("CREATE TABLE main.t(x BIGINT)").await?;
 
-        let schemas =
-            <DuckDbDatabase as crate::MetadataBrowser>::get_schemas(&db, "").await?;
+        let schemas = <DuckDbDatabase as crate::MetadataBrowser>::get_schemas(&db, "").await?;
         let names: Vec<&str> = schemas.iter().map(|n| n.name.as_str()).collect();
         assert!(names.contains(&"main"), "main 必须在：{names:?}");
         assert!(names.contains(&"s1"), "用户 schema 必须在：{names:?}");
@@ -2084,10 +2083,8 @@ mod tests {
     #[tokio::test]
     async fn attached_databases_are_sibling_catalogs() -> Result<(), CoreError> {
         let id = TEST_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!(
-            "rds_duckdb_attach_{}_{id}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("rds_duckdb_attach_{}_{id}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).ok();
         let main_path = dir.join("primary_db.duckdb");
@@ -2138,7 +2135,10 @@ mod tests {
         assert_eq!(main_tables.len(), 1, "{main_tables:?}");
         let main_cols = db.list_columns("primary_db", Some("s1"), "t").await?;
         assert_eq!(
-            main_cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            main_cols
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["a", "b"],
             "主库 s1.t 是两列"
         );
@@ -2201,7 +2201,11 @@ mod tests {
         db.query("DROP SEQUENCE IF EXISTS seq_a").await?;
         db.query("CREATE SEQUENCE seq_a START 1").await?;
         let sequences = db.list_sequences("", None).await?;
-        assert_eq!(sequences.len(), 1, "空库里只有这一条用户序列：{sequences:?}");
+        assert_eq!(
+            sequences.len(),
+            1,
+            "空库里只有这一条用户序列：{sequences:?}"
+        );
         let found = sequences.iter().find(|n| n.name == "seq_a");
         assert!(found.is_some(), "序列必须被内省出来：{sequences:?}");
         assert_eq!(found.unwrap().kind, crate::SchemaObjectKind::Sequence);
@@ -2387,7 +2391,8 @@ mod tests {
     #[tokio::test]
     async fn as_duckdb_hands_out_the_same_connection() -> Result<(), CoreError> {
         let db = db()?;
-        db.query("CREATE TABLE _rd_explain_probe (id INTEGER)").await?;
+        db.query("CREATE TABLE _rd_explain_probe (id INTEGER)")
+            .await?;
         db.query("INSERT INTO _rd_explain_probe VALUES (7)").await?;
 
         let as_trait: &dyn Database = &db;
@@ -2398,7 +2403,9 @@ mod tests {
         {
             let guard = handle.lock().expect("解释查询取连接锁");
             let count: i64 = guard
-                .query_row("SELECT count(*) FROM _rd_explain_probe", [], |row| row.get(0))
+                .query_row("SELECT count(*) FROM _rd_explain_probe", [], |row| {
+                    row.get(0)
+                })
                 .expect("原生连接应能读到刚写入的表");
             assert_eq!(count, 1, "拿到的必须是同一条连接（能看到刚写入的行）");
         }

@@ -8,9 +8,9 @@
 use std::path::PathBuf;
 
 use crate::{
-    HomeOrigin, config_dir, data_dir, extensions_dir, home, home_origin, log_dir,
-    plugin_cache_dir, plugin_data_dir, plugin_dir, plugin_registry_dir, plugins_dir,
-    projects_dir, sidecar_work_dir, temp_dir, validate_plugin_id,
+    HomeOrigin, config_dir, data_dir, extensions_dir, home, home_origin, log_dir, plugin_cache_dir,
+    plugin_data_dir, plugin_dir, plugin_registry_dir, plugins_dir, projects_dir, sidecar_work_dir,
+    temp_dir, validate_plugin_id,
 };
 
 /// 一个测试自己的临时目录（沿用其它 crate 的 `rds_*` 前缀约定）。
@@ -161,7 +161,9 @@ fn dev_exe_under_dot_rds_finds_the_repo_data_root() {
         // 分隔符跟随平台：`\` 在 Linux 上不是分隔符，写死 Windows 路径会让
         // `Path::ancestors()` 只剩自身，找不到 `.rds`（Linux CI 上曾得到 None）。
         let sep = std::path::MAIN_SEPARATOR;
-        let exe = std::path::PathBuf::from(format!("{sep}repo{sep}.rds{sep}target-gf{sep}debug{sep}rds-app.exe"));
+        let exe = std::path::PathBuf::from(format!(
+            "{sep}repo{sep}.rds{sep}target-gf{sep}debug{sep}rds-app.exe"
+        ));
         assert_eq!(
             crate::repo_home_from_exe(&exe),
             Some(std::path::PathBuf::from(format!("{sep}repo{sep}.rds")))
@@ -239,7 +241,10 @@ fn empty_themes_dir_does_not_shadow_real_assets() {
     std::fs::create_dir_all(poisoned.join("themes")).unwrap(); // 空 themes
     write_theme_pack(&real);
 
-    assert!(!crate::looks_like_assets(&poisoned), "空 themes 不算随包资源");
+    assert!(
+        !crate::looks_like_assets(&poisoned),
+        "空 themes 不算随包资源"
+    );
     assert!(crate::looks_like_assets(&real));
     assert_eq!(
         crate::pick_assets_dir(&[Some(&poisoned), Some(&real)]),

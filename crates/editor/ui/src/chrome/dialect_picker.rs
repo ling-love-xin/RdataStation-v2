@@ -36,38 +36,43 @@ pub fn render(
         .map(|choice| choice.label.clone())
         .unwrap_or_else(|| "标准 SQL".to_string());
     let current_slug = current.as_ref().map(|choice| choice.slug.clone());
-    status_popup::trigger("editor-dialect", label, "切换方言", move |menu, _window, _cx| {
-        let mut menu = menu.label("方言");
-        // 先可选、后置灰：宿主已经把两段按这个顺序拼好，这里在"第一项不可选"处插一条节标题
-        let mut shown_unavailable = false;
-        for choice in options.iter() {
-            if !choice.selectable && !shown_unavailable {
-                shown_unavailable = true;
-                menu = menu.separator().label("社区方言（暂无驱动）");
+    status_popup::trigger(
+        "editor-dialect",
+        label,
+        "切换方言",
+        move |menu, _window, _cx| {
+            let mut menu = menu.label("方言");
+            // 先可选、后置灰：宿主已经把两段按这个顺序拼好，这里在"第一项不可选"处插一条节标题
+            let mut shown_unavailable = false;
+            for choice in options.iter() {
+                if !choice.selectable && !shown_unavailable {
+                    shown_unavailable = true;
+                    menu = menu.separator().label("社区方言（暂无驱动）");
+                }
+                let slug = choice.slug.clone();
+                let is_current = current_slug.as_deref() == Some(slug.as_str());
+                if choice.selectable {
+                    let target = entity.clone();
+                    let picked = choice.clone();
+                    menu = menu.item(status_popup::item(
+                        choice.label.clone(),
+                        is_current,
+                        move |_, window, cx| {
+                            target.update(cx, |view, view_cx| {
+                                view.request_dialect(picked.clone(), window, view_cx);
+                            });
+                        },
+                    ));
+                } else {
+                    // 置灰项：`PopupMenuItem::disabled(true)` 不接点击（不是"点了没反应"的假按钮）
+                    menu = menu.item(
+                        gpui_kit::component::menu::PopupMenuItem::new(choice.label.clone())
+                            .checked(is_current)
+                            .disabled(true),
+                    );
+                }
             }
-            let slug = choice.slug.clone();
-            let is_current = current_slug.as_deref() == Some(slug.as_str());
-            if choice.selectable {
-                let target = entity.clone();
-                let picked = choice.clone();
-                menu = menu.item(status_popup::item(
-                    choice.label.clone(),
-                    is_current,
-                    move |_, window, cx| {
-                        target.update(cx, |view, view_cx| {
-                            view.request_dialect(picked.clone(), window, view_cx);
-                        });
-                    },
-                ));
-            } else {
-                // 置灰项：`PopupMenuItem::disabled(true)` 不接点击（不是"点了没反应"的假按钮）
-                menu = menu.item(
-                    gpui_kit::component::menu::PopupMenuItem::new(choice.label.clone())
-                        .checked(is_current)
-                        .disabled(true),
-                );
-            }
-        }
-        menu
-    })
+            menu
+        },
+    )
 }

@@ -34,23 +34,25 @@ fn node(label: &str, note: &str, kind: LineageKind) -> LineageNodeView {
 
 /// 图态：`amount_total ← SUM(amount * qty) - coupon`
 fn graph_state() -> SqlPanelState {
-    SqlPanelState::new(SqlPanelKind::Lineage, "amount_total ← 共 2 跳").with_graph(LineageGraphView {
-        nodes: vec![
-            node("amount_total", "输出列", LineageKind::Output),
-            node("SUM(amount * qty)", "表达式", LineageKind::Expression),
-            node("coupon", "表达式", LineageKind::Expression),
-            node("amount", "基表 · shop.orders", LineageKind::Source),
-            node("qty", "基表 · shop.orders", LineageKind::Source),
-            node("coupon_amt", "基表 · shop.coupons", LineageKind::Source),
-        ],
-        edges: vec![
-            LineageEdgeView { from: 0, to: 1 },
-            LineageEdgeView { from: 0, to: 2 },
-            LineageEdgeView { from: 1, to: 3 },
-            LineageEdgeView { from: 1, to: 4 },
-            LineageEdgeView { from: 2, to: 5 },
-        ],
-    })
+    SqlPanelState::new(SqlPanelKind::Lineage, "amount_total ← 共 2 跳").with_graph(
+        LineageGraphView {
+            nodes: vec![
+                node("amount_total", "输出列", LineageKind::Output),
+                node("SUM(amount * qty)", "表达式", LineageKind::Expression),
+                node("coupon", "表达式", LineageKind::Expression),
+                node("amount", "基表 · shop.orders", LineageKind::Source),
+                node("qty", "基表 · shop.orders", LineageKind::Source),
+                node("coupon_amt", "基表 · shop.coupons", LineageKind::Source),
+            ],
+            edges: vec![
+                LineageEdgeView { from: 0, to: 1 },
+                LineageEdgeView { from: 0, to: 2 },
+                LineageEdgeView { from: 1, to: 3 },
+                LineageEdgeView { from: 1, to: 4 },
+                LineageEdgeView { from: 2, to: 5 },
+            ],
+        },
+    )
 }
 
 /// 清单态（降级）：同一份信息拍平成行 + 可复制源码

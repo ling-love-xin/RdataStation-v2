@@ -57,7 +57,9 @@ pub fn translate_panel(sql: &str, source: SqlDialect, target: SqlDialect) -> Tra
         cursor = segment.end;
     }
     if cursor < text.len() {
-        state.blocks.push(TranslateBlock::new(&text[cursor..], true));
+        state
+            .blocks
+            .push(TranslateBlock::new(&text[cursor..], true));
     }
 
     if report.transpiled == 0 {

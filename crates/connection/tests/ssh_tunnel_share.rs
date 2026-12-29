@@ -9,11 +9,11 @@
 //!
 //! 隔离原则：全部 127.0.0.1 临时端口 + 随机 host key（内存），不读写用户文件、不触外网。
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rds_connection::chain::{apply_network_method, open_ssh_forward_for, TunnelPool};
+use rds_connection::chain::{TunnelPool, apply_network_method, open_ssh_forward_for};
 use rds_connection::config::{ConnectionMethod, SshAuth, SshConfig};
 use rds_connection::known_hosts::HostKeyCheck;
 use russh::server::{Auth, ChannelOpenHandle, Config as ServerConfig, Handler, Msg, Session};
@@ -217,7 +217,9 @@ async fn a_second_connection_shares_the_first_tunnel() {
     let (ssh_port, handshakes) = spawn_ssh_server("pw-ok").await;
 
     let pool = TunnelPool::new();
-    let method = Some(ConnectionMethod::Ssh(ssh_config(ssh_port, echo_port, "pw-ok")));
+    let method = Some(ConnectionMethod::Ssh(ssh_config(
+        ssh_port, echo_port, "pw-ok",
+    )));
     let url = "postgres://app@db.internal:5432/app";
 
     let (_, first) = apply_network_method(url, &method, "G_one", "postgres_native", Some(&pool))
@@ -242,11 +244,11 @@ async fn a_second_connection_shares_the_first_tunnel() {
     );
 
     // 两条连接都能经同一个本地端口取数
-    assert_eq!(roundtrip(first[0].port(), b"alpha").await, b"alpha".to_vec());
     assert_eq!(
-        roundtrip(second[0].port(), b"beta").await,
-        b"beta".to_vec()
+        roundtrip(first[0].port(), b"alpha").await,
+        b"alpha".to_vec()
     );
+    assert_eq!(roundtrip(second[0].port(), b"beta").await, b"beta".to_vec());
 
     // 释放一个持有者：隧道仍然活着、数据面继续可用
     drop(first);
@@ -334,7 +336,9 @@ async fn a_failed_handshake_never_enters_the_pool() {
     // 密码错 → 认证失败，必须报错，且不能留下半条隧道
     let result = apply_network_method(
         "postgres://app@db.internal:5432/app",
-        &Some(ConnectionMethod::Ssh(ssh_config(ssh_port, echo_port, "bad"))),
+        &Some(ConnectionMethod::Ssh(ssh_config(
+            ssh_port, echo_port, "bad",
+        ))),
         "G_bad",
         "postgres_native",
         Some(&pool),
@@ -350,7 +354,9 @@ async fn without_a_pool_each_connection_gets_its_own_tunnel() {
     let (ssh_port, handshakes) = spawn_ssh_server("pw-ok").await;
 
     let url = "postgres://app@db.internal:5432/app";
-    let method = Some(ConnectionMethod::Ssh(ssh_config(ssh_port, echo_port, "pw-ok")));
+    let method = Some(ConnectionMethod::Ssh(ssh_config(
+        ssh_port, echo_port, "pw-ok",
+    )));
 
     let (_, a) = apply_network_method(url, &method, "G_a", "postgres_native", None)
         .await
@@ -380,14 +386,19 @@ async fn idle_session_is_reaped_and_next_connection_handshakes_again() {
     let echo_port = spawn_echo_server().await;
     let (ssh_port, handshakes) = spawn_ssh_server("pw-ok").await;
     let pool = TunnelPool::new();
-    let method = Some(ConnectionMethod::Ssh(ssh_config(ssh_port, echo_port, "pw-ok")));
+    let method = Some(ConnectionMethod::Ssh(ssh_config(
+        ssh_port, echo_port, "pw-ok",
+    )));
     let url = "postgres://app@db.internal:5432/app";
 
     let (_, first) = apply_network_method(url, &method, "G_one", "postgres_native", Some(&pool))
         .await
         .expect("首条连接");
     assert_eq!(handshakes.load(Ordering::SeqCst), 1);
-    assert_eq!(roundtrip(first[0].port(), b"alpha").await, b"alpha".to_vec());
+    assert_eq!(
+        roundtrip(first[0].port(), b"alpha").await,
+        b"alpha".to_vec()
+    );
 
     let stats = pool.reap_idle(now_plus(601), 600);
     assert_eq!(stats.forwards, 1, "转发条目应到期被摘");
@@ -426,10 +437,15 @@ async fn open_ssh_forward_for_reuses_the_same_pool() {
     let pool = TunnelPool::new();
     let cfg = ssh_config(ssh_port, echo_port, "pw-ok");
 
-    let plugin_tunnel =
-        open_ssh_forward_for(&cfg, "127.0.0.1", echo_port, "sht://plugin/a/1", Some(&pool))
-            .await
-            .expect("插件隧道");
+    let plugin_tunnel = open_ssh_forward_for(
+        &cfg,
+        "127.0.0.1",
+        echo_port,
+        "sht://plugin/a/1",
+        Some(&pool),
+    )
+    .await
+    .expect("插件隧道");
 
     let url = "postgres://app@127.0.0.1:5432/app";
     let (_, mut leases) = apply_network_method(

@@ -197,14 +197,14 @@ pub trait ResourcesHost: 'static {
     ///
     /// 与「打开 / 切换项目」同一条取数路径；不做局部刷新——列表是一整份快照。
     fn request_refresh(&self, window: &mut Window, cx: &mut App);
-    /// 升级到全局实例（§13：项目 → 全局，表 + 版本信息进全局 DuckDB）。
+    /// 升级到全局实例（§13：项目 → 全局，内容冻结成 CAS parquet 快照 + 全局登记库版本行）。
     ///
     /// 收**面板已有的那条详情**（本体路径与指纹都在它身上）；File 档才可升级
     /// （分析表型升级依赖分析表读取路径，M8 后续批次接）。
     fn request_promote_to_global(&self, detail: &ArchiveDetail, window: &mut Window, cx: &mut App);
     /// 从全局分发到当前项目（§13：全局 → 项目，跨项目唯一法定路径）。
     ///
-    /// 只带全局资源的**显示名**（分发只认全局登记的名字；本体在全局 DuckDB）。
+    /// 只带全局资源的**显示名**（分发只认全局登记的名字；本体在全局 CAS）。
     fn request_distribute_from_global(&self, name: &str, window: &mut Window, cx: &mut App);
     /// 引用到本项目：不复制数据，只建项目引用行并 pin 全局版本（`global_version`）。
     fn request_reference_from_global(
@@ -227,7 +227,7 @@ pub trait ResourcesHost: 'static {
     }
     /// 把全局资产移入回收站（刀 B）：只软删当前活跃登记，表 / 文件本体 / 版本快照保留。
     fn request_delete_global(&self, detail: &ArchiveDetail, window: &mut Window, cx: &mut App);
-    /// 把全局资产恢复到历史版本：表型复制旧表，文件型复制旧副本，都生成新版本。
+    /// 把全局资产恢复到历史版本：表型指向旧快照、文件型复用旧 manifest，都只追加新版本。
     ///
     /// `from = None` 兜底恢复「上一版」；`Some(v)` 恢复时间线选中的那一版。
     fn request_restore_global_previous(

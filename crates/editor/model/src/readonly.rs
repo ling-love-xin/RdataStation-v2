@@ -98,10 +98,7 @@ impl ReadOnly {
 
     /// 用户手动只读开关（工具栏 roLock 的产物）
     pub const fn with_user(self, yes: bool) -> Self {
-        Self {
-            user: yes,
-            ..self
-        }
+        Self { user: yes, ..self }
     }
 
     pub const fn with_connection(self, yes: bool) -> Self {

@@ -25,8 +25,8 @@
 //! （与格式化同口径）。
 
 use sqlglot_rust::{
-    ChangeAction, Dialect, diff_ast, generate, generate_pretty, parse, transpile as sqlglot_transpile,
-    transpile_with_comments, validate_dialect_support,
+    ChangeAction, Dialect, diff_ast, generate, generate_pretty, parse,
+    transpile as sqlglot_transpile, transpile_with_comments, validate_dialect_support,
 };
 
 use super::analysis::{ChangeSummary, node_text};
@@ -252,7 +252,12 @@ pub fn translate_trace(
                     let message = error.to_string();
                     steps.push(step("parse", StepState::Error, parse_call, message.clone()));
                     for phase in ["transform", "validate", "generate", "diff"] {
-                        steps.push(step(phase, StepState::Skipped, String::new(), "未执行".into()));
+                        steps.push(step(
+                            phase,
+                            StepState::Skipped,
+                            String::new(),
+                            "未执行".into(),
+                        ));
                     }
                     return TranslateStatement {
                         line: statement.line,
@@ -273,20 +278,30 @@ pub fn translate_trace(
             } else {
                 generate(&transformed, tgt)
             };
-            let generated = generated_raw.trim().trim_end_matches(';').trim().to_string();
+            let generated = generated_raw
+                .trim()
+                .trim_end_matches(';')
+                .trim()
+                .to_string();
             let transformed_differs = generated.trim() != text.trim();
 
             // 3) validate（与 `transpile` 同一口径：校验的是源 AST，不是生成结果）
             let validated = validate_dialect_support(&parsed, tgt);
 
-            let changes: Vec<ChangeSummary> =
-                diff_ast(&parsed, &transformed).into_iter().map(summarize_change).collect();
+            let changes: Vec<ChangeSummary> = diff_ast(&parsed, &transformed)
+                .into_iter()
+                .map(summarize_change)
+                .collect();
             let structural = changes.iter().filter(|c| c.structural).count();
             let kept = changes.iter().filter(|c| !c.structural).count();
 
             steps.push(step(
                 "transform",
-                if transformed_differs { StepState::Changed } else { StepState::Ok },
+                if transformed_differs {
+                    StepState::Changed
+                } else {
+                    StepState::Ok
+                },
                 format!("transform(&ast, {src:?}, {tgt:?})"),
                 if structural > 0 {
                     format!("改写 {structural} 处 · 保持 {kept}")
@@ -298,8 +313,18 @@ pub fn translate_trace(
             match validated {
                 Err(error) => {
                     let message = error.to_string();
-                    steps.push(step("validate", StepState::Error, "validate_dialect_support(&ast, target)".into(), message.clone()));
-                    steps.push(step("generate", StepState::Skipped, generate_call.into(), "已生成 · 未采用（校验拒绝）".into()));
+                    steps.push(step(
+                        "validate",
+                        StepState::Error,
+                        "validate_dialect_support(&ast, target)".into(),
+                        message.clone(),
+                    ));
+                    steps.push(step(
+                        "generate",
+                        StepState::Skipped,
+                        generate_call.into(),
+                        "已生成 · 未采用（校验拒绝）".into(),
+                    ));
                     steps.push(step(
                         "diff",
                         StepState::Ok,
@@ -327,7 +352,11 @@ pub fn translate_trace(
                         "generate",
                         StepState::Ok,
                         generate_call.into(),
-                        format!("{} B · {} 行", generated.len(), generated.lines().count().max(1)),
+                        format!(
+                            "{} B · {} 行",
+                            generated.len(),
+                            generated.lines().count().max(1)
+                        ),
                     ));
                     steps.push(step(
                         "diff",
@@ -551,7 +580,11 @@ mod tests {
             .find(|step| step.phase == "transform")
             .expect("transform 步必须在");
         assert_eq!(transform.state, StepState::Changed);
-        assert!(trace.structural_changes() > 0, "台账要能列出改了什么：{:?}", trace.changes);
+        assert!(
+            trace.structural_changes() > 0,
+            "台账要能列出改了什么：{:?}",
+            trace.changes
+        );
     }
 
     /// 目标方言没有等价物：validate 报错、后续步骤标跳过、结果退回原文
@@ -590,7 +623,9 @@ mod tests {
         assert_eq!(trace.result, "SELECT (");
         assert_eq!(trace.steps[0].state, StepState::Error);
         assert!(
-            trace.steps[1..].iter().all(|step| step.state == StepState::Skipped),
+            trace.steps[1..]
+                .iter()
+                .all(|step| step.state == StepState::Skipped),
             "解析失败后不该继续跑"
         );
         assert!(trace.error.is_some());
@@ -606,7 +641,10 @@ mod tests {
         assert!(patch.starts_with("--- a/语句 1"), "补丁头要对得上：{patch}");
         assert!(patch.contains("+++ b/语句 1"), "补丁头要对得上：{patch}");
         assert!(patch.contains("-SELECT `a` FROM `t`"), "删行要在：{patch}");
-        assert!(patch.contains("+SELECT \"a\" FROM \"t\""), "增行要在：{patch}");
+        assert!(
+            patch.contains("+SELECT \"a\" FROM \"t\""),
+            "增行要在：{patch}"
+        );
     }
 
     /// 美化只影响空白：行数变多、但结构化改写条数不变

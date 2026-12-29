@@ -15,8 +15,8 @@
 // 仍不参与本模型。
 
 pub use toolbar_layout::{
-    catalog_is_complete, Edge, Group, GroupId, GroupRender, Item, Layout, Node, NodeRef, Side,
-    Step, ToolbarItem,
+    Edge, Group, GroupId, GroupRender, Item, Layout, Node, NodeRef, Side, Step, ToolbarItem,
+    catalog_is_complete,
 };
 
 /// 编辑器工具栏的布局（只用主槽；副槽留给草稿箱那类左右分槽的面板）
@@ -348,7 +348,11 @@ mod tests {
         assert_eq!(ToolbarLayout::decode("ExecRun,ExecRun|"), None, "重复项");
         assert_eq!(ToolbarLayout::decode("NotAnItem,ExecAll"), None, "未知名字");
         assert_eq!(ToolbarLayout::decode("v2:"), None, "v2 全空");
-        assert_eq!(ToolbarLayout::decode("v2:ExecRun|{ExecRun}"), None, "跨节点重复");
+        assert_eq!(
+            ToolbarLayout::decode("v2:ExecRun|{ExecRun}"),
+            None,
+            "跨节点重复"
+        );
     }
 
     #[test]
@@ -455,7 +459,11 @@ mod tests {
         );
         // 再往前一次到最前，之后拒绝
         assert!(layout.move_node(NodeRef::Group(analyze), Step::Prev));
-        assert_eq!(layout.groups(Side::Primary)[0].id, analyze, "分析组换到最前");
+        assert_eq!(
+            layout.groups(Side::Primary)[0].id,
+            analyze,
+            "分析组换到最前"
+        );
         assert!(
             !layout.move_node(NodeRef::Group(analyze), Step::Prev),
             "已在最前，再往前必失败"
@@ -603,7 +611,11 @@ mod tests {
         let save = layout.groups(Side::Primary)[3].id;
         layout.toggle_collapsed(save);
         layout.reset();
-        assert_eq!(layout, ToolbarLayout::default_layout(), "重置必须回到出厂布局");
+        assert_eq!(
+            layout,
+            ToolbarLayout::default_layout(),
+            "重置必须回到出厂布局"
+        );
         assert!(layout.nodes(Side::Secondary).is_empty(), "副槽清空");
     }
 

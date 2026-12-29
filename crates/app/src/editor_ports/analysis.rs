@@ -19,12 +19,12 @@
 //   - 线程口径：`AnalysisGateway::run` 是同步契约，内部开专用 runtime 并阻塞等结果
 //     （与 `WorkbenchSqlGateway` 同一种范式）；这条 runtime 只服务分析通道，不与执行 runtime 抢 worker。
 
-use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::mpsc;
 
 use editor_model::channel::ExecChannel;
-use editor_model::contract::exec::FetchDirective;
 use editor_model::contract::ContractError;
+use editor_model::contract::exec::FetchDirective;
 use editor_services::sql::analysis::{AnalysisGateway, AnalysisRequest};
 use editor_services::sql::executor::QueryOutcome;
 use editor_services::sql::federation::explain_federation_error;
@@ -32,7 +32,7 @@ use engine::analysis::kernel::SessionHandle;
 use engine::driver::utils::returns_rows;
 use engine::duckdb::federation::attach_mount::{self, DATA_OBJECTS_OWNER};
 use engine::persistence::analysis_sources;
-use engine::services::sql_service::{window_sql, DEFAULT_FETCH_ROWS};
+use engine::services::sql_service::{DEFAULT_FETCH_ROWS, window_sql};
 
 /// 分析通道执行面（进程内一份；宿主装配期建一次）
 pub struct WorkbenchAnalysis {
@@ -49,9 +49,7 @@ impl WorkbenchAnalysis {
             .enable_all()
             .thread_name("rds-editor-analysis-rt")
             .build()
-            .map_err(|error| {
-                ContractError::new(format!("分析通道 runtime 建不起来：{error}"))
-            })?;
+            .map_err(|error| ContractError::new(format!("分析通道 runtime 建不起来：{error}")))?;
         Ok(Self {
             _runtime: Arc::new(runtime),
         })
@@ -222,11 +220,7 @@ async fn open_federated(owner: &str) -> Result<SessionHandle, ContractError> {
 }
 
 /// 分析实例上按 **owner（文档 id）** 取会话；`label` 是面板 / 日志里显示的档位词
-fn session_of(
-    owner: &str,
-    tag: &str,
-    label: &'static str,
-) -> Result<SessionHandle, ContractError> {
+fn session_of(owner: &str, tag: &str, label: &'static str) -> Result<SessionHandle, ContractError> {
     let instance = engine::duckdb::instance::instance()
         .map_err(|error| ContractError::new(format!("分析实例起不来：{error}")))?;
     let session = instance

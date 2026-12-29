@@ -49,7 +49,9 @@ fn typing_flips_dirty_and_reports_to_the_host(cx: &mut TestAppContext) {
     let recorded = Rc::clone(&hits);
     let (view, cx) = cx.add_window_view(|window, cx| {
         EditorView::new(sql_panel(), &SQL_PROFILE, "SELECT 1;", window, cx).with_change_sink(
-            move |id: &DocumentId, _window, _cx| recorded.borrow_mut().push(id.as_str().to_string()),
+            move |id: &DocumentId, _window, _cx| {
+                recorded.borrow_mut().push(id.as_str().to_string())
+            },
         )
     });
     draw(cx);
@@ -61,7 +63,11 @@ fn typing_flips_dirty_and_reports_to_the_host(cx: &mut TestAppContext) {
 
     assert!(dirty_of(cx, &view), "用户敲键后必须翻脏");
     let reported = hits.borrow().clone();
-    assert_eq!(reported, vec!["doc-1".to_string()], "每次改动都要带出文档身份");
+    assert_eq!(
+        reported,
+        vec!["doc-1".to_string()],
+        "每次改动都要带出文档身份"
+    );
 
     // 状态栏是脏标的消费端：同一份面板快照必须显示"未保存"
     cx.update(|_window, cx| {
@@ -87,15 +93,16 @@ fn programmatic_write_does_not_look_like_user_editing(cx: &mut TestAppContext) {
     let hits: Rc<RefCell<usize>> = Rc::new(RefCell::new(0));
     let recorded = Rc::clone(&hits);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(), &SQL_PROFILE, "SELECT 1;", window, cx).with_change_sink(
-            move |_id: &DocumentId, _window, _cx| *recorded.borrow_mut() += 1,
-        )
+        EditorView::new(sql_panel(), &SQL_PROFILE, "SELECT 1;", window, cx)
+            .with_change_sink(move |_id: &DocumentId, _window, _cx| *recorded.borrow_mut() += 1)
     });
     draw(cx);
 
     // 打开文件 / 追加 SQL / 另存回填都走这条：不得冒充用户改动
     cx.update(|window, cx| {
-        view.update(cx, |view, view_cx| view.set_text("SELECT 2;", window, view_cx));
+        view.update(cx, |view, view_cx| {
+            view.set_text("SELECT 2;", window, view_cx)
+        });
     });
     draw(cx);
 

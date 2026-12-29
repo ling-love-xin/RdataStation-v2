@@ -239,7 +239,11 @@ pub struct ChainStepView {
 impl ChainStepView {
     /// 这一棵树有多少节（含根）
     pub fn steps(&self) -> usize {
-        1 + self.children.iter().map(ChainStepView::steps).sum::<usize>()
+        1 + self
+            .children
+            .iter()
+            .map(ChainStepView::steps)
+            .sum::<usize>()
     }
 }
 
@@ -357,8 +361,8 @@ mod tests {
 
     #[test]
     fn an_empty_panel_explains_itself() {
-        let state =
-            SqlPanelState::new(SqlPanelKind::Lineage, "无法追源").with_problem("该列来自基表，需要连接的表目录");
+        let state = SqlPanelState::new(SqlPanelKind::Lineage, "无法追源")
+            .with_problem("该列来自基表，需要连接的表目录");
         assert!(state.is_empty(), "没有行时 is_empty 为真");
         assert!(state.problem.is_some(), "空态必须给原因");
         assert_eq!(state.detail, None);

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use editor_model::contract::svc::HistoryPort;
-use editor_model::history::{HistoryItem, HistoryQuery, EXEC_HISTORY_PAGE_SIZE, revision};
+use editor_model::history::{EXEC_HISTORY_PAGE_SIZE, HistoryItem, HistoryQuery, revision};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
@@ -293,7 +293,11 @@ impl HistoryPanel {
     /// 「加载更多」：从当前 offset 继续取下一页，满页则还有更多
     pub fn load_more(&mut self, cx: &mut Context<Self>) {
         let query = self.query();
-        match self.port.page(&query, EXEC_HISTORY_PAGE_SIZE, self.offset + EXEC_HISTORY_PAGE_SIZE) {
+        match self.port.page(
+            &query,
+            EXEC_HISTORY_PAGE_SIZE,
+            self.offset + EXEC_HISTORY_PAGE_SIZE,
+        ) {
             Ok(items) => {
                 self.has_more = items.len() == EXEC_HISTORY_PAGE_SIZE;
                 self.offset += EXEC_HISTORY_PAGE_SIZE;
@@ -356,7 +360,9 @@ impl HistoryPanel {
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |_this, cx| {
             loop {
-                executor.timer(Duration::from_millis(PUMP_INTERVAL_MS)).await;
+                executor
+                    .timer(Duration::from_millis(PUMP_INTERVAL_MS))
+                    .await;
                 let alive = weak
                     .update(cx, |this, cx| this.refresh_if_stale(cx))
                     .is_ok();

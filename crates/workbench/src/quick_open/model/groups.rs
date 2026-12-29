@@ -1,8 +1,8 @@
 //! 结果分组与上限：按模式组装各组行、空组不出现、超上限截断记账。
 
-use super::*;
 use super::scoring::{filter_ranked, rank_row};
 use super::sources::{connection_rows, meta_key};
+use super::*;
 
 /// 命令目录转发：目录本体在 [`crate::quick_open::commands`]（那里有 id / keywords / 动作），
 /// 本模块只做「行 + 匹配」这一层（`filter_ranked` 要认识 `match_text`）。

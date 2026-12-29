@@ -1,4 +1,4 @@
-﻿// 责任: Connection 后端的数据面——把 `ExecRequest` 变成一次真实查询并装成 `Envelope`。
+// 责任: Connection 后端的数据面——把 `ExecRequest` 变成一次真实查询并装成 `Envelope`。
 //
 // 边界：
 //   - 本文件**不碰驱动**：SQL 真正怎么发、结果怎么翻译成 `TableData` 由宿主注入的
@@ -266,9 +266,8 @@ impl ConnectionExecutor {
     /// **连接就绪不在这一层**：端口是 UI 线程对象（`Rc`），异步后端不再持它，
     /// 提交侧（`app::editor_adapter::run_all`）先判 `is_connected` 再入队。
     pub fn check(&self, request: &ExecRequest) -> Result<(), ContractError> {
-        let _conn = Self::connection_of(request).ok_or_else(|| {
-            ContractError::new("连接后端收到的不是连接目标")
-        })?;
+        let _conn = Self::connection_of(request)
+            .ok_or_else(|| ContractError::new("连接后端收到的不是连接目标"))?;
         if request.is_empty() {
             return Err(ContractError::new("没有可执行内容"));
         }

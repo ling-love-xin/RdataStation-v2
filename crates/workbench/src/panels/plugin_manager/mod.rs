@@ -28,6 +28,7 @@ use plugin::ContributionCounts;
 use super::left_tabs::PluginPanel;
 use widgets::PluginFilter;
 
+mod audit;
 mod cards;
 mod detail;
 pub(crate) mod extensions;
@@ -35,7 +36,6 @@ mod render;
 #[cfg(test)]
 mod tests;
 mod widgets;
-mod audit;
 
 pub(crate) use widgets::plugin_disable_block_reason;
 

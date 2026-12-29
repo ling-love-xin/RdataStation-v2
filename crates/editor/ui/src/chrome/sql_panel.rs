@@ -22,16 +22,12 @@ use super::{sql_lineage_graph, sql_plan_tree};
 pub fn body(state: &SqlPanelState, cx: &App) -> AnyElement {
     let muted = cx.theme().colors.muted_foreground;
     let mono = cx.theme().mono_font_family.clone();
-    let mut content = div()
-        .v_flex()
-        .w_full()
-        .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(SharedString::from(state.summary.clone())),
-        );
+    let mut content = div().v_flex().w_full().gap_2().child(
+        div()
+            .text_xs()
+            .text_color(muted)
+            .child(SharedString::from(state.summary.clone())),
+    );
 
     if let Some(graph) = &state.graph {
         // 坐标纯函数算、原生 GPUI 画（不引 webview / JS）
@@ -115,9 +111,9 @@ fn footnote(kind: SqlPanelKind) -> Option<&'static str> {
         // 资源清单就是语句里写到的那些名字，没有需要交代的前提
         SqlPanelKind::Resources => None,
         // 最容易被当成"数据库的真实计划"的一档：必须当场说清它是什么
-        SqlPanelKind::Explain => {
-            Some("静态分析 · 这是本地逻辑算子图，不是源库 EXPLAIN；要数据库自己的计划请用「执行计划」")
-        }
+        SqlPanelKind::Explain => Some(
+            "静态分析 · 这是本地逻辑算子图，不是源库 EXPLAIN；要数据库自己的计划请用「执行计划」",
+        ),
     }
 }
 

@@ -248,4 +248,3 @@ pub(crate) fn driver_props_panel_ui<H: 'static>(
     }
     tab
 }
-

@@ -30,14 +30,14 @@ pub mod accel;
 pub mod catalog;
 mod executor;
 mod explain;
-mod extension;
-pub mod extensions;
 /// 表 → 文件（`COPY … TO`）：导出与「保存到草稿」共用，只收 csv / parquet / json
 pub mod export;
+mod extension;
+pub mod extensions;
 pub mod federation;
-pub mod file_view;
 /// 文件源（加源 → 文件）：模型 / SQL 计划与校验 / 扫描 / 安装（见 `docs/architecture/layout/add-source-spec.md`）
 pub mod file_source;
+pub mod file_view;
 /// 健康度快照（状态栏「分析引擎」面板的读数入口；见 `docs/architecture/ui/status-bar-analysis-engine.md`）
 pub mod health;
 /// 分析实例 / 会话层：一个进程实例 + 每个 SQL 编辑器一条会话（catalog 共享、`TEMP` 会话级）

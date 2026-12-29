@@ -128,7 +128,10 @@ impl HistoryItem {
             &self.driver_text,
             &self.sources_text,
             &self.lineage_text,
-        ].into_iter().flatten() {
+        ]
+        .into_iter()
+        .flatten()
+        {
             parts.push(text.clone());
         }
         if let Some(error) = &self.error {

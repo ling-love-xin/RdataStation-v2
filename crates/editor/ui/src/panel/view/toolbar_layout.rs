@@ -56,7 +56,9 @@ impl EditorView {
                 // 折叠只是面板里的收拢，不改工具栏本体：它仍算"布局变过"以便出帧
                 true
             }
-            ToolbarOp::MoveItem { group, id, step } => self.panel.move_toolbar_item(group, id, step),
+            ToolbarOp::MoveItem { group, id, step } => {
+                self.panel.move_toolbar_item(group, id, step)
+            }
             ToolbarOp::MoveItemTo { group, id, edge } => {
                 self.panel.move_toolbar_item_to(group, id, edge)
             }

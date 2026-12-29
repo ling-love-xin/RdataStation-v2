@@ -104,4 +104,3 @@ pub(crate) fn result_row_ui<H: 'static>(
     }
     col.into_any_element()
 }
-

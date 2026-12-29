@@ -404,7 +404,14 @@ pub fn mysql_requires_text_protocol(sql: &str) -> bool {
     const DDL: [&str; 4] = ["create", "alter", "drop", "rename"];
     const OBJECTS: [&str; 5] = ["procedure", "function", "trigger", "event", "server"];
     const SERVER_STMTS: [&str; 8] = [
-        "install", "uninstall", "flush", "reset", "kill", "shutdown", "lock", "unlock",
+        "install",
+        "uninstall",
+        "flush",
+        "reset",
+        "kill",
+        "shutdown",
+        "lock",
+        "unlock",
     ];
 
     let rest = skip_leading_comments(sql);
@@ -681,8 +688,8 @@ pub fn schema_context_sql(schema: &str, flavor: SqlFlavor) -> Option<String> {
 /// 该方言没有 schema 概念（SQLite）。**失败只提示不阻断**由调用方负责（DBeaver 同策略）：
 /// 设了一个不存在的 schema，PG 会在语句执行时报错，但连接本身是健康的。
 pub fn session_default_schema_sql(advanced_options: Option<&str>, db_type: &str) -> Option<String> {
-    let schema =
-        connection::model::SessionSettings::from_advanced_options(advanced_options).default_schema?;
+    let schema = connection::model::SessionSettings::from_advanced_options(advanced_options)
+        .default_schema?;
     let flavor = flavor_from_db_type(db_type)?;
     schema_context_sql(&schema, flavor)
 }
@@ -749,7 +756,9 @@ pub fn byte_offset_for_char(sql: &str, one_based_char: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{affected_rows_result, mysql_requires_text_protocol, returns_rows, wrappable_in_subquery};
+    use super::{
+        affected_rows_result, mysql_requires_text_protocol, returns_rows, wrappable_in_subquery,
+    };
 
     /// 【MySQL 1295】prepared 协议不接受的语句集合：命中即切文本协议。
     ///
@@ -1059,8 +1068,11 @@ mod schema_context_tests {
         );
         // MySQL：没有「恢复默认库」语句，默认库取 URL 的库段（查询串要剥掉）。
         assert_eq!(
-            default_schema_reset_sql("mysql_native", "mysql://root:pw@h:3306/mall?ssl-mode=DISABLED")
-                .as_deref(),
+            default_schema_reset_sql(
+                "mysql_native",
+                "mysql://root:pw@h:3306/mall?ssl-mode=DISABLED"
+            )
+            .as_deref(),
             Some("USE `mall`")
         );
         assert_eq!(
@@ -1068,10 +1080,19 @@ mod schema_context_tests {
             Some("USE `db`")
         );
         // 没写库段 → 无从恢复，宁可不发也不要发一句错的。
-        assert_eq!(default_schema_reset_sql("mysql_native", "mysql://u:p@h:3306"), None);
+        assert_eq!(
+            default_schema_reset_sql("mysql_native", "mysql://u:p@h:3306"),
+            None
+        );
         // 文件型 / 不认识的驱动：不注入。
-        assert_eq!(default_schema_reset_sql("sqlite", "sqlite://D:\\x.db"), None);
-        assert_eq!(default_schema_reset_sql("jdbc:postgresql", "jdbc:postgresql://h/db"), None);
+        assert_eq!(
+            default_schema_reset_sql("sqlite", "sqlite://D:\\x.db"),
+            None
+        );
+        assert_eq!(
+            default_schema_reset_sql("jdbc:postgresql", "jdbc:postgresql://h/db"),
+            None
+        );
     }
 
     /// 【T2c-1】「改会话默认 schema」的语句判定：驱动据此记下会话状态。
@@ -1187,7 +1208,10 @@ mod schema_context_tests {
             None
         );
         assert_eq!(session_pre_query_sql(Some("{oops")), None);
-        assert_eq!(session_pre_query_sql(Some(r#"{"session":{"default_schema":"x"}}"#)), None);
+        assert_eq!(
+            session_pre_query_sql(Some(r#"{"session":{"default_schema":"x"}}"#)),
+            None
+        );
     }
 }
 

@@ -12,7 +12,7 @@ use editor_model::ids::LangId;
 use editor_model::lang::registry;
 use editor_model::result::Placement;
 use editor_services::sql::scope::{self, RunTarget};
-use engine::sql::{explain_sql, SqlDialect};
+use engine::sql::{SqlDialect, explain_sql};
 
 use crate::editor_adapter::RunError;
 
@@ -103,7 +103,10 @@ impl RunCommand {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ran {
     /// 已把请求交给执行通道；`notified` = 文档有结果区宿主且回执泵已装（结果会露面）
-    Submitted { scope: scope::RunScope, notified: bool },
+    Submitted {
+        scope: scope::RunScope,
+        notified: bool,
+    },
     /// 没有可执行内容（空文档 / 只有注释）：提示，不提交
     Refused,
     /// 适配器拒绝（未绑定 / 只读 / 未连接 / 单元文档 …）
@@ -405,7 +408,10 @@ mod tests {
     fn cell_at_treats_a_marker_line_as_the_cell_below_it() {
         let marker = NOTE.find("# %% [python]").unwrap();
         let (index, _) = cell_at(NOTE, marker).expect("分隔行算下面那格");
-        assert_eq!(index, 1, "在 `# %%` 行按运行，跑的是下面那格（VSCode 同口径）");
+        assert_eq!(
+            index, 1,
+            "在 `# %%` 行按运行，跑的是下面那格（VSCode 同口径）"
+        );
         assert_eq!(cell_at(NOTE, NOTE.len()).map(|(index, _)| index), Some(1));
     }
 
@@ -417,16 +423,30 @@ mod tests {
 
     #[test]
     fn cell_lang_translates_hints_and_falls_back_to_the_document_language() {
-        assert_eq!(cell_lang(Some("sql"), registry::PYTHON), Some(registry::SQL));
+        assert_eq!(
+            cell_lang(Some("sql"), registry::PYTHON),
+            Some(registry::SQL)
+        );
         assert_eq!(cell_lang(Some("py"), registry::SQL), Some(registry::PYTHON));
-        assert_eq!(cell_lang(Some("jl"), registry::SQL).map(LangId::as_str), Some("julia"));
-        assert_eq!(cell_lang(None, registry::PYTHON), Some(registry::PYTHON), "没有提示跟文档语言");
+        assert_eq!(
+            cell_lang(Some("jl"), registry::SQL).map(LangId::as_str),
+            Some("julia")
+        );
+        assert_eq!(
+            cell_lang(None, registry::PYTHON),
+            Some(registry::PYTHON),
+            "没有提示跟文档语言"
+        );
         assert_eq!(
             cell_lang(Some("markdown"), registry::PYTHON),
             Some(registry::MARKDOWN),
             "说明格归 MARKDOWN，由「不是可执行语言」那一步统一拒"
         );
-        assert_eq!(cell_lang(Some("bash"), registry::PYTHON), None, "认不出的提示必须拒绝");
+        assert_eq!(
+            cell_lang(Some("bash"), registry::PYTHON),
+            None,
+            "认不出的提示必须拒绝"
+        );
     }
 
     /// 「全部运行」的清单只留跑得了的格，且格号必须是**原序**（重编号会让卡片对错格）
@@ -470,7 +490,11 @@ print(2)
     fn cell_run_ids_round_trip() {
         assert_eq!(cell_run_id(12), "cell-12");
         assert_eq!(cell_run_index("cell-12"), Some(12));
-        assert_eq!(cell_run_index("cell-12-3"), None, "带序号的是执行句柄，不是排程标识");
+        assert_eq!(
+            cell_run_index("cell-12-3"),
+            None,
+            "带序号的是执行句柄，不是排程标识"
+        );
         assert_eq!(cell_run_index("run-7"), None);
     }
 }

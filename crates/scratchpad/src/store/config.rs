@@ -2,15 +2,13 @@
 //
 //! Split out of `store.rs` (W5) - pure move, behavior unchanged.
 
-
 use tokio::fs;
 
 use crate::models::ScratchpadConfig;
 use shared::error::{CoreError, StorageError};
 
-
-use super::*;
 use super::path_ops::*;
+use super::*;
 
 impl ScratchpadStore {
     pub async fn ensure_dir(&self) -> Result<(), CoreError> {
@@ -62,7 +60,10 @@ impl ScratchpadStore {
     }
     /// 写 config 文件 + 更新缓存（**不**调 [`Self::ensure_dir`]，供 `ensure_dir` 内部路径
     /// 使用，避免递归）。调用方需保证 `.RSmeta/scratchpad/` 已存在。
-    pub(super) async fn write_config_direct(&self, config: &ScratchpadConfig) -> Result<(), CoreError> {
+    pub(super) async fn write_config_direct(
+        &self,
+        config: &ScratchpadConfig,
+    ) -> Result<(), CoreError> {
         let json = serde_json::to_string_pretty(config).map_err(|e| {
             CoreError::storage(StorageError::Serialization {
                 format: "JSON".to_string(),

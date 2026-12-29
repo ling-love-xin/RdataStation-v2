@@ -85,11 +85,7 @@ impl ResolvedPolicies {
     ///
     /// 放行清单按「只读语义」判定，而不是只认 SELECT：`SHOW` / `EXPLAIN` / `DESCRIBE`
     /// / `WITH … SELECT` 都不写数据；DDL 在只读档里也一并拦（它比 DDL 阻断更严）。
-    pub fn check_statement(
-        &self,
-        stmt: &SqlStatementType,
-        sql: &str,
-    ) -> Result<(), CoreError> {
+    pub fn check_statement(&self, stmt: &SqlStatementType, sql: &str) -> Result<(), CoreError> {
         if self.is_empty() {
             return Ok(());
         }
@@ -122,11 +118,7 @@ impl ResolvedPolicies {
     /// 只认 UPDATE / DELETE——INSERT 是追加、TRUNCATE 属于 DDL（由 `block_ddl` 管），
     /// 都不走这条。是否需要确认是**事实**，弹不弹窗由 UI 决定（引擎侧只做兜底拒绝）。
     pub fn dml_needs_confirm(&self, stmt: &SqlStatementType) -> bool {
-        self.dml_confirm
-            && matches!(
-                stmt,
-                SqlStatementType::Update | SqlStatementType::Delete
-            )
+        self.dml_confirm && matches!(stmt, SqlStatementType::Update | SqlStatementType::Delete)
     }
 
     /// 超时取值：调用方显式给的优先；没给才用环境值。
@@ -212,7 +204,8 @@ pub fn dml_confirm_error(environment: &str, sql: &str) -> CoreError {
     )
 }
 
-fn policy_error(code: &str, sql: &str, message: String) -> CoreError {    CoreError::database(DatabaseError::query(
+fn policy_error(code: &str, sql: &str, message: String) -> CoreError {
+    CoreError::database(DatabaseError::query(
         format!("[{code}] {message}"),
         sql.to_string(),
     ))
@@ -290,8 +283,14 @@ pub fn resolve_from_rows(
         };
         match policy_type.trim().to_ascii_lowercase().as_str() {
             "security" => {
-                p.read_only |= v.get("read_only").and_then(|x| x.as_bool()).unwrap_or(false);
-                p.block_ddl |= v.get("block_ddl").and_then(|x| x.as_bool()).unwrap_or(false);
+                p.read_only |= v
+                    .get("read_only")
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false);
+                p.block_ddl |= v
+                    .get("block_ddl")
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false);
                 // 写确认：原型 Tab1 的安全策略块里是「DML 需确认」开关。两个键都认
                 // （`confirm_dml` 为规范键，`dml_confirm` 兼容手写 JSON）。
                 p.dml_confirm |= v
@@ -338,18 +337,17 @@ fn string_list(v: Option<&serde_json::Value>) -> Vec<String> {
 /// 每条 SQL 都查一次库会把 2 次 SQLite 读塞进热路径（SELECT 也走这里），所以按
 /// 环境 id 做一个**短 TTL 进程缓存**（5 秒）：改策略最多 5 秒后生效——比「每次执行都
 /// 两次读」省得多，也不会让改策略像没生效（原型要求的「建连快照」更保守，见模块头）。
-pub async fn resolve_for_environment(
-    environment_id: Option<&str>,
-) -> ResolvedPolicies {
+pub async fn resolve_for_environment(environment_id: Option<&str>) -> ResolvedPolicies {
     let Some(env_id) = environment_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return ResolvedPolicies::default();
     };
     const TTL: std::time::Duration = std::time::Duration::from_secs(5);
     if let Ok(cache) = policy_cache().lock()
         && let Some((at, p)) = cache.get(env_id)
-            && at.elapsed() < TTL {
-                return p.clone();
-            }
+        && at.elapsed() < TTL
+    {
+        return p.clone();
+    }
     let Some(gdb) = crate::migration::get_global_db_manager() else {
         return ResolvedPolicies::default();
     };
@@ -376,9 +374,8 @@ pub async fn resolve_for_environment(
     resolved
 }
 
-type PolicyCache = std::sync::Mutex<
-    std::collections::HashMap<String, (std::time::Instant, ResolvedPolicies)>,
->;
+type PolicyCache =
+    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, ResolvedPolicies)>>;
 
 fn policy_cache() -> &'static PolicyCache {
     static CACHE: std::sync::OnceLock<PolicyCache> = std::sync::OnceLock::new();
@@ -392,7 +389,11 @@ fn policy_cache() -> &'static PolicyCache {
 pub fn policy_overrides(advanced_options: Option<&str>) -> Vec<String> {
     advanced_options
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        .and_then(|v| v.get("policy_overrides").and_then(|x| x.as_array()).cloned())
+        .and_then(|v| {
+            v.get("policy_overrides")
+                .and_then(|x| x.as_array())
+                .cloned()
+        })
         .map(|arr| {
             arr.iter()
                 .filter_map(|item| item.as_str())
@@ -760,7 +761,13 @@ mod tests {
     fn audit_record_marks_denied_as_warn_and_truncates_sql() {
         use rds_store::logging::record::LogLevel;
         let long = "S".repeat(600);
-        let rec = build_audit_record("conn-1", Some("prod"), &long, "denied", Some("ENV_POLICY_READ_ONLY"));
+        let rec = build_audit_record(
+            "conn-1",
+            Some("prod"),
+            &long,
+            "denied",
+            Some("ENV_POLICY_READ_ONLY"),
+        );
         assert_eq!(rec.target, "audit.sql");
         assert_eq!(rec.level, LogLevel::Warn, "被拦语句应为 Warn");
         let fields: serde_json::Value =
@@ -769,7 +776,11 @@ mod tests {
         assert_eq!(fields["environment"], "prod");
         assert_eq!(fields["conn"], "conn-1");
         assert_eq!(fields["detail"], "ENV_POLICY_READ_ONLY");
-        assert_eq!(rec.message.chars().filter(|c| *c == 'S').count(), 500, "SQL 片段限 500 字符");
+        assert_eq!(
+            rec.message.chars().filter(|c| *c == 'S').count(),
+            500,
+            "SQL 片段限 500 字符"
+        );
         assert!(rec.message.contains("env=prod"));
         let ok = build_audit_record("conn-1", None, "SELECT 1", "allowed", None);
         assert_eq!(ok.level, LogLevel::Info);
@@ -791,7 +802,10 @@ mod tests {
         assert!(p.dml_needs_confirm(&SqlStatementType::Delete));
         assert!(!p.dml_needs_confirm(&SqlStatementType::Insert), "追加不算");
         assert!(!p.dml_needs_confirm(&SqlStatementType::Select));
-        assert!(!p.dml_needs_confirm(&SqlStatementType::Ddl), "DDL 归 block_ddl 管");
+        assert!(
+            !p.dml_needs_confirm(&SqlStatementType::Ddl),
+            "DDL 归 block_ddl 管"
+        );
 
         let confirm = DmlConfirm::for_statement(
             &p,
@@ -806,7 +820,9 @@ mod tests {
         // 未配置 = 不需要确认（未绑定环境也走这条）
         let off = resolve_from_rows(Some("staging".into()), &[]);
         assert!(!off.dml_confirm);
-        assert!(DmlConfirm::for_statement(&off, &SqlStatementType::Delete, "delete from t").is_none());
+        assert!(
+            DmlConfirm::for_statement(&off, &SqlStatementType::Delete, "delete from t").is_none()
+        );
     }
 
     #[test]
@@ -881,11 +897,7 @@ mod tests {
         // 通配只在 * 处生效：无 * 的写死名单按字面比较
         let literal = resolve_from_rows(
             Some("prod".into()),
-            &[(
-                "schema".into(),
-                Some(r#"{"exclude":["tmp"]}"#.into()),
-                true,
-            )],
+            &[("schema".into(), Some(r#"{"exclude":["tmp"]}"#.into()), true)],
         );
         assert!(!literal.schema_visible("tmp"));
         assert!(literal.schema_visible("tmp_2"), "无 * 不得前缀匹配");
@@ -919,7 +931,11 @@ mod tests {
     #[test]
     fn disabled_or_null_policies_are_ignored() {
         let rows = vec![
-            ("security".to_string(), Some(r#"{"read_only":true}"#.into()), false),
+            (
+                "security".to_string(),
+                Some(r#"{"read_only":true}"#.into()),
+                false,
+            ),
             ("security".to_string(), None, true),
             ("security".to_string(), Some("not-json".into()), true),
         ];
@@ -940,7 +956,8 @@ mod tests {
         );
         assert!(p.check_statement(&ALL, "SELECT 1").is_ok());
         assert!(
-            p.check_statement(&SqlStatementType::Unknown, "SHOW TABLES").is_ok(),
+            p.check_statement(&SqlStatementType::Unknown, "SHOW TABLES")
+                .is_ok(),
             "分类器不认识的只读语句（SHOW）应放行"
         );
         let err = p
@@ -961,7 +978,10 @@ mod tests {
                 true,
             )],
         );
-        assert!(p.check_statement(&SqlStatementType::Select, "SELECT 1").is_ok());
+        assert!(
+            p.check_statement(&SqlStatementType::Select, "SELECT 1")
+                .is_ok()
+        );
         assert!(
             p.check_statement(&SqlStatementType::Update, "UPDATE t SET a=1")
                 .is_ok(),

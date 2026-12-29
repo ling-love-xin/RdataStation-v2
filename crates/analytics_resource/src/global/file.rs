@@ -25,22 +25,20 @@ impl GlobalInstanceStore {
 
     /// 全局文件 CAS 的 mark-sweep：保留仍被任一 `file_asset_versions` 行引用的 manifest，
     /// 其余超过 grace 的孤儿对象释放。表不看 CAS（表快照由 `table_gc` 回收）。
-    pub(crate) fn gc_file_cas(
-        &self,
-        grace: std::time::Duration,
-    ) -> Result<CasGcReport, CoreError> {
-        let keep: std::collections::HashSet<String> = self.with_sqlite(|conn| {
-            let mut stmt = conn
-                .prepare("SELECT manifest_id FROM file_asset_versions")
-                .map_err(sqlite_err("prepare_gc_global_file_cas"))?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(sqlite_err("query_gc_global_file_cas"))?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(sqlite_err("collect_gc_global_file_cas"))
-        })?
-        .into_iter()
-        .collect();
+    pub(crate) fn gc_file_cas(&self, grace: std::time::Duration) -> Result<CasGcReport, CoreError> {
+        let keep: std::collections::HashSet<String> = self
+            .with_sqlite(|conn| {
+                let mut stmt = conn
+                    .prepare("SELECT manifest_id FROM file_asset_versions")
+                    .map_err(sqlite_err("prepare_gc_global_file_cas"))?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(sqlite_err("query_gc_global_file_cas"))?;
+                rows.collect::<Result<Vec<_>, _>>()
+                    .map_err(sqlite_err("collect_gc_global_file_cas"))
+            })?
+            .into_iter()
+            .collect();
         Ok(self.file_cas().gc(&keep, grace))
     }
 

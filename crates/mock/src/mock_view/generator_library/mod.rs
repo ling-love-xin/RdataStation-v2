@@ -686,9 +686,10 @@ impl CreateDraft {
                 DraftParam::Complex { key, state } => {
                     let text = state.read(cx).value().to_string();
                     if let Ok(value) = parse_complex_param(key, &text)
-                        && let Some(patched) = patch_param_value(&config, key, value) {
-                            config = patched;
-                        }
+                        && let Some(patched) = patch_param_value(&config, key, value)
+                    {
+                        config = patched;
+                    }
                 }
             }
         }

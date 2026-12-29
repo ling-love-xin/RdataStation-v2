@@ -51,7 +51,7 @@ pub fn same(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical, same, ALIASES};
+    use super::{ALIASES, canonical, same};
 
     #[test]
     fn aliases_map_to_real_names() {

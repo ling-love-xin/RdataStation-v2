@@ -9,7 +9,7 @@
 use editor_model::contract::exec::FetchDirective;
 use editor_model::ids::DocumentId;
 use editor_model::result::Placement;
-use rds_app::editor_result_exec::{plan, PanelFacts, Plan};
+use rds_app::editor_result_exec::{PanelFacts, Plan, plan};
 use result_panel::ports::ResultRequest;
 use result_panel::store::ResultEntry;
 
@@ -131,7 +131,11 @@ fn sort_reset_reruns_the_original_sql_not_the_rewritten_one() {
 fn sort_reset_without_origin_is_refused() {
     let mut item = entry("select a from t");
     item.origin_sql = None;
-    let refused = plan(&ResultRequest::SortReset, Some(&item), &PanelFacts::default());
+    let refused = plan(
+        &ResultRequest::SortReset,
+        Some(&item),
+        &PanelFacts::default(),
+    );
     assert!(
         matches!(refused, Plan::Refused(_)),
         "没留原句就回不到未排序状态，如实拒绝"
@@ -160,7 +164,11 @@ fn grouping_sort_reruns_the_grouping_sql_with_order_by() {
         &grouping("SELECT a, COUNT(*) AS count FROM t GROUP BY a"),
     ) {
         Plan::Run(run) => {
-            assert!(run.sql.contains("GROUP BY a"), "分组语义要留着：{}", run.sql);
+            assert!(
+                run.sql.contains("GROUP BY a"),
+                "分组语义要留着：{}",
+                run.sql
+            );
             assert!(run.sql.contains("ORDER BY"), "排序交给源库：{}", run.sql);
             assert!(run.sql.contains("DESC"), "降序带方向：{}", run.sql);
             assert_eq!(run.placement, Placement::Grouping, "分组页重跑落回分组档");

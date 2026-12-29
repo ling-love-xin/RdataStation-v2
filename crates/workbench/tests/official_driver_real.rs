@@ -194,9 +194,7 @@ fn declared_driver_properties_connect_and_ui_fabricated_keys_are_rejected() {
         // 也不把「内核本不该注册它」变成失败（插件侧的静默忽略另有单测 + D2 真机覆盖）。
         let sqlx_driver = driver.strip_suffix("_native").unwrap_or(driver);
         if !driver_is_registered(sqlx_driver) {
-            eprintln!(
-                "⏭️  {sqlx_driver}：插件未安装（注册表无此 id），第 ③ 步对照未覆盖"
-            );
+            eprintln!("⏭️  {sqlx_driver}：插件未安装（注册表无此 id），第 ③ 步对照未覆盖");
             continue;
         }
         match connect_via_record(&rt, sqlx_driver, &url, None, Some(fabricated)) {
@@ -348,7 +346,9 @@ fn pg_server_tls_capability_diagnostic() {
     match (with_tls, unambiguous) {
         (Ok(_), _) => eprintln!("ℹ️  真机 PG **支持** TLS（{judge} sslmode=require 连上了）"),
         (Err(e), true) => {
-            eprintln!("ℹ️  真机 PG **未启用** TLS（{judge} sslmode=require 也失败：{e}）——本项未覆盖")
+            eprintln!(
+                "ℹ️  真机 PG **未启用** TLS（{judge} sslmode=require 也失败：{e}）——本项未覆盖"
+            )
         }
         (Err(e), false) => eprintln!(
             "⚠️  {judge} sslmode=require 失败（{e}）——插件未装，无法区分「服务端没开 TLS」\

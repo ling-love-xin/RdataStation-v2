@@ -24,8 +24,8 @@ use rds_workbench::view::toggle_hidden_mode;
 #[test]
 fn lsp_status_chip_reflects_port_state() {
     use gpui_kit::assets::IconName as Catalog;
-    use rds_workbench::view::lsp_status_chip;
     use rds_workbench::view::LspBlock;
+    use rds_workbench::view::lsp_status_chip;
 
     // 就绪：server 图标 + 「就绪」
     let (icon, text) = lsp_status_chip(true, true, None);
@@ -150,14 +150,23 @@ fn ui_size_constants_match_design() {
 fn view_layer_has_no_raw_size_literals() {
     let sources: &[(&str, &str)] = &[
         ("view/mod.rs", include_str!("../src/view/mod.rs")),
-        ("view/lifecycle.rs", include_str!("../src/view/lifecycle.rs")),
-        ("view/workspace.rs", include_str!("../src/view/workspace.rs")),
+        (
+            "view/lifecycle.rs",
+            include_str!("../src/view/lifecycle.rs"),
+        ),
+        (
+            "view/workspace.rs",
+            include_str!("../src/view/workspace.rs"),
+        ),
         ("view/dock.rs", include_str!("../src/view/dock.rs")),
         ("view/actions.rs", include_str!("../src/view/actions.rs")),
         ("view/status.rs", include_str!("../src/view/status.rs")),
         ("view/render.rs", include_str!("../src/view/render.rs")),
         ("panels/mod.rs", include_str!("../src/panels/mod.rs")),
-        ("panels/dashboard.rs", include_str!("../src/panels/dashboard.rs")),
+        (
+            "panels/dashboard.rs",
+            include_str!("../src/panels/dashboard.rs"),
+        ),
         (
             "panels/project_picker.rs",
             include_str!("../src/panels/project_picker.rs"),
@@ -604,14 +613,35 @@ fn has_literal_px(src: &str) -> bool {
 fn ui_sources_have_no_raw_color_literals() {
     let sources: &[(&str, &str)] = &[
         ("workbench/view/mod.rs", include_str!("../src/view/mod.rs")),
-        ("workbench/view/lifecycle.rs", include_str!("../src/view/lifecycle.rs")),
-        ("workbench/view/workspace.rs", include_str!("../src/view/workspace.rs")),
-        ("workbench/view/dock.rs", include_str!("../src/view/dock.rs")),
-        ("workbench/view/actions.rs", include_str!("../src/view/actions.rs")),
-        ("workbench/view/status.rs", include_str!("../src/view/status.rs")),
-        ("workbench/view/render.rs", include_str!("../src/view/render.rs")),
+        (
+            "workbench/view/lifecycle.rs",
+            include_str!("../src/view/lifecycle.rs"),
+        ),
+        (
+            "workbench/view/workspace.rs",
+            include_str!("../src/view/workspace.rs"),
+        ),
+        (
+            "workbench/view/dock.rs",
+            include_str!("../src/view/dock.rs"),
+        ),
+        (
+            "workbench/view/actions.rs",
+            include_str!("../src/view/actions.rs"),
+        ),
+        (
+            "workbench/view/status.rs",
+            include_str!("../src/view/status.rs"),
+        ),
+        (
+            "workbench/view/render.rs",
+            include_str!("../src/view/render.rs"),
+        ),
         ("panels/mod.rs", include_str!("../src/panels/mod.rs")),
-        ("panels/dashboard.rs", include_str!("../src/panels/dashboard.rs")),
+        (
+            "panels/dashboard.rs",
+            include_str!("../src/panels/dashboard.rs"),
+        ),
         (
             "panels/project_picker.rs",
             include_str!("../src/panels/project_picker.rs"),
@@ -1298,15 +1328,42 @@ fn quick_open_files_stay_within_size_budget() {
     let production: &[(&str, &str)] = &[
         ("mod.rs", include_str!("../src/quick_open/mod.rs")),
         ("host.rs", include_str!("../src/quick_open/host.rs")),
-        ("delegate/mod.rs", include_str!("../src/quick_open/delegate/mod.rs")),
-        ("delegate/chrome.rs", include_str!("../src/quick_open/delegate/chrome.rs")),
-        ("delegate/row.rs", include_str!("../src/quick_open/delegate/row.rs")),
-        ("palette/mod.rs", include_str!("../src/quick_open/palette/mod.rs")),
-        ("palette/files.rs", include_str!("../src/quick_open/palette/files.rs")),
-        ("palette/query.rs", include_str!("../src/quick_open/palette/query.rs")),
-        ("palette/render.rs", include_str!("../src/quick_open/palette/render.rs")),
-        ("palette/search.rs", include_str!("../src/quick_open/palette/search.rs")),
-        ("palette/selection.rs", include_str!("../src/quick_open/palette/selection.rs")),
+        (
+            "delegate/mod.rs",
+            include_str!("../src/quick_open/delegate/mod.rs"),
+        ),
+        (
+            "delegate/chrome.rs",
+            include_str!("../src/quick_open/delegate/chrome.rs"),
+        ),
+        (
+            "delegate/row.rs",
+            include_str!("../src/quick_open/delegate/row.rs"),
+        ),
+        (
+            "palette/mod.rs",
+            include_str!("../src/quick_open/palette/mod.rs"),
+        ),
+        (
+            "palette/files.rs",
+            include_str!("../src/quick_open/palette/files.rs"),
+        ),
+        (
+            "palette/query.rs",
+            include_str!("../src/quick_open/palette/query.rs"),
+        ),
+        (
+            "palette/render.rs",
+            include_str!("../src/quick_open/palette/render.rs"),
+        ),
+        (
+            "palette/search.rs",
+            include_str!("../src/quick_open/palette/search.rs"),
+        ),
+        (
+            "palette/selection.rs",
+            include_str!("../src/quick_open/palette/selection.rs"),
+        ),
     ];
     for (name, src) in production {
         let lines = src.lines().count();
@@ -1316,10 +1373,26 @@ fn quick_open_files_stay_within_size_budget() {
         );
     }
     let tests: &[(&str, &str)] = &[
-        ("tests/mod.rs", include_str!("../src/quick_open/tests/mod.rs")),
-        ("tests/palette.rs", include_str!("../src/quick_open/tests/palette.rs")),
-        ("tests/goto.rs", include_str!("../src/quick_open/tests/goto.rs")),
-        ("tests/host.rs", include_str!("../src/quick_open/tests/host.rs")),
+        (
+            "tests/mod.rs",
+            include_str!("../src/quick_open/tests/mod.rs"),
+        ),
+        (
+            "tests/palette.rs",
+            include_str!("../src/quick_open/tests/palette.rs"),
+        ),
+        (
+            "tests/search.rs",
+            include_str!("../src/quick_open/tests/search.rs"),
+        ),
+        (
+            "tests/goto.rs",
+            include_str!("../src/quick_open/tests/goto.rs"),
+        ),
+        (
+            "tests/host.rs",
+            include_str!("../src/quick_open/tests/host.rs"),
+        ),
     ];
     for (name, src) in tests {
         let lines = src.lines().count();
@@ -1351,7 +1424,8 @@ fn layout_lock_is_applied_to_the_dock_not_only_stored() {
 }
 
 /// 递归收集 `src/<rel>` 下的全部 `.rs` 文件（返回相对 `src/` 的路径，`/` 分隔）。
-fn scan_rs_sources(rel: &str) -> Vec<String> {    fn walk(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>) {
+fn scan_rs_sources(rel: &str) -> Vec<String> {
+    fn walk(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };

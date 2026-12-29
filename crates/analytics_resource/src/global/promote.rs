@@ -44,8 +44,8 @@ fn check_publish_base(
 impl GlobalInstanceStore {
     /// 从全局文件历史版本恢复：从该版 manifest 生成新 head（不原地回滚）。
     ///
-    /// 新版文件资产每一版都有 `file_asset_versions` 行；没有 manifest 的旧资产不再走
-    /// 历史副本兼容路径，直接明确拒绝。
+    /// 新版文件资产每一版都有 `file_asset_versions` 行；没有 manifest 的旧资产
+    /// （`versions/<asset>/vN` 副本时代）直接明确拒绝，不做兼容回退。
     pub async fn restore_global_file_version(
         &self,
         name: &str,
@@ -284,16 +284,17 @@ impl GlobalInstanceStore {
         });
 
         if let (Some(head), Some(previous)) = (head.as_ref(), previous.as_ref())
-            && previous.manifest_id == manifest.manifest_id {
-                return Ok(PromoteOutcome {
-                    resource_id: head.asset_id.clone(),
-                    name: req.name.clone(),
-                    version: head.version,
-                    row_count: Some(previous.row_count as i32),
-                    column_count: Some(previous.column_count as i32),
-                    overwritten: overwrite,
-                });
-            }
+            && previous.manifest_id == manifest.manifest_id
+        {
+            return Ok(PromoteOutcome {
+                resource_id: head.asset_id.clone(),
+                name: req.name.clone(),
+                version: head.version,
+                row_count: Some(previous.row_count as i32),
+                column_count: Some(previous.column_count as i32),
+                overwritten: overwrite,
+            });
+        }
 
         let outcome = match match head {
             Some(head) => self.append_global_table_version(
@@ -330,9 +331,10 @@ impl GlobalInstanceStore {
             }
         };
         if let Some(keep) = req.keep_versions
-            && let Err(error) = self.prune_version_tables(&req.name, keep).await {
-                tracing::warn!(error = %error, name = %req.name, "全局文件快照裁剪失败");
-            }
+            && let Err(error) = self.prune_version_tables(&req.name, keep).await
+        {
+            tracing::warn!(error = %error, name = %req.name, "全局文件快照裁剪失败");
+        }
         Ok(outcome)
     }
 
@@ -464,16 +466,17 @@ impl GlobalInstanceStore {
 
         // 内容与 head 相同：复用现有版本，不再追加空版本。
         if let (Some(head), Some(previous)) = (head.as_ref(), previous.as_ref())
-            && previous.manifest_id == manifest.manifest_id {
-                return Ok(PromoteOutcome {
-                    resource_id: head.asset_id.clone(),
-                    name: req.name.clone(),
-                    version: head.version,
-                    row_count: Some(previous.row_count as i32),
-                    column_count: Some(previous.column_count as i32),
-                    overwritten: overwrite,
-                });
-            }
+            && previous.manifest_id == manifest.manifest_id
+        {
+            return Ok(PromoteOutcome {
+                resource_id: head.asset_id.clone(),
+                name: req.name.clone(),
+                version: head.version,
+                row_count: Some(previous.row_count as i32),
+                column_count: Some(previous.column_count as i32),
+                overwritten: overwrite,
+            });
+        }
 
         let outcome = match match head {
             Some(head) => self.append_global_table_version(
@@ -511,9 +514,10 @@ impl GlobalInstanceStore {
         };
 
         if let Some(keep) = req.keep_versions
-            && let Err(error) = self.prune_version_tables(&req.name, keep).await {
-                tracing::warn!(error = %error, name = %req.name, "全局快照裁剪失败");
-            }
+            && let Err(error) = self.prune_version_tables(&req.name, keep).await
+        {
+            tracing::warn!(error = %error, name = %req.name, "全局快照裁剪失败");
+        }
         Ok(outcome)
     }
 }

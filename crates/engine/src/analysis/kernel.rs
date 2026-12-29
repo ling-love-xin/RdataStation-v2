@@ -215,8 +215,7 @@ pub fn open_with_owner(
                 None => instance::AnalysisInstance::accel_owner(&prepared_accel.source.conn_id),
             };
             let (session, _alias) =
-                accel::ensure_on_instance(&prepared_accel.source, &owner)
-                    .map_err(invalid)?;
+                accel::ensure_on_instance(&prepared_accel.source, &owner).map_err(invalid)?;
             Ok(SessionHandle::Instance {
                 session,
                 label: "accelerated",
@@ -237,7 +236,9 @@ pub fn open_with_owner(
                 )));
             }
             // 逐条对账：既防顺序错位，也防别名被宿主悄悄改掉
-            for (index, (expected, given)) in plan.mounts.iter().zip(&prepared.federated).enumerate() {
+            for (index, (expected, given)) in
+                plan.mounts.iter().zip(&prepared.federated).enumerate()
+            {
                 check_same_mount(expected, &given.mount, &format!("第 {} 个源", index + 1))?;
                 check_alias(expected, &given.source)?;
             }
@@ -262,9 +263,9 @@ pub fn open_with_owner(
             // 主源只在"它确实挂上了"时切：挂不上就保持默认 catalog，
             // 由快照里的原因告诉用户，而不是让整条查询跑在一个不存在的 catalog 上
             if let Some(primary) = plan.primary.as_deref() {
-                let ready = mounted.iter().any(|entry| {
-                    entry.alias() == primary && entry.is_ready()
-                });
+                let ready = mounted
+                    .iter()
+                    .any(|entry| entry.alias() == primary && entry.is_ready());
                 if ready {
                     session.use_catalog(primary).map_err(invalid)?;
                 }
@@ -310,9 +311,9 @@ fn invalid(message: String) -> CoreError {
 
 #[cfg(test)]
 mod tests {
-    use super::{open, PreparedMounts, SessionHandle};
+    use super::{PreparedMounts, SessionHandle, open};
     use crate::analysis::channel::AnalysisChannel;
-    use crate::analysis::mount::{plan_for, MountSpec};
+    use crate::analysis::mount::{MountSpec, plan_for};
     use crate::duckdb::accel::AccelSource;
     use crate::duckdb::federation::registry::FederatedSource;
 
@@ -339,9 +340,7 @@ mod tests {
 
     fn fed_plan(mounts: Vec<MountSpec>) -> crate::analysis::mount::SessionPlan {
         plan_for(
-            &AnalysisChannel::Federated {
-                owner: "c1".into(),
-            },
+            &AnalysisChannel::Federated { owner: "c1".into() },
             &mounts,
             None,
             "t",
@@ -387,10 +386,7 @@ mod tests {
 
     #[test]
     fn accelerated_plan_rejects_federated_sources() {
-        let entries = vec![(
-            MountSpec::sql_connection("c1"),
-            duckdb_source("c1", "c1"),
-        )];
+        let entries = vec![(MountSpec::sql_connection("c1"), duckdb_source("c1", "c1"))];
         let err = open(&accel_plan(), &PreparedMounts::federated(entries)).unwrap_err();
         assert!(format!("{err}").contains("只接受一条源"));
     }
@@ -414,10 +410,7 @@ mod tests {
             MountSpec::sql_connection("c1"),
             MountSpec::sql_connection("c2"),
         ]);
-        let entries = vec![(
-            MountSpec::sql_connection("c1"),
-            duckdb_source("c1", "c1"),
-        )];
+        let entries = vec![(MountSpec::sql_connection("c1"), duckdb_source("c1", "c1"))];
         let err = open(&plan, &PreparedMounts::federated(entries)).unwrap_err();
         assert!(format!("{err}").contains("计划 2 个，宿主给了 1 个"));
     }
@@ -434,10 +427,7 @@ mod tests {
                 MountSpec::duckdb_file(r"D:\a.duckdb"),
                 duckdb_source("c1", "c1"),
             ),
-            (
-                MountSpec::sql_connection("c2"),
-                duckdb_source("c2", "c2"),
-            ),
+            (MountSpec::sql_connection("c2"), duckdb_source("c2", "c2")),
         ];
         let err = open(&plan, &PreparedMounts::federated(entries)).unwrap_err();
         assert!(format!("{err}").contains("第 1 个源"));
@@ -447,9 +437,7 @@ mod tests {
     fn federated_plan_detects_alias_mismatch() {
         // 计划要求别名 sales，宿主给的是 s1 → 限定名会落到错 catalog
         let plan = plan_for(
-            &AnalysisChannel::Federated {
-                owner: "c1".into(),
-            },
+            &AnalysisChannel::Federated { owner: "c1".into() },
             &[MountSpec::sql_connection_as("c1", "sales")],
             None,
             "t",

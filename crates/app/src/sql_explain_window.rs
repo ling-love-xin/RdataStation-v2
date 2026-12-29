@@ -30,13 +30,11 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, Root, Sizable as _, WindowExt as _,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, Root, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rds_sql::explain::{PlanLayer, PlanNode, PlanOrigin, PlanSet, PlanTree, ProfileRun};
 use rds_sql::SqlDialect;
+use rds_sql::explain::{PlanLayer, PlanNode, PlanOrigin, PlanSet, PlanTree, ProfileRun};
 use workbench_shell::panel_toolbar::PanelToolbar;
 use workbench_shell::window_title::WindowTitleBar;
 
@@ -70,10 +68,7 @@ pub fn open_explain_window(
     // 自绘标题栏：拖拽 / 双击最大化 / 右侧窗口按钮由 `TitleBar` 接管；
     // 任务栏名与窗口内标题同源（`workbench_shell::window_title`）。
     let mut options = workbench_shell::window_title::window_options("解释查询");
-    options.window_min_size = Some(Size::new(
-        px(EXPLAIN_MIN_WIDTH),
-        px(EXPLAIN_MIN_HEIGHT),
-    ));
+    options.window_min_size = Some(Size::new(px(EXPLAIN_MIN_WIDTH), px(EXPLAIN_MIN_HEIGHT)));
     // 0.13：`open_window` 返回 `Task<Result<WindowHandle>>`，窗口在任务被 poll 时创建，
     // 失败提示要等任务结束才发得出；宿主窗口句柄先取好，通知推回原窗口。
     let owner = window.window_handle();
@@ -280,7 +275,10 @@ impl ExplainWindow {
     /// 当前视图该显示的树（物理 / 优化后 / 优化前）
     fn current_tree(&self) -> Option<&PlanTree> {
         match self.view {
-            ExplainView::Plan => self.set.as_ref().and_then(|set| set.tree(PlanLayer::Physical)),
+            ExplainView::Plan => self
+                .set
+                .as_ref()
+                .and_then(|set| set.tree(PlanLayer::Physical)),
             ExplainView::Optimized => self.set.as_ref().and_then(|set| set.tree(self.opt_layer)),
             ExplainView::Profile => None,
         }
@@ -373,7 +371,9 @@ impl ExplainWindow {
                 }
                 Some(tree) => format!(
                     "引擎计划解析不了：{}",
-                    tree.parse_error.clone().unwrap_or_else(|| "未知原因".to_string())
+                    tree.parse_error
+                        .clone()
+                        .unwrap_or_else(|| "未知原因".to_string())
                 ),
                 None => "引擎没给物理计划（看「原始输出」）".to_string(),
             },
@@ -488,29 +488,28 @@ impl ExplainWindow {
 
         // 右：三段视图（只有拿到引擎计划才有「优化后 / 剖析」两段——静态计划没有这两层）
         if self.set.is_some() {
-            return bar
-                .right(
-                    TabBar::new("explain-views")
-                        .segmented()
-                        .selected_index(self.view.index())
-                        .on_click(cx.listener(|this, index: &usize, window, cx| {
-                            let next = ExplainView::from_index(*index);
-                            if this.view == next {
-                                return;
-                            }
-                            this.view = next;
-                            this.selected = this.current_root().map(|_| Vec::new());
-                            // 三棵树的形状不同（4 / 5 / 4 节点），收起态跟着换树作废
-                            this.collapsed.clear();
-                            cx.notify();
-                            if next == ExplainView::Profile {
-                                this.load_profile(window, cx);
-                            }
-                        }))
-                        .child(Tab::new().label("计划"))
-                        .child(Tab::new().label("优化后"))
-                        .child(Tab::new().label("剖析")),
-                );
+            return bar.right(
+                TabBar::new("explain-views")
+                    .segmented()
+                    .selected_index(self.view.index())
+                    .on_click(cx.listener(|this, index: &usize, window, cx| {
+                        let next = ExplainView::from_index(*index);
+                        if this.view == next {
+                            return;
+                        }
+                        this.view = next;
+                        this.selected = this.current_root().map(|_| Vec::new());
+                        // 三棵树的形状不同（4 / 5 / 4 节点），收起态跟着换树作废
+                        this.collapsed.clear();
+                        cx.notify();
+                        if next == ExplainView::Profile {
+                            this.load_profile(window, cx);
+                        }
+                    }))
+                    .child(Tab::new().label("计划"))
+                    .child(Tab::new().label("优化后"))
+                    .child(Tab::new().label("剖析")),
+            );
         }
         bar
     }
@@ -669,16 +668,18 @@ impl ExplainWindow {
                 .parse_error
                 .clone()
                 .unwrap_or_else(|| "解析失败".to_string());
-            let rows = vec![div()
-                .p_4()
-                .text_xs()
-                .text_color(colors.warning)
-                .child(SharedString::from(format!(
-                    "{}：{}",
-                    tree.layer.label(),
-                    reason
-                )))
-                .into_any_element()];
+            let rows = vec![
+                div()
+                    .p_4()
+                    .text_xs()
+                    .text_color(colors.warning)
+                    .child(SharedString::from(format!(
+                        "{}：{}",
+                        tree.layer.label(),
+                        reason
+                    )))
+                    .into_any_element(),
+            ];
             return self.render_rows_area(theme, rows, cx);
         }
         let Some(root) = tree.root.clone() else {
@@ -847,7 +848,9 @@ impl ExplainWindow {
                     .text_xs()
                     .text_color(colors.muted_foreground)
                     .child(Icon::new(IconName::Info).size_3p5())
-                    .child(SharedString::from("静态计划（本地推导）：这条连接没有结构化计划")),
+                    .child(SharedString::from(
+                        "静态计划（本地推导）：这条连接没有结构化计划",
+                    )),
             )
             .child(
                 div()
@@ -1013,7 +1016,12 @@ impl ExplainWindow {
     ) -> AnyElement {
         let colors = theme.colors;
         let mono = theme.mono_font_family.clone();
-        let mut stack = div().v_flex().gap_2().p_3().text_xs().text_color(colors.foreground);
+        let mut stack = div()
+            .v_flex()
+            .gap_2()
+            .p_3()
+            .text_xs()
+            .text_color(colors.foreground);
 
         match self.selected_node() {
             Some(node) => {
@@ -1024,7 +1032,9 @@ impl ExplainWindow {
                         .font_family(mono.clone())
                         .child(SharedString::from(node.label().to_string())),
                 );
-                let mut list = DescriptionList::vertical().label_width(rems(6.5)).bordered(false);
+                let mut list = DescriptionList::vertical()
+                    .label_width(rems(6.5))
+                    .bordered(false);
                 list = list.item("算子", node.operator.clone(), 1);
                 if let Some(rows_est) = node.estimated_rows {
                     list = list.item("估算行数", rows_est.to_string(), 1);
@@ -1085,10 +1095,15 @@ impl ExplainWindow {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("源表扫描"),
                 );
-                let mut list = DescriptionList::vertical().label_width(rems(6.5)).bordered(false);
+                let mut list = DescriptionList::vertical()
+                    .label_width(rems(6.5))
+                    .bordered(false);
                 for (_, facts) in scans {
                     list = list.item(
-                        facts.table.clone().unwrap_or_else(|| facts.operator.clone()),
+                        facts
+                            .table
+                            .clone()
+                            .unwrap_or_else(|| facts.operator.clone()),
                         facts.summary(),
                         1,
                     );
@@ -1111,7 +1126,9 @@ impl ExplainWindow {
                         .child(SharedString::from(format!("全局 · 总耗时 {total:.2} ms"))),
                 );
             }
-            let mut list = DescriptionList::vertical().label_width(rems(9.0)).bordered(false);
+            let mut list = DescriptionList::vertical()
+                .label_width(rems(9.0))
+                .bordered(false);
             let mut shown = 0usize;
             let mut hidden = 0usize;
             for (namespace, values) in run.groups() {
@@ -1132,18 +1149,16 @@ impl ExplainWindow {
                 stack = stack.child(list);
             }
             if hidden > 0 || shown > 40 {
-                stack = stack.child(
-                    div()
-                        .text_color(colors.muted_foreground)
-                        .child(SharedString::from(format!(
-                            "另有 {hidden} 项为 0{}（完整 95 项见「原始输出」）",
-                            if shown > 40 {
-                                format!("、{} 项未列出", shown - 40)
-                            } else {
-                                String::new()
-                            }
-                        ))),
-                );
+                stack = stack.child(div().text_color(colors.muted_foreground).child(
+                    SharedString::from(format!(
+                        "另有 {hidden} 项为 0{}（完整 95 项见「原始输出」）",
+                        if shown > 40 {
+                            format!("、{} 项未列出", shown - 40)
+                        } else {
+                            String::new()
+                        }
+                    )),
+                ));
             }
         }
 
@@ -1160,7 +1175,11 @@ impl ExplainWindow {
         let mut notes: Vec<String> = Vec::new();
         notes.push(self.origin().tier().to_string());
         if let Some(set) = self.set.as_ref() {
-            for layer in [PlanLayer::Physical, PlanLayer::Optimized, PlanLayer::PreOptimized] {
+            for layer in [
+                PlanLayer::Physical,
+                PlanLayer::Optimized,
+                PlanLayer::PreOptimized,
+            ] {
                 if set.tree(layer).is_some() {
                     notes.push(format!("{} ✓", layer.label()));
                 }
@@ -1177,7 +1196,13 @@ impl ExplainWindow {
                 ));
             }
         } else {
-            notes.push(format!("{} 步（本地推导）", self.static_state.plan.as_ref().map_or(0, |plan| plan.steps.len())));
+            notes.push(format!(
+                "{} 步（本地推导）",
+                self.static_state
+                    .plan
+                    .as_ref()
+                    .map_or(0, |plan| plan.steps.len())
+            ));
         }
         if let Some(profile) = self.profile.as_ref()
             && let Some(ms) = profile.total_ms()
@@ -1249,13 +1274,22 @@ mod tests {
         root.children.push(join);
         root.children.push(PlanNode::new("FILTER"));
 
-        assert_eq!(node_at_path(&root, &[]).map(|n| n.operator.as_str()), Some("PROJECTION"));
-        assert_eq!(node_at_path(&root, &[0]).map(|n| n.operator.as_str()), Some("HASH_JOIN"));
+        assert_eq!(
+            node_at_path(&root, &[]).map(|n| n.operator.as_str()),
+            Some("PROJECTION")
+        );
+        assert_eq!(
+            node_at_path(&root, &[0]).map(|n| n.operator.as_str()),
+            Some("HASH_JOIN")
+        );
         assert_eq!(
             node_at_path(&root, &[0, 1]).map(|n| n.operator.as_str()),
             Some("SEQ_SCAN:b")
         );
-        assert_eq!(node_at_path(&root, &[1]).map(|n| n.operator.as_str()), Some("FILTER"));
+        assert_eq!(
+            node_at_path(&root, &[1]).map(|n| n.operator.as_str()),
+            Some("FILTER")
+        );
         assert!(node_at_path(&root, &[2]).is_none());
         assert!(node_at_path(&root, &[0, 0, 0]).is_none());
     }

@@ -3,6 +3,11 @@
 > 状态：草案，2026-11-26。本文翻案 `analytics-resource-prototype-design.md` §13.5 的“方案 B 不采用”，
 > 把全局文件从“只投影成表”改为“文件本体 + 可选派生表”。
 >
+> **已被取代（2026-11-27 / 2026-12-10）**：文件资产口径以 `file-asset-cas-design.md` 为准
+> （CAS + manifest）；下文的 `versions/<asset_key>/vN` 历史副本、`unlock_global_file_to_project`
+> 均已删除，全局文件链改按 `parent_resource_id` 父链；§8.1.2 的“永久删除逐张 DROP”也被
+> “只清引用、物理快照交 `jobs::table_gc`”取代。**仅作设计史，勿据此实现。**
+>
 > 实施进度（2026-11-26，第一版）：
 > - 已落：`data/system/resources/` 本体、`versions/<asset_key>/vN/` 历史副本、
 >   sha256 / 体积按实际字节、文件版本恢复（生成新版本）、文件本体进全局回收站 / 恢复 / 永久删除。
@@ -300,7 +305,8 @@ CTAS 的代价是复制数据；对超大表可后续再加“只读别名 + 引
    版本快照全部保留；manifest 记 `asset_id / name / version / analytics_table / 各版表名`。
 3. 恢复 = 按 manifest 找到当前活跃行，复活登记；**先校验当前 `analytics_table` 还在**；
    表已被手工 `DROP` 时拒绝恢复，提示“表已不在，请永久删除这条登记”。
-4. 永久删除 = 逐张 `DROP` 同名链各版表 → 删版本快照、全局登记、分发回执。
+4. 永久删除 = ~~逐张 `DROP` 同名链各版表 → 删版本快照、全局登记、分发回执~~
+   （2026-12-10 起：只清版本行 / 登记 / 分发回执，物理快照交 `jobs::table_gc` 按引用计数回收）。
 
 这就是现在 `delete_global` 里的“删表 + 清登记”逻辑，只是把它从“删除动作”挪到“永久删除”动作。
 

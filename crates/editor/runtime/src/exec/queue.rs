@@ -58,8 +58,8 @@ pub(crate) fn ahead_of(state: &State, document: &DocumentId) -> usize {
     } else {
         queued
     };
-    let global = (state.running.len() + state.queued_total() + 1)
-        .saturating_sub(state.max_parallel);
+    let global =
+        (state.running.len() + state.queued_total() + 1).saturating_sub(state.max_parallel);
     same_document.max(global)
 }
 
@@ -96,9 +96,7 @@ pub(crate) fn next_runnable(
     let candidate = state
         .queues
         .iter()
-        .find(|(document, queue)| {
-            !queue.is_empty() && !document_busy(state, document)
-        })
+        .find(|(document, queue)| !queue.is_empty() && !document_busy(state, document))
         .map(|(document, _)| document.clone())?;
 
     let pending = state.queues.get_mut(&candidate)?.pop_front()?;

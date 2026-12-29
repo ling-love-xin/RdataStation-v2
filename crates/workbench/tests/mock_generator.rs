@@ -47,7 +47,8 @@ fn setup(tag: &str) -> (PathBuf, std::sync::MutexGuard<'static, ()>) {
 /// 读一行一个整数。
 fn scalar(db: &Path, sql: &str) -> i64 {
     ProjectDatabaseManager::with_analysis_connection(db, |conn| {
-        conn.query_row(sql, [], |r| r.get(0)).map_err(|e| e.to_string())
+        conn.query_row(sql, [], |r| r.get(0))
+            .map_err(|e| e.to_string())
     })
     .expect("scalar")
 }
@@ -146,11 +147,7 @@ fn generate_does_not_touch_the_analysis_db() {
     assert!(!info.preview.rows.is_empty(), "应带预览");
 
     // 关键语义：生成只产内存临时表，分析库里连库文件都不该被建出来
-    assert!(
-        !db.exists(),
-        "生成不碰分析库：{:?} 不该出现",
-        db.display()
-    );
+    assert!(!db.exists(), "生成不碰分析库：{:?} 不该出现", db.display());
     assert!(
         conflicting_tables_at(&db, MOCK_SCHEMA, &["t_gen_only".to_string()]).is_empty(),
         "临时表不算既有表"
@@ -195,8 +192,11 @@ fn the_mock_schema_exists_right_after_init() {
     let db = dir.join(".RSmeta").join("analytics.duckdb");
     std::fs::create_dir_all(db.parent().expect("父目录")).expect("建 .RSmeta");
 
-    engine::migration::duckdb::migrate_at_path(&db, engine::migration::MigrationType::ProjectAnalysis)
-        .expect("初始化分析库");
+    engine::migration::duckdb::migrate_at_path(
+        &db,
+        engine::migration::MigrationType::ProjectAnalysis,
+    )
+    .expect("初始化分析库");
     let hit = scalar(
         &db,
         "SELECT COUNT(*) FROM duckdb_schemas() WHERE schema_name = 'mock'",
@@ -256,7 +256,12 @@ fn persist_writes_table_and_column_comments() {
     // 导出不带注释：CSV 只有表头 + 数据行，注释文本一个字符都不该出现。
     // 必须排在落库之前：落库成功会收掉临时表，之后就没东西可导了。
     let csv = dir.join("t_comments.csv");
-    export_file(&info, &MockExportFormat::Csv, csv.to_str().expect("utf-8 path")).expect("export");
+    export_file(
+        &info,
+        &MockExportFormat::Csv,
+        csv.to_str().expect("utf-8 path"),
+    )
+    .expect("export");
     let text = std::fs::read_to_string(&csv).expect("read csv");
     assert!(!text.contains("订单主表"), "导出不该带表注释: {text}");
     assert!(!text.contains("主键 id"), "导出不该带列注释: {text}");
@@ -331,7 +336,8 @@ fn replace_rewrites_comments_instead_of_leaving_stale_ones() {
 
 /// 场景落库：schema 名就是场景名，第一次落库时按需建出来。
 #[test]
-fn scene_persist_creates_a_schema_named_after_the_scene() {    let (dir, _serial) = setup("persist_scene");
+fn scene_persist_creates_a_schema_named_after_the_scene() {
+    let (dir, _serial) = setup("persist_scene");
     let db = dir.join("analytics.duckdb");
     let draft = draft("orders", 12);
 

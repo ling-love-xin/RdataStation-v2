@@ -2,19 +2,20 @@
 //
 //! Split out of `store.rs` (W5) - pure move, behavior unchanged.
 
-
 use chrono::Utc;
 
 use crate::models::FileMeta;
 use shared::error::CoreError;
 
-
-use super::*;
 use super::path_ops::*;
+use super::*;
 
 impl ScratchpadStore {
     /// 读单个草稿的 sidecar（无记录返回 `None`）。同步 IO 走 `spawn_blocking`，不阻塞事件线程。
-    pub(super) async fn read_sidecar(&self, relative_path: &str) -> Result<Option<FileMeta>, CoreError> {
+    pub(super) async fn read_sidecar(
+        &self,
+        relative_path: &str,
+    ) -> Result<Option<FileMeta>, CoreError> {
         let sidecar = self.sidecar_path(relative_path);
         tokio::task::spawn_blocking(move || -> Result<Option<FileMeta>, CoreError> {
             if !sidecar.exists() {

@@ -81,7 +81,10 @@ fn toolbar_customize_ops_reshape_the_toolbar(cx: &mut TestAppContext) {
 
     // 折叠执行组 → 只收面板里的成员行，工具栏本体仍是三格（摆成 DropdownButton）
     cx.update(|window, cx| {
-        let group = view.read(cx).toolbar_layout().group_of_item(ToolbarItemId::ExecRun)
+        let group = view
+            .read(cx)
+            .toolbar_layout()
+            .group_of_item(ToolbarItemId::ExecRun)
             .map(|(group, _)| group)
             .expect("执行项在默认布局的执行组里");
         let changed = view.update(cx, |view, cx| {
@@ -123,7 +126,11 @@ fn toolbar_customize_ops_reshape_the_toolbar(cx: &mut TestAppContext) {
             .group_of_item(ToolbarItemId::ExecRun)
             .map(|(group, _)| group);
         assert_eq!(
-            group.and_then(|group| view.read(cx).toolbar_layout().group_by_id(group).map(|g| g.collapsed)),
+            group.and_then(|group| view
+                .read(cx)
+                .toolbar_layout()
+                .group_by_id(group)
+                .map(|g| g.collapsed)),
             Some(false),
             "重置后折叠必须清空"
         );
@@ -154,7 +161,11 @@ fn inserting_a_template_writes_it_and_selects_the_placeholder(cx: &mut TestAppCo
     cx.update(|_window, cx| {
         view.update(cx, |view, cx| {
             view.set_templates(
-                vec![TemplateRow::new("查询所有记录", "SELECT * FROM {table};", "查询")],
+                vec![TemplateRow::new(
+                    "查询所有记录",
+                    "SELECT * FROM {table};",
+                    "查询",
+                )],
                 cx,
             );
         });
@@ -173,13 +184,14 @@ fn inserting_a_template_writes_it_and_selects_the_placeholder(cx: &mut TestAppCo
     // 菜单 / 键位那条路径：`handle` 打开选择器（受控 Popover 由视图字段驱动）
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            assert_eq!(view.handle("edit.insert-template", window, cx), Landing::Done);
+            assert_eq!(
+                view.handle("edit.insert-template", window, cx),
+                Landing::Done
+            );
         });
     });
     draw(cx);
-    cx.update(|_window, cx| {
-        assert!(view.read(cx).template_picker_open(), "命令要能打开选择器")
-    });
+    cx.update(|_window, cx| assert!(view.read(cx).template_picker_open(), "命令要能打开选择器"));
 
     // 选中一条（弹层里点按钮走同一条入口）
     cx.update(|window, cx| {
@@ -192,7 +204,10 @@ fn inserting_a_template_writes_it_and_selects_the_placeholder(cx: &mut TestAppCo
         let view = view.read(cx);
         assert!(!view.template_picker_open(), "插入后收起");
         let text = view.text(cx);
-        assert!(text.contains("SELECT * FROM {table};"), "正文里要有模板：{text}");
+        assert!(
+            text.contains("SELECT * FROM {table};"),
+            "正文里要有模板：{text}"
+        );
         let (from, to) = view
             .body()
             .read(cx)
@@ -213,7 +228,11 @@ fn inserting_a_template_into_a_readonly_document_is_refused(cx: &mut TestAppCont
     cx.update(|_window, cx| {
         view.update(cx, |view, cx| {
             view.set_templates(
-                vec![TemplateRow::new("查询所有记录", "SELECT * FROM {table};", "查询")],
+                vec![TemplateRow::new(
+                    "查询所有记录",
+                    "SELECT * FROM {table};",
+                    "查询",
+                )],
                 cx,
             );
         });
@@ -226,6 +245,10 @@ fn inserting_a_template_into_a_readonly_document_is_refused(cx: &mut TestAppCont
     });
     draw(cx);
     cx.update(|_window, cx| {
-        assert_eq!(view.read(cx).text(cx), "select 1;", "只读文档一个字都不能变")
+        assert_eq!(
+            view.read(cx).text(cx),
+            "select 1;",
+            "只读文档一个字都不能变"
+        )
     });
 }

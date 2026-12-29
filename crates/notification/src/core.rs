@@ -269,7 +269,10 @@ mod tests {
 
     #[test]
     fn relative_time_passes_through_garbage() {
-        assert_eq!(format_relative_time("不是时间", at(2026, 10, 30, 12, 0)), "不是时间");
+        assert_eq!(
+            format_relative_time("不是时间", at(2026, 10, 30, 12, 0)),
+            "不是时间"
+        );
     }
 
     #[test]

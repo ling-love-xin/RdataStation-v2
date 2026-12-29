@@ -16,7 +16,7 @@ use std::rc::Rc;
 use gpui_kit::Context;
 
 use engine::persistence::driver_operation_store::{
-    list_operations, table_exists, DriverOperationFilter, DriverOperationRow,
+    DriverOperationFilter, DriverOperationRow, list_operations, table_exists,
 };
 
 /// 一次读取的行数上限（更多历史由导出承接）
@@ -86,7 +86,10 @@ pub(crate) fn export_dir() -> PathBuf {
 /// 文件是**自描述**的：带导出时间、条数上限与「时间列是库内原值」的说明，
 /// 排障的人拿到文件不必再猜格式。`before_json` / `after_json` 原样保留——
 /// 它们是当时写进库里的 JSON **文本**，二次解析再序列化会丢掉「原始写了什么」。
-pub(crate) fn export_operations_json(path: &Path, rows: &[DriverOperationRow]) -> Result<(), String> {
+pub(crate) fn export_operations_json(
+    path: &Path,
+    rows: &[DriverOperationRow],
+) -> Result<(), String> {
     let exported_at_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -99,8 +102,7 @@ pub(crate) fn export_operations_json(path: &Path, rows: &[DriverOperationRow]) -
                  before_json / after_json 是动作前后状态的 JSON 文本，未做二次解析",
         "operations": rows,
     });
-    let text =
-        serde_json::to_string_pretty(&payload).map_err(|e| format!("序列化失败: {e}"))?;
+    let text = serde_json::to_string_pretty(&payload).map_err(|e| format!("序列化失败: {e}"))?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建导出目录失败: {e}"))?;
     }
@@ -152,7 +154,8 @@ impl super::PluginManagerPanel {
                 drop(log);
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     pub(crate) fn operations(&self) -> Rc<RefCell<OperationLog>> {
@@ -216,10 +219,8 @@ impl super::PluginManagerPanel {
                 log.exporting = false;
                 match written {
                     Ok((path, count)) => {
-                        log.export_note = Some(format!(
-                            "已导出 {count} 条 → {}",
-                            path.to_string_lossy()
-                        ));
+                        log.export_note =
+                            Some(format!("已导出 {count} 条 → {}", path.to_string_lossy()));
                         log.export_error = None;
                     }
                     Err(error) => {
@@ -230,6 +231,7 @@ impl super::PluginManagerPanel {
                 drop(log);
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 }

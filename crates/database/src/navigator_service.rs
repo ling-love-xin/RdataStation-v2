@@ -34,7 +34,6 @@ use property::PropertyKind;
 /// 无 Catalog 层级时的退化容器名（SQLite / DuckDB 等）。
 const FALLBACK_CONTAINER: &str = "main";
 
-
 /// 导航服务：按路径懒加载对象树（cache-aside）。
 pub struct NavigatorService {
     metadata: MetadataService,
@@ -386,12 +385,13 @@ impl NavigatorService {
         let cache = self.cache(conn_id);
         if !self.fresh
             && let Some(c) = &cache
-                && let Some(names) = c.schemas(catalog) {
-                    // 命中 L2 → 回填 L1（这是「L1 命中 <0.1ms」的来源）
-                    let backfill = names.clone();
-                    self.l1_write(move |l1| l1.set_schemas(conn_id, catalog, backfill));
-                    return Ok(names);
-                }
+            && let Some(names) = c.schemas(catalog)
+        {
+            // 命中 L2 → 回填 L1（这是「L1 命中 <0.1ms」的来源）
+            let backfill = names.clone();
+            self.l1_write(move |l1| l1.set_schemas(conn_id, catalog, backfill));
+            return Ok(names);
+        }
         let live = self.metadata.list_schemas(conn_id, catalog).await?;
         let names = if live.is_empty() {
             vec![FALLBACK_CONTAINER.to_string()]
@@ -613,14 +613,15 @@ impl NavigatorService {
         let schema_id = cache.as_ref().and_then(|c| c.schema_id(catalog, schema));
         if !self.fresh
             && let (Some(c), Some(sid)) = (&cache, schema_id)
-                && let Some(cols) = c.columns(sid, table) {
-                    // 命中 L2 → 回填 L1
-                    let backfill = cols.clone();
-                    self.l1_write(move |l1| {
-                        l1.set_columns_detail(conn_id, catalog, Some(schema), table, backfill)
-                    });
-                    return Ok(Self::column_nodes(conn_id, catalog, schema, table, cols));
-                }
+            && let Some(cols) = c.columns(sid, table)
+        {
+            // 命中 L2 → 回填 L1
+            let backfill = cols.clone();
+            self.l1_write(move |l1| {
+                l1.set_columns_detail(conn_id, catalog, Some(schema), table, backfill)
+            });
+            return Ok(Self::column_nodes(conn_id, catalog, schema, table, cols));
+        }
         let columns = self
             .metadata
             .list_columns(conn_id, catalog, schema, table)
@@ -781,55 +782,56 @@ impl NavigatorService {
                 tracing::info!(conn_id = %conn_id, folder = folder.key(), elapsed_ms = tc.elapsed().as_millis(), "collect_objects 缓存句柄就绪");
                 let mut schema_id = cache.as_ref().and_then(|c| c.schema_id(catalog, schema));
                 if !self.fresh
-                    && let (Some(c), Some(sid)) = (&cache, schema_id) {
-                        if let Some(rows) = c.objects(sid, want_view) {
-                            let objs: Vec<NodeInfo> = rows
-                                .into_iter()
-                                .map(|(name, comment, parent, is_partition)| {
-                                    let mut node = NodeInfo::new(
-                                        name,
-                                        if want_view {
-                                            SchemaObjectKind::View
-                                        } else {
-                                            SchemaObjectKind::Table
-                                        },
-                                    )
-                                    .with_comment(comment);
-                                    // S3-②：L2 命中还原子表的父表与分区标记（折叠结果不丢）。
-                                    if let Some(p) = parent {
-                                        node = node.with_parent(p);
-                                        if is_partition {
-                                            node = node.with_partition();
-                                        }
-                                    }
-                                    node
-                                })
-                                .collect();
-                            // 命中 L2 → 回填 L1（不分大小：一次拉全之后 L1 是下次展开
-                            // 唯一的复用来源，留空就等于每次重新读盘）。
-                            {
-                                let backfill = objs.clone();
-                                self.l1_write(move |l1| {
+                    && let (Some(c), Some(sid)) = (&cache, schema_id)
+                {
+                    if let Some(rows) = c.objects(sid, want_view) {
+                        let objs: Vec<NodeInfo> = rows
+                            .into_iter()
+                            .map(|(name, comment, parent, is_partition)| {
+                                let mut node = NodeInfo::new(
+                                    name,
                                     if want_view {
-                                        l1.set_views(conn_id, catalog, Some(schema), backfill)
+                                        SchemaObjectKind::View
                                     } else {
-                                        l1.set_tables(conn_id, catalog, Some(schema), backfill)
+                                        SchemaObjectKind::Table
+                                    },
+                                )
+                                .with_comment(comment);
+                                // S3-②：L2 命中还原子表的父表与分区标记（折叠结果不丢）。
+                                if let Some(p) = parent {
+                                    node = node.with_parent(p);
+                                    if is_partition {
+                                        node = node.with_partition();
                                     }
-                                });
-                            }
-                            // 读侧自愈写侧（幂等）：命中即证明对象写入完整，补扫描完成标记，
-                            // 让 `is_schema_complete` 守卫在此后「空类别」判断中生效
-                            // （schema 列表已全量显示，未完整扫描的 schema 靠这个标记展开时回源）。
-                            c.mark_schema_complete(catalog, schema);
-                            return Ok(objs);
-                        } else if c.is_schema_complete(catalog, schema) {
-                            // schema 已完整扫描、但该类别确实为空（如 MySQL 无视图）：
-                            // 空是合法结果，不是「未命中」——直接返回空，避免每次展开都回源
-                            // 实时查询（真机：views 空 + 半成品时反复回源 get_tables，池不稳时 30s 超时）。
-                            tracing::info!(conn_id = %conn_id, folder = folder.key(), elapsed_ms = tc.elapsed().as_millis(), "collect_objects 完整 schema 空类别（不回源）");
-                            return Ok(Vec::new());
+                                }
+                                node
+                            })
+                            .collect();
+                        // 命中 L2 → 回填 L1（不分大小：一次拉全之后 L1 是下次展开
+                        // 唯一的复用来源，留空就等于每次重新读盘）。
+                        {
+                            let backfill = objs.clone();
+                            self.l1_write(move |l1| {
+                                if want_view {
+                                    l1.set_views(conn_id, catalog, Some(schema), backfill)
+                                } else {
+                                    l1.set_tables(conn_id, catalog, Some(schema), backfill)
+                                }
+                            });
                         }
+                        // 读侧自愈写侧（幂等）：命中即证明对象写入完整，补扫描完成标记，
+                        // 让 `is_schema_complete` 守卫在此后「空类别」判断中生效
+                        // （schema 列表已全量显示，未完整扫描的 schema 靠这个标记展开时回源）。
+                        c.mark_schema_complete(catalog, schema);
+                        return Ok(objs);
+                    } else if c.is_schema_complete(catalog, schema) {
+                        // schema 已完整扫描、但该类别确实为空（如 MySQL 无视图）：
+                        // 空是合法结果，不是「未命中」——直接返回空，避免每次展开都回源
+                        // 实时查询（真机：views 空 + 半成品时反复回源 get_tables，池不稳时 30s 超时）。
+                        tracing::info!(conn_id = %conn_id, folder = folder.key(), elapsed_ms = tc.elapsed().as_millis(), "collect_objects 完整 schema 空类别（不回源）");
+                        return Ok(Vec::new());
                     }
+                }
                 let objects = {
                     // 批量内省：一次展开至多一次建连（DBeaver 会话语义）；之后各类别共享。
                     if batch.is_none() {
@@ -860,11 +862,11 @@ impl NavigatorService {
                     tables_half.clone()
                 };
                 // L1 全量回填（不分大小）：类别文件夹一次拉全，L1 是后续展开 /
-                        // 切类别时的唯一内存副本，跳过它等于每次重新读 L2。
-                        self.l1_write(move |l1| {
-                            l1.set_tables(conn_id, catalog, Some(schema), tables_half);
-                            l1.set_views(conn_id, catalog, Some(schema), views_half);
-                        });
+                // 切类别时的唯一内存副本，跳过它等于每次重新读 L2。
+                self.l1_write(move |l1| {
+                    l1.set_tables(conn_id, catalog, Some(schema), tables_half);
+                    l1.set_views(conn_id, catalog, Some(schema), views_half);
+                });
                 if let Some(c) = cache.as_mut() {
                     // 清旧行时机：刷新（fresh）**或**该 schema 是半成品（未完成扫描）。
                     // 半成品（进程中途退出留下「有 schema 行、对象不完整」）重扫时必须
@@ -901,10 +903,11 @@ impl NavigatorService {
                 let schema_id = cache.as_ref().and_then(|c| c.schema_id(catalog, schema));
                 if !self.fresh
                     && let (Some(c), Some(sid)) = (&cache, schema_id)
-                        && let Some(objs) = c.routines(sid) {
-                            self.l1_write_routines(conn_id, catalog, schema, objs.clone());
-                            return Ok(objs);
-                        }
+                    && let Some(objs) = c.routines(sid)
+                {
+                    self.l1_write_routines(conn_id, catalog, schema, objs.clone());
+                    return Ok(objs);
+                }
                 let mut procedures = {
                     if batch.is_none() {
                         *batch = Some(
@@ -934,13 +937,14 @@ impl NavigatorService {
                 let schema_id = cache.as_ref().and_then(|c| c.schema_id(catalog, schema));
                 if !self.fresh
                     && let (Some(c), Some(sid)) = (&cache, schema_id)
-                        && let Some(objs) = c.sequences(sid) {
-                            let backfill = objs.clone();
-                            self.l1_write(move |l1| {
-                                l1.set_sequences(conn_id, catalog, Some(schema), backfill)
-                            });
-                            return Ok(objs);
-                        }
+                    && let Some(objs) = c.sequences(sid)
+                {
+                    let backfill = objs.clone();
+                    self.l1_write(move |l1| {
+                        l1.set_sequences(conn_id, catalog, Some(schema), backfill)
+                    });
+                    return Ok(objs);
+                }
                 let objs = {
                     if batch.is_none() {
                         *batch = Some(
@@ -968,13 +972,14 @@ impl NavigatorService {
                 let schema_id = cache.as_ref().and_then(|c| c.schema_id(catalog, schema));
                 if !self.fresh
                     && let (Some(c), Some(sid)) = (&cache, schema_id)
-                        && let Some(objs) = c.triggers(sid) {
-                            let backfill = objs.clone();
-                            self.l1_write(move |l1| {
-                                l1.set_triggers(conn_id, catalog, Some(schema), backfill)
-                            });
-                            return Ok(objs);
-                        }
+                    && let Some(objs) = c.triggers(sid)
+                {
+                    let backfill = objs.clone();
+                    self.l1_write(move |l1| {
+                        l1.set_triggers(conn_id, catalog, Some(schema), backfill)
+                    });
+                    return Ok(objs);
+                }
                 let objs = {
                     if batch.is_none() {
                         *batch = Some(
@@ -1864,9 +1869,7 @@ mod full_load_tests {
             .expect("视图文件夹应从 L2 全量返回");
         assert_eq!(nodes.len(), BIG);
         assert!(
-            nodes
-                .iter()
-                .all(|n| matches!(n.kind, NavNodeKind::View)),
+            nodes.iter().all(|n| matches!(n.kind, NavNodeKind::View)),
             "视图文件夹里的节点类型必须是视图"
         );
 

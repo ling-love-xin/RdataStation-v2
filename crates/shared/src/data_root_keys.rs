@@ -101,7 +101,10 @@ pub fn import_keys(
     // machine 档：需要安装盐。
     match std::fs::read(data_dir.join("encryption-salt")) {
         Ok(salt) if salt.len() >= 32 => {
-            push_unique(&mut keys, crypto::machine_key_from_parts(&salt, &machine_id));
+            push_unique(
+                &mut keys,
+                crypto::machine_key_from_parts(&salt, &machine_id),
+            );
         }
         Ok(salt) => {
             notes.push(format!(
@@ -110,15 +113,14 @@ pub fn import_keys(
             ));
         }
         Err(_) => {
-            notes.push("旧数据根缺少 encryption-salt，跳过机器绑定档（旧固定盐档仍会尝试）。".to_string());
+            notes.push(
+                "旧数据根缺少 encryption-salt，跳过机器绑定档（旧固定盐档仍会尝试）。".to_string(),
+            );
         }
     }
 
     // 旧固定盐兼容档：只依赖机器标识。
-    push_unique(
-        &mut keys,
-        crypto::legacy_key_for_machine_id(&machine_id),
-    );
+    push_unique(&mut keys, crypto::legacy_key_for_machine_id(&machine_id));
 
     // OS(DPAPI) 档：同机同账户才能由系统解密。
     let os_file = data_dir.join("vault-os-key");
@@ -229,9 +231,11 @@ mod tests {
 
         let imported = import_keys(&root, None).expect("选 RDS_HOME 也应识别");
         assert_eq!(imported.data_dir, data);
-        assert!(imported
-            .keys
-            .contains(&crypto::legacy_key_for_machine_id("mid-home")));
+        assert!(
+            imported
+                .keys
+                .contains(&crypto::legacy_key_for_machine_id("mid-home"))
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -242,9 +246,11 @@ mod tests {
         write_file(&root, "machine-id", b"mid-only");
 
         let imported = import_keys(&root, None).expect("仅有 machine-id 也算 data 根");
-        assert!(imported
-            .keys
-            .contains(&crypto::legacy_key_for_machine_id("mid-only")));
+        assert!(
+            imported
+                .keys
+                .contains(&crypto::legacy_key_for_machine_id("mid-only"))
+        );
         assert!(
             imported.notes.iter().any(|n| n.contains("encryption-salt")),
             "应提示跳过机器档：{:?}",

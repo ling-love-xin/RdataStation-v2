@@ -4,31 +4,35 @@
 // 不允许给已冻结的类型改名、把 `const fn` 变成返回 `Result`、或悄悄改命令 id
 // （命令 id 是快捷键配置、日志与测试共用的外部键）。
 
-use rds_editor_model::cell::{CellFile, NoteSessionFile, NOTEBOOK_VERSION};
-use rds_editor_model::command::{by_id, CommandSpec, Place};
+use rds_editor_model::cell::{CellFile, NOTEBOOK_VERSION, NoteSessionFile};
+use rds_editor_model::command::{CommandSpec, Place, by_id};
+use rds_editor_model::contract::ContractError;
 use rds_editor_model::contract::exec::ExecBackend;
 use rds_editor_model::contract::lsp::{LspService, LspStatus};
 use rds_editor_model::contract::svc::{HistoryEntry, HistoryPort, ProjectPort};
-use rds_editor_model::contract::ContractError;
 use rds_editor_model::diff::{DiffInput, DiffLineKind};
 use rds_editor_model::doc::{Doc, Encoding, Newline};
-use rds_editor_model::history::{bump, revision, HistoryItem, HistoryQuery};
+use rds_editor_model::history::{HistoryItem, HistoryQuery, bump, revision};
 use rds_editor_model::ids::{CommandId, ConnRef, DocumentId};
-use rds_editor_model::lang::quick_open::{rank_candidates, Candidate, Query};
 use rds_editor_model::lang::LspPolicy;
+use rds_editor_model::lang::quick_open::{Candidate, Query, rank_candidates};
 use rds_editor_model::limits::{FileTier, HUGE_FILE_BYTES, LARGE_FILE_BYTES};
 use rds_editor_model::readonly::{LockCause, ReadOnly};
 use rds_editor_model::result::{CellValue, Column, Outcome, ResultKind, TableData};
 use rds_editor_model::session::{BackendKind, ExecTarget, Presentation, RunSpec, SessionBind};
-use rds_editor_model::spec::preset::{by_key, ALL, ANALYSIS, GENERAL, SQL};
 use rds_editor_model::spec::Shape;
+use rds_editor_model::spec::preset::{ALL, ANALYSIS, GENERAL, SQL, by_key};
 use rds_editor_model::store::DocumentStore;
-use rds_editor_model::text::{columnar_ranges, LineCol, LineIndex};
+use rds_editor_model::text::{LineCol, LineIndex, columnar_ranges};
 
 #[test]
 fn three_presets_and_their_keys_are_frozen() {
     let keys: Vec<&str> = ALL.iter().map(|preset| preset.key).collect();
-    assert_eq!(keys, vec!["text", "sql", "analysis"], "持久化键改名会让老会话读不回来");
+    assert_eq!(
+        keys,
+        vec!["text", "sql", "analysis"],
+        "持久化键改名会让老会话读不回来"
+    );
 
     assert_eq!(GENERAL.shape(), Shape::Single);
     assert_eq!(SQL.shape(), Shape::Single);
@@ -71,7 +75,9 @@ fn command_ids_are_external_keys_and_are_frozen() {
             by_id(CommandId::new(id)).unwrap_or_else(|| panic!("缺命令 {id}"));
         assert_eq!(spec.id.as_str(), id, "注册表里的字面串必须与冻结清单一致");
         assert!(
-            spec.in_place(Place::Toolbar) || spec.in_place(Place::Menu) || spec.in_place(Place::Palette),
+            spec.in_place(Place::Toolbar)
+                || spec.in_place(Place::Menu)
+                || spec.in_place(Place::Palette),
             "{id} 必须至少出现在一个位置"
         );
     }
@@ -84,8 +90,14 @@ fn session_bind_matrix_is_frozen() {
 
     let conn = ExecTarget::Connection(ConnRef::new("pg"));
     assert_eq!(conn.backend(), BackendKind::Connection);
-    let bound = SessionBind::default().with_exec(conn.clone()).expect("连接后端可绑");
-    assert_eq!(bound.presentation(), Presentation::Dock, "连接后端默认落到结果区");
+    let bound = SessionBind::default()
+        .with_exec(conn.clone())
+        .expect("连接后端可绑");
+    assert_eq!(
+        bound.presentation(),
+        Presentation::Dock,
+        "连接后端默认落到结果区"
+    );
     assert!(
         SessionBind::new(Some(conn), Presentation::Inline).is_err(),
         "连接后端不接受内联呈现（结果集要表格，不是行内块）"
@@ -99,7 +111,11 @@ fn session_bind_matrix_is_frozen() {
 #[test]
 fn notebook_file_version_and_shape_are_frozen() {
     assert_eq!(NOTEBOOK_VERSION, 2);
-    assert_eq!(NoteSessionFile::default().id, "default", "缺省 session id 是 default，不是空串");
+    assert_eq!(
+        NoteSessionFile::default().id,
+        "default",
+        "缺省 session id 是 default，不是空串"
+    );
 
     let cell = CellFile {
         id: "c1".into(),
@@ -107,7 +123,10 @@ fn notebook_file_version_and_shape_are_frozen() {
         execution_source: None,
         body: "print(1)".into(),
     };
-    assert!(cell.execution_source.is_none(), "v1 文件补的字段必须是 None 而不是默认连接");
+    assert!(
+        cell.execution_source.is_none(),
+        "v1 文件补的字段必须是 None 而不是默认连接"
+    );
 }
 
 #[test]
@@ -180,23 +199,37 @@ fn diff_contract_takes_five_fields_and_marks_changes() {
         .filter(|line| line.kind == DiffLineKind::Added)
         .count();
     assert_eq!(added, 1);
-    assert_eq!(lines.iter().filter(|line| line.is_change()).count(), 2, "一行删一行增");
+    assert_eq!(
+        lines.iter().filter(|line| line.is_change()).count(),
+        2,
+        "一行删一行增"
+    );
 }
 
 #[test]
 fn file_tier_thresholds_are_frozen() {
     assert_eq!(LARGE_FILE_BYTES, 50 * 1024 * 1024);
     assert_eq!(FileTier::for_size(0), FileTier::Normal);
-    assert_eq!(FileTier::for_size(LARGE_FILE_BYTES), FileTier::Large, "边界含下界");
+    assert_eq!(
+        FileTier::for_size(LARGE_FILE_BYTES),
+        FileTier::Large,
+        "边界含下界"
+    );
     assert!(
         !FileTier::for_size(LARGE_FILE_BYTES).needs_notice(),
         "大文件只降能力，不弹提示；提示卡只留给超大文件"
     );
-    assert!(!FileTier::for_size(LARGE_FILE_BYTES).read_only(), "大文件仍可写");
+    assert!(
+        !FileTier::for_size(LARGE_FILE_BYTES).read_only(),
+        "大文件仍可写"
+    );
 
     let huge = FileTier::for_size(HUGE_FILE_BYTES);
     assert_eq!(huge, FileTier::Huge, "边界含下界");
-    assert!(huge.read_only() && huge.needs_notice(), "超大文件只读 + 必须说明原因");
+    assert!(
+        huge.read_only() && huge.needs_notice(),
+        "超大文件只读 + 必须说明原因"
+    );
 }
 
 #[test]
@@ -264,9 +297,17 @@ fn history_surface_is_frozen() {
     assert!(!item.failed());
 
     // 关键词 trim 后为空按"没填"处理（不是"搜空白串"）
-    assert!(HistoryQuery::default().with_keyword("   ").keyword.is_none());
+    assert!(
+        HistoryQuery::default()
+            .with_keyword("   ")
+            .keyword
+            .is_none()
+    );
     assert_eq!(
-        HistoryQuery::default().with_keyword(" 订单 ").keyword.as_deref(),
+        HistoryQuery::default()
+            .with_keyword(" 订单 ")
+            .keyword
+            .as_deref(),
         Some("订单")
     );
 

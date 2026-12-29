@@ -68,9 +68,12 @@ impl ResourcesPanel {
             .chain(self.snapshot.global_rows.iter())
             .find(|row| row.id == id);
         match row {
-            Some(row) => {
-                ActionContext::from_row(row.scope, row.status, self.snapshot.read_only, self.multi.len())
-            }
+            Some(row) => ActionContext::from_row(
+                row.scope,
+                row.status,
+                self.snapshot.read_only,
+                self.multi.len(),
+            ),
             // 行刚被刷掉：按"缺失且无本体"处理——需要本体的动作一律挡住，不猜。
             None => ActionContext::from_row(
                 RowScope::Project,

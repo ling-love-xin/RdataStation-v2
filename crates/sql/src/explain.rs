@@ -181,7 +181,11 @@ impl PlanNode {
 
     /// 递归节点数（含自身）
     pub fn node_count(&self) -> usize {
-        1 + self.children.iter().map(PlanNode::node_count).sum::<usize>()
+        1 + self
+            .children
+            .iter()
+            .map(PlanNode::node_count)
+            .sum::<usize>()
     }
 
     /// 最大深度（根算 1 层）
@@ -223,7 +227,10 @@ impl PlanNode {
         if self.operator != "PROJECTION" {
             return false;
         }
-        let Some(list) = self.extra("Projections").or_else(|| self.extra("Expressions")) else {
+        let Some(list) = self
+            .extra("Projections")
+            .or_else(|| self.extra("Expressions"))
+        else {
             return false;
         };
         let items: Vec<&str> = list.split(", ").collect();
@@ -401,8 +408,7 @@ impl PlanTree {
                     SourceScanFacts {
                         operator: node.operator.clone(),
                         table: node.extra("Table").map(str::to_string),
-                        projections_pushed: !whole_statement
-                            && node.extra("Projections").is_some(),
+                        projections_pushed: !whole_statement && node.extra("Projections").is_some(),
                         filters_inside_scan: !whole_statement && node.extra("Filters").is_some(),
                         filter_above_scan: filter_on_path,
                         whole_statement,
@@ -444,10 +450,14 @@ impl PlanSet {
 
     /// 没拿到的层（界面据此禁用分段，而不是画一棵空树）
     pub fn missing(&self) -> Vec<PlanLayer> {
-        [PlanLayer::Physical, PlanLayer::Optimized, PlanLayer::PreOptimized]
-            .into_iter()
-            .filter(|layer| self.tree(*layer).is_none())
-            .collect()
+        [
+            PlanLayer::Physical,
+            PlanLayer::Optimized,
+            PlanLayer::PreOptimized,
+        ]
+        .into_iter()
+        .filter(|layer| self.tree(*layer).is_none())
+        .collect()
     }
 }
 
@@ -633,9 +643,7 @@ mod tests {
         assert_eq!(physical.label(), "类型适配");
 
         let mut logical = leaf("PROJECTION");
-        logical
-            .extra_info
-            .insert("Expressions".into(), "a".into());
+        logical.extra_info.insert("Expressions".into(), "a".into());
         assert!(logical.is_type_adaptation(), "裸列透传也算纯 cast");
 
         let mut real = leaf("PROJECTION");

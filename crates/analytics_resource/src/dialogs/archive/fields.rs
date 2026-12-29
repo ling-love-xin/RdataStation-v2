@@ -1,7 +1,7 @@
 //! 归档表单的字段件：只读块、分组选择、模式选择、标签与提示。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 /// 只读信息区：来源 / 落点或源位置 / 来源连接。
 ///
@@ -59,7 +59,10 @@ pub(super) fn readonly_block(
 /// 为什么选择结果住在 `Rc<RefCell<_>>` 而不是实体：下拉菜单不是输入框，没有现成的实体可挂；
 /// 而开窗 builder 是 `Fn`（每帧重建），状态不能放在闭包里——选项点击后调 `window.refresh()`
 /// 让对话框重画一帧，按钮文案就跟着变。
-pub(super) fn group_picker(group_id: &Rc<std::cell::RefCell<Option<String>>>, groups: &[GroupOption]) -> Div {
+pub(super) fn group_picker(
+    group_id: &Rc<std::cell::RefCell<Option<String>>>,
+    groups: &[GroupOption],
+) -> Div {
     let current = group_id.borrow().clone();
     // 名单里找不到的 id（分组刚被别处删了）按“未分组”显示：不把悬空 id 当选项摆出来。
     let label = current
@@ -175,4 +178,3 @@ pub(super) fn hint_line(text: &str, color: gpui_kit::Hsla) -> Div {
         .text_color(color)
         .child(text.to_string())
 }
-

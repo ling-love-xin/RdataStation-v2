@@ -1,16 +1,22 @@
 // 责任: editor-model 的 L1 单测（文件档位边界与逐能力降级表）。
 
-use rds_editor_model::limits::{
-    CapabilityPlan, FileTier, HUGE_FILE_BYTES, LARGE_FILE_BYTES,
-};
+use rds_editor_model::limits::{CapabilityPlan, FileTier, HUGE_FILE_BYTES, LARGE_FILE_BYTES};
 
 #[test]
 fn tier_boundaries_are_inclusive_on_the_lower_end() {
     assert_eq!(FileTier::for_size(0), FileTier::Normal);
     assert_eq!(FileTier::for_size(LARGE_FILE_BYTES - 1), FileTier::Normal);
-    assert_eq!(FileTier::for_size(LARGE_FILE_BYTES), FileTier::Large, "正好 50 MiB 就降档");
+    assert_eq!(
+        FileTier::for_size(LARGE_FILE_BYTES),
+        FileTier::Large,
+        "正好 50 MiB 就降档"
+    );
     assert_eq!(FileTier::for_size(HUGE_FILE_BYTES - 1), FileTier::Large);
-    assert_eq!(FileTier::for_size(HUGE_FILE_BYTES), FileTier::Huge, "正好 200 MiB 就只读");
+    assert_eq!(
+        FileTier::for_size(HUGE_FILE_BYTES),
+        FileTier::Huge,
+        "正好 200 MiB 就只读"
+    );
     assert_eq!(FileTier::for_size(u64::MAX), FileTier::Huge);
 }
 
@@ -23,7 +29,9 @@ fn thresholds_are_the_documented_values() {
 #[test]
 fn normal_keeps_every_capability() {
     let plan = FileTier::Normal.plan();
-    assert!(plan.highlight && plan.folding && plan.completion && plan.diagnostics && plan.statements);
+    assert!(
+        plan.highlight && plan.folding && plan.completion && plan.diagnostics && plan.statements
+    );
     assert!(!plan.is_none());
 }
 
@@ -56,10 +64,16 @@ fn notices_name_the_degradation_that_actually_happens() {
     assert_eq!(FileTier::Normal.notice(), None, "常规文件不必多说一句");
     let large = FileTier::Large.notice().expect("大文件有话要说");
     assert!(large.contains("诊断"), "大文件关的是诊断：{large}");
-    assert!(!large.contains("补全"), "补全本版没有消费点，不能写进去：{large}");
+    assert!(
+        !large.contains("补全"),
+        "补全本版没有消费点，不能写进去：{large}"
+    );
 
     let huge = FileTier::Huge.notice().expect("超大文件必须解释");
-    assert!(huge.contains("未加载"), "超大文件的第一事实是内容没加载：{huge}");
+    assert!(
+        huge.contains("未加载"),
+        "超大文件的第一事实是内容没加载：{huge}"
+    );
 }
 
 #[test]

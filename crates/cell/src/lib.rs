@@ -252,7 +252,11 @@ mod tests {
         let CellValue::Text(inner) = &cell else {
             unreachable!("刚构造的是 Text");
         };
-        assert_eq!(borrowed.as_ptr(), inner.as_ptr(), "必须指向原字节，不是副本");
+        assert_eq!(
+            borrowed.as_ptr(),
+            inner.as_ptr(),
+            "必须指向原字节，不是副本"
+        );
         // 指针稳定：连续两次借用指向同一块字节
         let Cow::Borrowed(again) = cell.text_cow() else {
             panic!("Text 格必须借用");
@@ -268,13 +272,18 @@ mod tests {
     /// 行切片读口与单元格读口同源（窗口缓冲区与分页存储共用一份口径）
     #[test]
     fn row_slice_reads_follow_the_cell_rules() {
-        let row = vec![CellValue::Int(1), CellValue::Null, CellValue::Text("x".into())];
+        let row = vec![
+            CellValue::Int(1),
+            CellValue::Null,
+            CellValue::Text("x".into()),
+        ];
         assert!(matches!(row_cell_grid_text_cow(&row, 0), Some(Cow::Owned(s)) if s == "1"));
-        assert!(matches!(row_cell_grid_text_cow(&row, 1), Some(Cow::Borrowed(s)) if s == NULL_TEXT));
+        assert!(
+            matches!(row_cell_grid_text_cow(&row, 1), Some(Cow::Borrowed(s)) if s == NULL_TEXT)
+        );
         assert!(matches!(row_cell_text_cow(&row, 1), Some(Cow::Owned(s)) if s.is_empty()));
         assert!(row_cell_grid_text_cow(&row, 9).is_none());
     }
-
 
     /// NULL 与「内容就是 NULL」的文本必须是两个变体、两个编辑初值，且两套文本口径各自正确。
     #[test]
@@ -291,7 +300,10 @@ mod tests {
             CellValue::Text("NULL".into()).as_edit_value().as_deref(),
             Some("NULL")
         );
-        assert_eq!(CellValue::Text(String::new()).as_edit_value().as_deref(), Some(""));
+        assert_eq!(
+            CellValue::Text(String::new()).as_edit_value().as_deref(),
+            Some("")
+        );
     }
 
     /// 浮点整值带 `.0`（`1.0` 不显示成 `1`），非整值原样。
@@ -305,7 +317,10 @@ mod tests {
     /// 二进制只报长度（网格显示口径），数值判定不含布尔与文本。
     #[test]
     fn bytes_report_length_and_numeric_excludes_text() {
-        assert_eq!(CellValue::Bytes(BlobRef::from_len(2048)).as_text(), "(2048 字节)");
+        assert_eq!(
+            CellValue::Bytes(BlobRef::from_len(2048)).as_text(),
+            "(2048 字节)"
+        );
         assert!(CellValue::Int(1).is_numeric());
         assert!(!CellValue::Bool(true).is_numeric());
         assert!(!CellValue::Text("1".into()).is_numeric());

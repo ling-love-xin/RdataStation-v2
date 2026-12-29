@@ -15,7 +15,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _};
 use gpui_kit::{
-    div, px, rems, App, IntoElement, ParentElement as _, SharedString, Styled as _, Window,
+    App, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px, rems,
 };
 use shared::i18n::tr;
 
@@ -102,15 +102,19 @@ pub fn actions(
             let shared = shared.clone();
             let model = model.clone();
             Rc::new(move |window, cx| {
-                super::file_form_window::open_file_form(shared.clone(), model.clone(), None, window, cx)
+                super::file_form_window::open_file_form(
+                    shared.clone(),
+                    model.clone(),
+                    None,
+                    window,
+                    cx,
+                )
             })
         },
         on_add_cred: {
             let shared = shared.clone();
             let model = model.clone();
-            Rc::new(move |window, cx| {
-                open_cred_picker(window, cx, shared.clone(), model.clone())
-            })
+            Rc::new(move |window, cx| open_cred_picker(window, cx, shared.clone(), model.clone()))
         },
         on_edit_source: {
             let shared = shared.clone();
@@ -182,10 +186,11 @@ pub fn actions(
             let model = model.clone();
             Rc::new(move |id, window, cx| {
                 // 类型的键集不一样：先在库里认出行，再把整行交给凭据表单（留空 = 不改密文）
-                let Some(cred) = project_db(&shared)
-                    .ok()
-                    .and_then(|conn| engine::persistence::credentials::find(&conn, id).ok().flatten())
-                else {
+                let Some(cred) = project_db(&shared).ok().and_then(|conn| {
+                    engine::persistence::credentials::find(&conn, id)
+                        .ok()
+                        .flatten()
+                }) else {
                     model.borrow_mut().note("这条凭据已经不在了");
                     return;
                 };
@@ -266,7 +271,8 @@ pub fn delete_source(shared: &Shared, model: &Rc<RefCell<RegistryModel>>, id: &s
             return Err("这一行已经不在了".to_string());
         };
         // 依赖这个别名的表源：删了就重放不出来，先说清楚再删（不阻断）
-        let dependents = crate::components::data_objects_load::catalog_dependents(shared, &row.alias);
+        let dependents =
+            crate::components::data_objects_load::catalog_dependents(shared, &row.alias);
         let cred = cred_with_keys(&conn, row.cred_id.as_deref())?.map(|(cred, _)| cred);
         engine::duckdb::federation::attach_mount::unmount_row(OWNER, &row.alias, cred.as_ref())?;
         engine::persistence::attach_sources::delete(&conn, id)
@@ -280,10 +286,7 @@ pub fn delete_source(shared: &Shared, model: &Rc<RefCell<RegistryModel>>, id: &s
         Ok(if dependents.is_empty() {
             message
         } else {
-            crate::components::data_objects_load::impact_line(
-                &message,
-                &dependents,
-            )
+            crate::components::data_objects_load::impact_line(&message, &dependents)
         })
     })();
     match result {
@@ -296,7 +299,11 @@ pub fn delete_source(shared: &Shared, model: &Rc<RefCell<RegistryModel>>, id: &s
 }
 
 /// 行内「挂载」：临时 secret → `ATTACH` → 记现状。
-pub fn mount(shared: &Shared, model: &Rc<RefCell<RegistryModel>>, id: &str) -> Result<String, String> {
+pub fn mount(
+    shared: &Shared,
+    model: &Rc<RefCell<RegistryModel>>,
+    id: &str,
+) -> Result<String, String> {
     let conn = project_db(shared)?;
     let Some(row) = engine::persistence::attach_sources::find(&conn, id)
         .map_err(|error| format!("读登记失败：{error}"))?
@@ -319,7 +326,9 @@ pub fn mount(shared: &Shared, model: &Rc<RefCell<RegistryModel>>, id: &str) -> R
         &fingerprint,
     )
     .map_err(|error| format!("刷新挂载现状失败：{error}"))?;
-    model.borrow_mut().note(format!("「{alias}」已挂上（{OWNER} 会话）"));
+    model
+        .borrow_mut()
+        .note(format!("「{alias}」已挂上（{OWNER} 会话）"));
     Ok(alias)
 }
 
@@ -415,7 +424,13 @@ pub fn delete_cred(shared: &Shared, model: &Rc<RefCell<RegistryModel>>, id: &str
 fn cred_with_keys(
     conn: &rusqlite::Connection,
     cred_id: Option<&str>,
-) -> Result<Option<(engine::persistence::credentials::CredentialRow, engine::persistence::credentials::SecretKeys)>, String> {
+) -> Result<
+    Option<(
+        engine::persistence::credentials::CredentialRow,
+        engine::persistence::credentials::SecretKeys,
+    )>,
+    String,
+> {
     let Some(id) = cred_id else {
         return Ok(None);
     };
@@ -514,9 +529,7 @@ pub(crate) fn save_cred(
 ) -> Result<String, String> {
     let conn = project_db(shared)?;
     let mut merged = edit_keys_enc
-        .and_then(|enc| {
-            engine::persistence::credentials::decode_keys_for_conn(enc, &conn).ok()
-        })
+        .and_then(|enc| engine::persistence::credentials::decode_keys_for_conn(enc, &conn).ok())
         .map(|keys| keys.fields)
         .unwrap_or_default();
     for (key, value) in values {

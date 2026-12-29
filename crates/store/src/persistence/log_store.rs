@@ -288,8 +288,6 @@ impl LogStore {
     pub async fn get_stats(&self) -> Result<LogStats, CoreError> {
         let conn = self.pool.acquire().await?;
 
-        
-
         (|| -> Result<LogStats, CoreError> {
             let total: i64 = conn
                 .inner()?
@@ -410,8 +408,6 @@ impl LogStore {
     /// 每 CLEANUP_CHECK_INTERVAL 次 flush 触发一次
     async fn cleanup_old_records(&self) -> Result<(), CoreError> {
         let conn = self.pool.acquire().await?;
-
-        
 
         (|| -> Result<(), CoreError> {
             // 策略1: 时间维度 —— 删除过期日志
@@ -628,10 +624,7 @@ mod tests {
         let mut targets: Vec<&str> = merged.records.iter().map(|r| r.target.as_str()).collect();
         targets.sort_unstable();
         assert_eq!(targets, vec!["audit.conn", "audit.sql", "tunnel_audit"]);
-        assert!(
-            !targets.contains(&"plugin_audit"),
-            "精确 IN 的意义就在这里"
-        );
+        assert!(!targets.contains(&"plugin_audit"), "精确 IN 的意义就在这里");
 
         // 对照：前缀匹配会把外来通道算进来（所以「全部」不采用它）
         let prefix = store.query_logs(&query("audit", None)).await.expect("查询");
@@ -642,7 +635,10 @@ mod tests {
             .query_logs(&query_targets(&["  "]))
             .await
             .expect("查询");
-        assert_eq!(blank.total, 5, "给了全空白列表就当没给 targets（target 由 helper 置空）");
+        assert_eq!(
+            blank.total, 5,
+            "给了全空白列表就当没给 targets（target 由 helper 置空）"
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -696,4 +692,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
-

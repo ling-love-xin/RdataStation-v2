@@ -246,7 +246,11 @@ impl fmt::Display for LayerError {
                 "转发层（第 {forward} 层）必须在 TLS 注入层（第 {inject} 层）之前"
             ),
             Self::ObserveNotLast { observe, last } => {
-                write!(f, "观察层（第 {observe} 层）必须是最后一层（共 {} 层）", last + 1)
+                write!(
+                    f,
+                    "观察层（第 {observe} 层）必须是最后一层（共 {} 层）",
+                    last + 1
+                )
             }
             Self::EmptyHost { index } => write!(f, "第 {index} 层的目标主机为空"),
         }
@@ -346,10 +350,9 @@ impl LayerPlan {
                                 return Err(LayerError::DuplicateSsh);
                             }
                         }
-                        k if k.is_proxy()
-                            && proxy.replace(i).is_some() => {
-                                return Err(LayerError::DuplicateProxy);
-                            }
+                        k if k.is_proxy() && proxy.replace(i).is_some() => {
+                            return Err(LayerError::DuplicateProxy);
+                        }
                         _ => {}
                     }
                 }
@@ -367,17 +370,20 @@ impl LayerPlan {
         }
 
         if let (Some(proxy), Some(tunnel)) = (proxy, ssh)
-            && proxy > tunnel {
-                return Err(LayerError::ProxyInsideTunnel { proxy, tunnel });
-            }
+            && proxy > tunnel
+        {
+            return Err(LayerError::ProxyInsideTunnel { proxy, tunnel });
+        }
         if let (Some(forward), Some(inject)) = (last_forward, inject)
-            && forward > inject {
-                return Err(LayerError::ForwardAfterInject { forward, inject });
-            }
+            && forward > inject
+        {
+            return Err(LayerError::ForwardAfterInject { forward, inject });
+        }
         if let Some(observe) = observe
-            && observe != last {
-                return Err(LayerError::ObserveNotLast { observe, last });
-            }
+            && observe != last
+        {
+            return Err(LayerError::ObserveNotLast { observe, last });
+        }
         Ok(())
     }
 }
@@ -651,13 +657,25 @@ mod tests {
     #[test]
     fn forward_must_come_before_inject() {
         let bad = LayerPlan::new(vec![inject(), ssh()]).unwrap_err();
-        assert_eq!(bad, LayerError::ForwardAfterInject { forward: 1, inject: 0 });
+        assert_eq!(
+            bad,
+            LayerError::ForwardAfterInject {
+                forward: 1,
+                inject: 0
+            }
+        );
     }
 
     #[test]
     fn observe_must_be_last() {
         let bad = LayerPlan::new(vec![observe(), ssh()]).unwrap_err();
-        assert_eq!(bad, LayerError::ObserveNotLast { observe: 0, last: 1 });
+        assert_eq!(
+            bad,
+            LayerError::ObserveNotLast {
+                observe: 0,
+                last: 1
+            }
+        );
     }
 
     #[test]
@@ -677,7 +695,11 @@ mod tests {
     #[test]
     fn error_messages_are_user_facing() {
         assert_eq!(
-            LayerError::ProxyInsideTunnel { proxy: 1, tunnel: 0 }.to_string(),
+            LayerError::ProxyInsideTunnel {
+                proxy: 1,
+                tunnel: 0
+            }
+            .to_string(),
             "代理层（第 1 层）必须位于 SSH 隧道层（第 0 层）之外"
         );
         assert_eq!(
@@ -745,23 +767,20 @@ mod tests {
         assert!(f.resource_id.is_none());
         // 见证：档案里的 password / remote_host 一个都没进层清单。
         let dbg = format!("{f:?}");
-        assert!(!dbg.contains("secret") && !dbg.contains("10.0.0.5"), "{dbg}");
+        assert!(
+            !dbg.contains("secret") && !dbg.contains("10.0.0.5"),
+            "{dbg}"
+        );
     }
 
     #[test]
     fn proxy_kinds_keep_their_kind() {
-        let http = plan_for_method(
-            &ConnectionMethod::HttpProxy(proxy_cfg("gw", 8080)),
-            None,
-        )
-        .unwrap();
+        let http =
+            plan_for_method(&ConnectionMethod::HttpProxy(proxy_cfg("gw", 8080)), None).unwrap();
         assert_eq!(http.via(), "http_proxy:gw:8080");
 
-        let socks = plan_for_method(
-            &ConnectionMethod::SocksProxy(proxy_cfg("corp", 1080)),
-            None,
-        )
-        .unwrap();
+        let socks =
+            plan_for_method(&ConnectionMethod::SocksProxy(proxy_cfg("corp", 1080)), None).unwrap();
         assert_eq!(socks.via(), "socks_proxy:corp:1080");
     }
 

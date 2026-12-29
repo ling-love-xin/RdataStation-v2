@@ -149,11 +149,8 @@ impl ProjectNetworkSshSource {
     /// `Arc<PluginManager>`，没法在 `init_plugin_manager` 内部改单例，只能走全局。
     pub fn install(self, manager: Arc<engine::connection_manager::ConnectionManager>) -> bool {
         let handle = self.handle.clone();
-        let host: Arc<dyn plugin::sidecar::host::HostSshTunnel> = Arc::new(PluginTunnelHost::new(
-            manager,
-            handle,
-            Arc::new(self),
-        ));
+        let host: Arc<dyn plugin::sidecar::host::HostSshTunnel> =
+            Arc::new(PluginTunnelHost::new(manager, handle, Arc::new(self)));
         plugin::set_ssh_tunnel(host);
         plugin::ssh_tunnel().is_some()
     }
@@ -266,7 +263,8 @@ mod tests {
     /// 档案不存在 → 明确原因（不是空配置、不是超时）。
     #[tokio::test]
     async fn missing_network_config_is_reported() {
-        let root = std::env::temp_dir().join(format!("rds-plugin-tunnel-missing-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("rds-plugin-tunnel-missing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let source = ProjectNetworkSshSource::new(
             tokio::runtime::Handle::current(),
@@ -304,7 +302,8 @@ mod tests {
     /// 槽更新后，`resolve` 真的走新路径：旧项目里没有这条档案 → 报"不存在"，    /// 切到有它的项目 → 解析成功。这是"装配一次、项目可切"的闭环验证。
     #[tokio::test]
     async fn resolve_follows_the_slot_after_project_switch() {
-        let bare = std::env::temp_dir().join(format!("rds-plugin-tunnel-bare-{}", std::process::id()));
+        let bare =
+            std::env::temp_dir().join(format!("rds-plugin-tunnel-bare-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&bare);
         let populated = project_with_network("P_switch", "ssh", &ssh_json());
 

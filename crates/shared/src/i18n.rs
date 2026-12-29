@@ -191,9 +191,10 @@ static ZH: Lazy<HashMap<String, String>> = Lazy::new(|| {
 /// 故签名要求 `&'static str`（避免泄漏非静态输入）。
 pub fn tr(zh: &'static str) -> &'static str {
     if current() == Locale::En
-        && let Some(en) = EN.get(zh) {
-            return en.as_str();
-        }
+        && let Some(en) = EN.get(zh)
+    {
+        return en.as_str();
+    }
     zh
 }
 
@@ -206,9 +207,10 @@ pub fn tr(zh: &'static str) -> &'static str {
 /// `'static` 值（`'static` 满足任何入参生命周期）。
 pub fn tr_dyn(zh: &str) -> &str {
     if current() == Locale::En
-        && let Some(en) = EN.get(zh) {
-            return en.as_str();
-        }
+        && let Some(en) = EN.get(zh)
+    {
+        return en.as_str();
+    }
     zh
 }
 
@@ -337,7 +339,10 @@ mod tests {
         assert_eq!(Locale::from_setting("en"), Locale::En);
         // 未知码沿用 from_code 的既有约定：回退中文。
         assert_eq!(Locale::from_setting("fr"), Locale::Zh);
-        assert_eq!(Locale::from_setting(SETTING_SYSTEM), Locale::detect_system());
+        assert_eq!(
+            Locale::from_setting(SETTING_SYSTEM),
+            Locale::detect_system()
+        );
     }
 
     /// `LANGID` → 语言档：`0x04`（LANG_CHINESE）全归一，其余落英文。
@@ -348,10 +353,18 @@ mod tests {
     #[test]
     fn langid_maps_chinese_subtags_to_zh() {
         for langid in [0x0804u16, 0x0404, 0x0C04, 0x0004] {
-            assert_eq!(Locale::from_langid(langid), Locale::Zh, "LANGID {langid:#06x}");
+            assert_eq!(
+                Locale::from_langid(langid),
+                Locale::Zh,
+                "LANGID {langid:#06x}"
+            );
         }
         for langid in [0x0409u16, 0x0411, 0x0412, 0x0407] {
-            assert_eq!(Locale::from_langid(langid), Locale::En, "LANGID {langid:#06x}");
+            assert_eq!(
+                Locale::from_langid(langid),
+                Locale::En,
+                "LANGID {langid:#06x}"
+            );
         }
     }
 
@@ -458,12 +471,21 @@ mod tests {
         let _guard = LOCALE_TEST_LOCK.lock().unwrap();
         set_locale(Locale::Zh);
         assert_eq!(tr_fmt("已限定 {} 个库", &[&2]), "已限定 2 个库");
-        assert_eq!(tr_fmt("未登记的模板 {} 与 {}", &[&1, &"a"]), "未登记的模板 1 与 a");
+        assert_eq!(
+            tr_fmt("未登记的模板 {} 与 {}", &[&1, &"a"]),
+            "未登记的模板 1 与 a"
+        );
 
         set_locale(Locale::En);
-        assert_eq!(tr_fmt("已限定 {} 个库", &[&2]), "Restricted to 2 database(s)");
+        assert_eq!(
+            tr_fmt("已限定 {} 个库", &[&2]),
+            "Restricted to 2 database(s)"
+        );
         // 未登记：回退中文模板，但参数照样填进去（不是原样吐出 `{}`）。
-        assert_eq!(tr_fmt("未登记的模板 {} 与 {}", &[&1, &"a"]), "未登记的模板 1 与 a");
+        assert_eq!(
+            tr_fmt("未登记的模板 {} 与 {}", &[&1, &"a"]),
+            "未登记的模板 1 与 a"
+        );
         set_locale(Locale::Zh);
     }
 
@@ -492,7 +514,9 @@ mod tests {
             let want = key.matches("{}").count();
             let got = translated.matches("{}").count();
             if want != got {
-                bad.push(format!("{key} → {translated}（zh {want} 个 / en {got} 个）"));
+                bad.push(format!(
+                    "{key} → {translated}（zh {want} 个 / en {got} 个）"
+                ));
             }
             // 源语言基线：模板键在 zh 里必须键值相同（键就是中文原文）。
             if zh.get(key).map(|v| v != key).unwrap_or(true) {

@@ -1,7 +1,7 @@
 //! 列编辑收集：从对话框控件读取列配置。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl MockDetailView {
     pub(crate) fn collect_column_edit(&mut self, cx: &App) -> Option<MockColumnSpec> {

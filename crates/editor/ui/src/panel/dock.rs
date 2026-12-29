@@ -10,9 +10,9 @@
 //     （旧实现在 `on_removed` 里关文档+落会话；新栈的会话持久化还没落，写成静默会丢改动）。
 
 use gpui_kit::base::dock::{Panel as BasePanel, PanelEvent as BasePanelEvent};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::dock::{Panel as ComponentPanel, PanelControl};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use super::view::EditorView;
@@ -147,15 +147,16 @@ impl ComponentPanel for EditorView {
     ) -> PopupMenu {
         let entity = cx.entity();
         let dirty = self.panel().dirty();
-        let item = |tag: &'static str, label: &'static str, disabled: bool, entity: Entity<Self>| {
-            PopupMenuItem::new(label)
-                .disabled(disabled)
-                .on_click(move |_, window, cx| {
-                    entity.update(cx, |this, cx| {
-                        let _ = this.handle(tag, window, cx);
-                    });
-                })
-        };
+        let item =
+            |tag: &'static str, label: &'static str, disabled: bool, entity: Entity<Self>| {
+                PopupMenuItem::new(label)
+                    .disabled(disabled)
+                    .on_click(move |_, window, cx| {
+                        entity.update(cx, |this, cx| {
+                            let _ = this.handle(tag, window, cx);
+                        });
+                    })
+            };
         menu.item(item("doc.open", "打开文件…", false, entity.clone()))
             // 干净文档点「保存」没有语义（不脏 = 磁盘已是最新），置灰而不是隐藏：位置稳定
             .item(item("doc.save", "保存", !dirty, entity.clone()))

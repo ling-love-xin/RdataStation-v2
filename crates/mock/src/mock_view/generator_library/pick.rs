@@ -1,7 +1,7 @@
 //! 选中态计算：从状态里算出当前选中的生成器配置。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 /// 完全相同；`picked_user` 才说明「用户点的是列表里的哪一行」。
 fn current_picked(
@@ -223,7 +223,10 @@ pub(crate) fn render_browse_pane(
         .child(
             TabBar::new("mock-lib-view")
                 .segmented()
-                .children([Tab::new().label(tr("业务分类")), Tab::new().label(tr("数据类型"))])
+                .children([
+                    Tab::new().label(tr("业务分类")),
+                    Tab::new().label(tr("数据类型")),
+                ])
                 .selected_index(view_index)
                 .on_click(move |index, _window, app| {
                     state.update(app, |s, cx| {

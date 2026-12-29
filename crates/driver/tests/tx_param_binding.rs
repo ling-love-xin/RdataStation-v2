@@ -158,7 +158,10 @@ struct NoBindingTransaction;
 
 #[async_trait::async_trait]
 impl Transaction for NoBindingTransaction {
-    async fn query(&mut self, _sql: &str) -> Result<shared::models::QueryResult, shared::error::CoreError> {
+    async fn query(
+        &mut self,
+        _sql: &str,
+    ) -> Result<shared::models::QueryResult, shared::error::CoreError> {
         Ok(shared::models::QueryResult::simple(
             vec!["ok".to_string()],
             None,

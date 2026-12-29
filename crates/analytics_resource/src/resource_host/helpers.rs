@@ -1,7 +1,7 @@
 //! 面板动作的内部助手：待办提示、项目根、草稿扫描、分组与别名解析。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl ResourceHost {
     /// 给一次明确回执（写入 `Shared::notice` 并请求宿主重绘）。

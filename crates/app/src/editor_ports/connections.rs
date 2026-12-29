@@ -16,10 +16,10 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::sync::{mpsc, OnceLock};
+use std::sync::{OnceLock, mpsc};
 
-use editor_model::contract::svc::{ConnectionInfo, ConnectionPort};
 use editor_model::contract::ContractError;
+use editor_model::contract::svc::{ConnectionInfo, ConnectionPort};
 use editor_model::meta::types::ConnIdentity;
 use workbench::panels::Shared;
 

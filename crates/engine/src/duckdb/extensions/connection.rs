@@ -83,12 +83,8 @@ pub fn set_connection_auto_load(
         }
     };
     policy.auto_load = auto_load;
-    rds_store::duckdb_policy::save_connection(&path, &policy).map_err(|error| {
-        format!(
-            "写用户连接扩展策略失败（{}）：{error}",
-            path.display()
-        )
-    })?;
+    rds_store::duckdb_policy::save_connection(&path, &policy)
+        .map_err(|error| format!("写用户连接扩展策略失败（{}）：{error}", path.display()))?;
     Ok(ConnectionPolicyView::from_policy(&policy, true))
 }
 
@@ -133,9 +129,7 @@ impl ConnectionExtensionFile {
 /// 目录不存在返回空表（还没连过任何 DuckDB 连接是常态，不是错误）。
 /// 这里不碰 `duckdb_extensions()`：连接侧扩展目录归用户连接自己管，
 /// 引擎那边报的是系统级清单，两者不是一回事。
-pub fn connection_extension_files(
-    project: &Path,
-) -> Result<Vec<ConnectionExtensionFile>, String> {
+pub fn connection_extension_files(project: &Path) -> Result<Vec<ConnectionExtensionFile>, String> {
     let policy_path = ProjectPaths::new(project).connection_extensions_policy();
     let policy = match rds_store::duckdb_policy::load_connection(&policy_path) {
         Ok(policy) => policy.unwrap_or_default(),
@@ -223,7 +217,12 @@ pub fn allow_connection_extension(
     })?;
     let policy_path = ProjectPaths::new(project).connection_extensions_policy();
     let mut policy = rds_store::duckdb_policy::load_connection(&policy_path)
-        .map_err(|error| format!("读用户连接扩展策略失败（{}）：{error}", policy_path.display()))?
+        .map_err(|error| {
+            format!(
+                "读用户连接扩展策略失败（{}）：{error}",
+                policy_path.display()
+            )
+        })?
         .unwrap_or_default();
     policy.files.insert(name.to_string(), sha256);
     if !policy.allows(name) {
@@ -231,8 +230,12 @@ pub fn allow_connection_extension(
         policy.allow.sort();
     }
     ensure_policy_dir(&policy_path)?;
-    rds_store::duckdb_policy::save_connection(&policy_path, &policy)
-        .map_err(|error| format!("写用户连接扩展策略失败（{}）：{error}", policy_path.display()))?;
+    rds_store::duckdb_policy::save_connection(&policy_path, &policy).map_err(|error| {
+        format!(
+            "写用户连接扩展策略失败（{}）：{error}",
+            policy_path.display()
+        )
+    })?;
     Ok(ConnectionPolicyView::from_policy(&policy, true))
 }
 
@@ -243,13 +246,22 @@ pub fn revoke_connection_extension(
 ) -> Result<ConnectionPolicyView, String> {
     let policy_path = ProjectPaths::new(project).connection_extensions_policy();
     let mut policy = rds_store::duckdb_policy::load_connection(&policy_path)
-        .map_err(|error| format!("读用户连接扩展策略失败（{}）：{error}", policy_path.display()))?
+        .map_err(|error| {
+            format!(
+                "读用户连接扩展策略失败（{}）：{error}",
+                policy_path.display()
+            )
+        })?
         .unwrap_or_default();
     policy.allow.retain(|item| item != name);
     policy.files.remove(name);
     ensure_policy_dir(&policy_path)?;
-    rds_store::duckdb_policy::save_connection(&policy_path, &policy)
-        .map_err(|error| format!("写用户连接扩展策略失败（{}）：{error}", policy_path.display()))?;
+    rds_store::duckdb_policy::save_connection(&policy_path, &policy).map_err(|error| {
+        format!(
+            "写用户连接扩展策略失败（{}）：{error}",
+            policy_path.display()
+        )
+    })?;
     Ok(ConnectionPolicyView::from_policy(&policy, true))
 }
 
@@ -293,8 +305,10 @@ pub fn plan_connection_extensions(
     let dir = ProjectPaths::new(project).duckdb_extensions_dir();
     for name in policy.allow.iter() {
         if policy.require_sha256 && !policy.files.contains_key(name) {
-            plan.skipped
-                .push((name.clone(), "未登记指纹：先在插件管理页「允许」一次".into()));
+            plan.skipped.push((
+                name.clone(),
+                "未登记指纹：先在插件管理页「允许」一次".into(),
+            ));
             continue;
         }
         let file = dir.join(format!("{name}.duckdb_extension"));
@@ -407,7 +421,10 @@ mod tests {
         let dir = temp_project("default");
         let view = load_connection_policy(&dir).expect("读默认");
         assert!(!view.declared, "文件不存在时不该声称已表态");
-        assert!(!view.auto_load, "默认不自动装：项目目录里的字节可能是他人带进来的");
+        assert!(
+            !view.auto_load,
+            "默认不自动装：项目目录里的字节可能是他人带进来的"
+        );
         assert!(view.allow.is_empty() && view.registered == 0);
 
         let policy_path = paths::ProjectPaths::new(&dir).connection_extensions_policy();
@@ -426,7 +443,9 @@ mod tests {
             allow: vec!["json".to_string()],
             ..Default::default()
         };
-        seeded.files.insert("json".to_string(), "deadbeef".to_string());
+        seeded
+            .files
+            .insert("json".to_string(), "deadbeef".to_string());
         rds_store::duckdb_policy::save_connection(&policy_path, &seeded).expect("写种子");
 
         let view = set_connection_auto_load(&dir, true).expect("打开开关");
@@ -488,12 +507,23 @@ mod tests {
 
         let files = super::connection_extension_files(&dir).expect("列文件");
         assert_eq!(
-            files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(),
+            files
+                .iter()
+                .map(|file| file.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["json", "sqlite_scanner"],
             "按名字排序，杂项文件不入表"
         );
-        assert!(files.iter().all(|file| !file.allowed && !file.fingerprint_ok()));
-        assert!(files.iter().all(|file| file.size > 0 && !file.sha256.is_empty()));
+        assert!(
+            files
+                .iter()
+                .all(|file| !file.allowed && !file.fingerprint_ok())
+        );
+        assert!(
+            files
+                .iter()
+                .all(|file| file.size > 0 && !file.sha256.is_empty())
+        );
 
         // 允许一个：白名单 + 指纹都写上，另一个不受影响
         let view = super::allow_connection_extension(&dir, "json").expect("允许");
@@ -502,7 +532,10 @@ mod tests {
 
         let files = super::connection_extension_files(&dir).expect("再列");
         let json = files.iter().find(|file| file.name == "json").expect("json");
-        assert!(json.allowed && json.fingerprint_ok(), "允许后指纹应已登记且一致");
+        assert!(
+            json.allowed && json.fingerprint_ok(),
+            "允许后指纹应已登记且一致"
+        );
         let sqlite = files
             .iter()
             .find(|file| file.name == "sqlite_scanner")
@@ -621,7 +654,9 @@ mod tests {
             );
         }
         assert!(
-            !paths::ProjectPaths::new(&dir).duckdb_extensions_dir().exists(),
+            !paths::ProjectPaths::new(&dir)
+                .duckdb_extensions_dir()
+                .exists(),
             "名字不合法时不该已经建出目录"
         );
 
@@ -687,7 +722,9 @@ mod tests {
         assert!(plan.load.is_empty(), "没登记指纹 / 文件不在都不该加载");
         assert_eq!(plan.skipped.len(), 2);
         assert!(
-            plan.skipped.iter().any(|(name, why)| name == "json" && why.contains("未登记指纹")),
+            plan.skipped
+                .iter()
+                .any(|(name, why)| name == "json" && why.contains("未登记指纹")),
             "{:?}",
             plan.skipped
         );

@@ -191,8 +191,5 @@ async fn official_mysql_decodes_decimal_and_temporal() {
         shared::models::QueryPayload::Batches(b) => b.first().expect("应有 batches"),
         shared::models::QueryPayload::Rows(_) => panic!("走 Arrow 通道"),
     };
-    assert_not_null(
-        batch,
-        &["num", "ts_dt", "d", "j"],
-    );
+    assert_not_null(batch, &["num", "ts_dt", "d", "j"]);
 }

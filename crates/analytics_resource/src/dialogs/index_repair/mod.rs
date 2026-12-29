@@ -26,9 +26,6 @@ pub(crate) use crate::ui;
 /// 每组最多列多少行：再多只列前 N 并**明说**（扫描一次可能报出成百个未登记文件）。
 pub const MAX_REPAIR_ROWS_PER_GROUP: usize = 50;
 
-
-
-
 /// 对话框状态：**宿主也持一份克隆**（动作完成后 `set_rows` 换掉行数据、`set_busy` 收放）。
 #[derive(Clone)]
 pub struct RepairDialogState {

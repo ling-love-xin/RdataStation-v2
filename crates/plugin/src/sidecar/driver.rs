@@ -886,8 +886,8 @@ use engine::driver::fetch::{
     StopReason, declared_limit,
 };
 use engine::driver::{
-    ColumnDetail, ConstraintDetail, DataSourceMeta, Database, DynDatabase, IndexDetail, MetadataBrowser,
-    NodeDetail, NodeInfo, SchemaObjectKind, TableFacts, Transaction,
+    ColumnDetail, ConstraintDetail, DataSourceMeta, Database, DynDatabase, IndexDetail,
+    MetadataBrowser, NodeDetail, NodeInfo, SchemaObjectKind, TableFacts, Transaction,
 };
 use shared::error::{CommonError, ConnectionError, CoreError, DatabaseError, PluginError};
 use shared::models::{QueryResult, Value as SharedValue};
@@ -1425,7 +1425,6 @@ impl Database for SidecarDatabase {
     }
 
     /* ===== 对象树能力（导航树 / 属性面板 / `#` 内容档）===== */
-
 
     /// 列举 catalog。
     ///
@@ -2061,7 +2060,9 @@ mod database_tests {
 
         for result in [&inline, &arrow] {
             assert_eq!(result.total_rows(), 1);
-            assert!(matches!(&result.payload, shared::models::QueryPayload::Batches(batches) if batches.len() == 1));
+            assert!(
+                matches!(&result.payload, shared::models::QueryPayload::Batches(batches) if batches.len() == 1)
+            );
             assert_eq!(result.columns, vec!["id".to_string()]);
             assert_eq!(result.column_types, vec!["bigint".to_string()]);
             // 驱动契约：纯列式载荷（S0a-2：行式权威不存在，行数从载荷现算）

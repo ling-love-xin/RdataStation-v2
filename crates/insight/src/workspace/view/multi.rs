@@ -5,13 +5,13 @@
 //!
 //! 结果与失败提示同屏：一次失败不该把表单和已有结果一起收走（那是用户在填的东西）。
 
-use shared::i18n::tr;
 use gpui_kit::base::{Disableable as _, StyledExt as _};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::{Icon, IconName, Sizable as _, Theme};
 use gpui_kit::*;
+use shared::i18n::tr;
 
 use super::{kind_badge, muted_line, section_title};
 use crate::insight_view::InsightView;

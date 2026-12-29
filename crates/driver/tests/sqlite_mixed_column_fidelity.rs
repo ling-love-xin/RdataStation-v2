@@ -37,9 +37,7 @@ fn string_column(result: &shared::models::QueryResult) -> (&StringArray, DataTyp
 #[tokio::test]
 async fn a_mixed_column_keeps_every_non_text_value() {
     let db = open_db();
-    db.query("CREATE TABLE t (v)")
-        .await
-        .expect("建表");
+    db.query("CREATE TABLE t (v)").await.expect("建表");
     db.query("INSERT INTO t VALUES (1), ('abc'), (2.5), (x'00ff'), (NULL)")
         .await
         .expect("插入混合值");
@@ -65,9 +63,7 @@ async fn a_mixed_column_keeps_every_non_text_value() {
 #[tokio::test]
 async fn a_pure_integer_column_stays_int64() {
     let db = open_db();
-    db.query("CREATE TABLE t (i INTEGER)")
-        .await
-        .expect("建表");
+    db.query("CREATE TABLE t (i INTEGER)").await.expect("建表");
     db.query("INSERT INTO t VALUES (1), (2), (-3)")
         .await
         .expect("插入");
@@ -90,9 +86,7 @@ async fn a_pure_integer_column_stays_int64() {
 #[tokio::test]
 async fn int_and_real_merge_to_float64_when_exactly_representable() {
     let db = open_db();
-    db.query("CREATE TABLE t (n NUMERIC)")
-        .await
-        .expect("建表");
+    db.query("CREATE TABLE t (n NUMERIC)").await.expect("建表");
     db.query("INSERT INTO t VALUES (1), (2.5)")
         .await
         .expect("插入");
@@ -116,9 +110,7 @@ async fn int_and_real_merge_to_float64_when_exactly_representable() {
 #[tokio::test]
 async fn a_huge_integer_next_to_real_falls_back_to_text_instead_of_changing_its_value() {
     let db = open_db();
-    db.query("CREATE TABLE t (n NUMERIC)")
-        .await
-        .expect("建表");
+    db.query("CREATE TABLE t (n NUMERIC)").await.expect("建表");
     // 9007199254740993 = 2^53 + 1：f64 无法精确表示，`as f64` 会变成 9007199254740992。
     db.query("INSERT INTO t VALUES (9007199254740993), (1.5)")
         .await

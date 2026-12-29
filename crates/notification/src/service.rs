@@ -18,7 +18,7 @@ use gpui_kit::component::notification::{
 };
 use gpui_kit::{App, AppContext as _, Entity, SharedString, Window};
 
-use crate::core::{NotificationRecord, NotificationType, MAX_HISTORY};
+use crate::core::{MAX_HISTORY, NotificationRecord, NotificationType};
 use crate::settings::read_notify_config;
 
 /// 落盘文件名（放在 `<RDS_HOME>/config/` 下）
@@ -546,7 +546,10 @@ pub fn notify(
         .try_global::<NotificationHandle>()
         .map(|handle| handle.0.clone())
     else {
-        tracing::warn!("NotificationList 尚未初始化，本次跳过弹出与系统通知: {}", title);
+        tracing::warn!(
+            "NotificationList 尚未初始化，本次跳过弹出与系统通知: {}",
+            title
+        );
         return;
     };
 
@@ -559,7 +562,9 @@ pub fn notify(
 
     let gpui_type = type_.to_gpui_type();
     let mut notification = match gpui_type {
-        GpuiNotificationType::Info => Notification::info(SharedString::from(display_title.as_str())),
+        GpuiNotificationType::Info => {
+            Notification::info(SharedString::from(display_title.as_str()))
+        }
         GpuiNotificationType::Success => {
             Notification::success(SharedString::from(display_title.as_str()))
         }
@@ -610,10 +615,7 @@ pub fn notify(
     // toast 会跑到被遮挡的主窗口后面，用户以为通知没弹。全部窗口在后台时退回第一个。
     // System delivery 同样要求窗口：vendor 会把 window_handle 登记进
     // SystemNotificationRegistry，用做点击系统通知后的回跳。
-    let Some(window) = cx
-        .active_window()
-        .or_else(|| cx.windows().first().copied())
-    else {
+    let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
         tracing::warn!("无可用窗口，本次跳过弹出与系统通知: {}", title);
         return;
     };
@@ -947,7 +949,9 @@ mod tests {
         assert_eq!(parsed.len(), LEN, "落盘的必须是某一次完整快照");
         let owner = parsed[0].id.split('-').next().unwrap().to_string();
         assert!(
-            parsed.iter().all(|r| r.id.starts_with(&format!("{owner}-"))),
+            parsed
+                .iter()
+                .all(|r| r.id.starts_with(&format!("{owner}-"))),
             "文件里不能混入两个线程的记录"
         );
         assert!(

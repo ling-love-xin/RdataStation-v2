@@ -85,10 +85,7 @@ pub fn pushdown_plan(
     if replacement.trim() == original.trim() {
         return Ok(None);
     }
-    Ok(Some(PushdownPlan {
-        span,
-        replacement,
-    }))
+    Ok(Some(PushdownPlan { span, replacement }))
 }
 
 #[cfg(test)]
@@ -122,7 +119,11 @@ mod tests {
             panic!("子查询外的谓词应当能下推");
         };
         assert_eq!(plan.span, 0..sql.len());
-        assert!(plan.replacement.contains("amount > 10"), "下推后丢了谓词: {}", plan.replacement);
+        assert!(
+            plan.replacement.contains("amount > 10"),
+            "下推后丢了谓词: {}",
+            plan.replacement
+        );
     }
 
     #[test]
@@ -133,7 +134,8 @@ mod tests {
 
     #[test]
     fn pushdown_picks_the_statement_after_the_cursor_in_blank_space() {
-        let sql = "SELECT 1;\n\nSELECT * FROM (SELECT id, amount FROM orders) s WHERE s.amount > 10";
+        let sql =
+            "SELECT 1;\n\nSELECT * FROM (SELECT id, amount FROM orders) s WHERE s.amount > 10";
         let second = sql.find("SELECT *").unwrap_or(0);
         let plan = pushdown_plan(sql, second - 1, SqlDialect::Postgres);
         let Ok(Some(plan)) = plan else {

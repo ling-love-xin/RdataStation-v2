@@ -1,7 +1,7 @@
 // ==================== 列操作 ====================
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl MockPanel {
     /// 手工加列（按类型给默认生成器）。
@@ -179,17 +179,22 @@ impl MockPanel {
         // `searchable` 在 `ListState` 上（搜索框是状态的一部分），占位文案在元素上
         let list = cx.new(|cx| ListState::new(delegate, window, cx).searchable(true));
         window.open_dialog(cx, move |dialog, _window, _cx| {
-            dialog
-                .title(tr("搜索生成器"))
-                .child(div().w_full().h(rems(ui::SEARCH_LIST_HEIGHT)).child(
+            dialog.title(tr("搜索生成器")).child(
+                div().w_full().h(rems(ui::SEARCH_LIST_HEIGHT)).child(
                     List::new(&list).search_placeholder("按名称 / 中文标签 / 分类搜索（143 项）"),
-                ))
+                ),
+            )
         });
     }
 
     /// 应用列编辑（列名 / 类型 / 生成器 / 参数 / 空值率 / 唯一）——详情 tab 的「应用」。
     pub fn apply_column(&mut self, edited: MockColumnSpec, cx: &mut Context<Self>) {
-        if let Some(slot) = self.draft_mut().columns.iter_mut().find(|c| c.id == edited.id) {
+        if let Some(slot) = self
+            .draft_mut()
+            .columns
+            .iter_mut()
+            .find(|c| c.id == edited.id)
+        {
             *slot = edited;
             self.invalidate_run();
             self.landed = None;

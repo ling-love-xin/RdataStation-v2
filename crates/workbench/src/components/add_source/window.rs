@@ -22,15 +22,15 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable as _, StyledExt as _};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{Root, Sizable as _, Theme};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use shared::i18n::{tr, tr_dyn};
 use workbench_shell::window_title::WindowTitleBar;
@@ -247,10 +247,12 @@ impl AddSourceWindow {
             let shared = shared.clone();
             let model = model.clone();
             let rebind = rebind.clone();
-            Rc::new(move |id: &str, enabled: bool, _window: &mut Window, cx: &mut App| {
-                registry_host::set_enabled(&shared, &model, id, enabled);
-                rebind(cx);
-            })
+            Rc::new(
+                move |id: &str, enabled: bool, _window: &mut Window, cx: &mut App| {
+                    registry_host::set_enabled(&shared, &model, id, enabled);
+                    rebind(cx);
+                },
+            )
         };
         let on_delete_source = {
             let shared = shared.clone();
@@ -369,7 +371,9 @@ impl AddSourceWindow {
         let on_rename_table = {
             let shared = shared.clone();
             Rc::new(move |name: &str, window: &mut Window, cx: &mut App| {
-                crate::components::data_objects_load::open_rename_temp_dialog(&shared, name, window, cx);
+                crate::components::data_objects_load::open_rename_temp_dialog(
+                    &shared, name, window, cx,
+                );
             })
         };
         let on_delete_table = {
@@ -445,8 +449,7 @@ impl AddSourceWindow {
                     .disabled(!can)
                     .on_click(move |_, window, cx| {
                         let seed = seed.clone();
-                        editor_popup
-                            .update(cx, |editor, cx| editor.set_value(seed, window, cx));
+                        editor_popup.update(cx, |editor, cx| editor.set_value(seed, window, cx));
                         open_sql_popup(
                             window,
                             cx,
@@ -470,23 +473,26 @@ impl AddSourceWindow {
             let schemas_jump = self.schemas_input.clone();
             let editor_jump = self.sql_editor.clone();
             left = left.child(
-                Button::new(SharedString::from(format!("add-source-jump-{}", wizard.step as u8)))
-                    .ghost()
-                    .small()
-                    .label(SharedString::from(label))
-                    .disabled(!can)
-                    .on_click(move |_, window, cx| {
-                        advance_wizard(
-                            &state_jump,
-                            &shared_jump,
-                            &input_jump,
-                            &alias_jump,
-                            &schemas_jump,
-                            &editor_jump,
-                            window,
-                            cx,
-                        );
-                    }),
+                Button::new(SharedString::from(format!(
+                    "add-source-jump-{}",
+                    wizard.step as u8
+                )))
+                .ghost()
+                .small()
+                .label(SharedString::from(label))
+                .disabled(!can)
+                .on_click(move |_, window, cx| {
+                    advance_wizard(
+                        &state_jump,
+                        &shared_jump,
+                        &input_jump,
+                        &alias_jump,
+                        &schemas_jump,
+                        &editor_jump,
+                        window,
+                        cx,
+                    );
+                }),
             );
         }
         left = left.child(
@@ -695,7 +701,9 @@ impl Render for AddSourceWindow {
             .gap_3()
             .when(mapping, |this| this.h_full());
         let content = match (wizard.step, wizard.kind) {
-            (Step::Kind, _) => content.child(kind_step(&wizard, &theme, shared.clone(), state.clone())),
+            (Step::Kind, _) => {
+                content.child(kind_step(&wizard, &theme, shared.clone(), state.clone()))
+            }
             (Step::Configure, Some(SourceKind::File)) => content.child(file_step(
                 &wizard,
                 &theme,
@@ -823,8 +831,7 @@ fn open_sql_popup(
                             wizard.regenerate_sql();
                             wizard.sql_text().to_string()
                         };
-                        regen_editor
-                            .update(cx, |editor, cx| editor.set_value(sql, window, cx));
+                        regen_editor.update(cx, |editor, cx| editor.set_value(sql, window, cx));
                         shared_regen.notify_host(cx);
                     }),
             )
@@ -856,4 +863,3 @@ fn open_sql_popup(
             .overlay_closable(false)
     });
 }
-

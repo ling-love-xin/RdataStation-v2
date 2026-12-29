@@ -253,7 +253,10 @@ pub trait LspService: Send + Sync {
     fn status(&self) -> LspStatus;
 
     /// 按语言拉起（幂等：已在跑就直接返回能力）
-    fn start<'a>(&'a self, lang: LangId) -> BoxFuture<'a, Result<ServerCaps, crate::contract::ContractError>>;
+    fn start<'a>(
+        &'a self,
+        lang: LangId,
+    ) -> BoxFuture<'a, Result<ServerCaps, crate::contract::ContractError>>;
 
     /// 主动关掉（用户关 LSP / 换语言 / 关闭文档时最后一格）。已关时是 no-op。
     fn stop(&self);

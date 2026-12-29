@@ -59,8 +59,10 @@ pub fn to_global_rows(
     resources
         .iter()
         .map(|resource| {
-            let kind =
-                crate::model::ArchiveKind::resolve(&resource.kind, resource.analytics_table.as_deref());
+            let kind = crate::model::ArchiveKind::resolve(
+                &resource.kind,
+                resource.analytics_table.as_deref(),
+            );
             let tail = {
                 let mut parts = Vec::new();
                 if let Some(size) = resource.file_size {
@@ -94,4 +96,3 @@ pub fn to_global_rows(
         })
         .collect()
 }
-

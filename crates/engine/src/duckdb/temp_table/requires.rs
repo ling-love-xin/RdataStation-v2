@@ -129,7 +129,9 @@ pub fn extract(
             } else if let Some(schema) = match_file_source(&token.text, file_sources) {
                 // `<src_x>.<表>`（`memory.src_x.<表>` 同理：`memory` 那步已被常驻库滤掉）
                 push(&mut deps, RecipeDep::FileSource { schema });
-            } else if token.text.eq_ignore_ascii_case(crate::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA)
+            } else if token
+                .text
+                .eq_ignore_ascii_case(crate::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA)
                 && let Some(name) = tokens.get(index + 2)
                 && name.is_word
                 && let Some(table) = match_temp(&name.text, temp_tables)
@@ -153,7 +155,10 @@ fn push(deps: &mut Vec<RecipeDep>, dep: RecipeDep) {
 }
 
 fn match_alias(token: &str, aliases: &[String]) -> Option<String> {
-    if ALWAYS_PRESENT.iter().any(|name| name.eq_ignore_ascii_case(token)) {
+    if ALWAYS_PRESENT
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(token))
+    {
         return None;
     }
     aliases
@@ -213,7 +218,9 @@ fn collect(
             if name.eq_ignore_ascii_case(target) {
                 return false;
             }
-            parse(json).iter().any(|dep| want(dep) && dep.refers_to(target))
+            parse(json)
+                .iter()
+                .any(|dep| want(dep) && dep.refers_to(target))
         })
         .map(|(name, _)| name.clone())
         .collect();
@@ -295,7 +302,10 @@ fn lex(sql: &str) -> Vec<Token> {
                     text.push(chars[index]);
                     index += 1;
                 }
-                tokens.push(Token { text, is_word: true });
+                tokens.push(Token {
+                    text,
+                    is_word: true,
+                });
             }
             _ => {
                 tokens.push(Token {
@@ -337,7 +347,12 @@ mod tests {
     #[test]
     fn reads_file_source_schema() {
         // 文件源是 `memory` 里的 schema：`src_sales.orders` 与 `memory.src_sales.orders` 都算依赖
-        let deps = extract("SELECT * FROM src_sales.orders", &aliases(), &temps(), &files());
+        let deps = extract(
+            "SELECT * FROM src_sales.orders",
+            &aliases(),
+            &temps(),
+            &files(),
+        );
         assert_eq!(
             deps,
             vec![RecipeDep::FileSource {
@@ -382,7 +397,12 @@ mod tests {
 
     #[test]
     fn reads_qualified_source_alias() {
-        let deps = extract("SELECT * FROM mysql_src.shop.orders", &aliases(), &temps(), &files());
+        let deps = extract(
+            "SELECT * FROM mysql_src.shop.orders",
+            &aliases(),
+            &temps(),
+            &files(),
+        );
         assert_eq!(
             deps,
             vec![RecipeDep::Catalog {
@@ -437,31 +457,48 @@ mod tests {
 
     #[test]
     fn ignores_always_present_catalogs() {
-        assert!(extract("SELECT * FROM analytics.main.t", &aliases(), &temps(), &files()).is_empty());
-        assert!(extract("SELECT * FROM memory.main.t", &aliases(), &temps(), &files()).is_empty());
+        assert!(
+            extract(
+                "SELECT * FROM analytics.main.t",
+                &aliases(),
+                &temps(),
+                &files()
+            )
+            .is_empty()
+        );
+        assert!(
+            extract(
+                "SELECT * FROM memory.main.t",
+                &aliases(),
+                &temps(),
+                &files()
+            )
+            .is_empty()
+        );
     }
 
     #[test]
     fn unknown_names_are_not_deps() {
         // 源段里没挂上的别名 / 不在 rds_tmp 的名字：不猜、不写
         assert!(
-            extract("SELECT * FROM oracle_src.a.b JOIN sone_other USING (id)", &aliases(), &temps(), &files())
-                .is_empty()
+            extract(
+                "SELECT * FROM oracle_src.a.b JOIN sone_other USING (id)",
+                &aliases(),
+                &temps(),
+                &files()
+            )
+            .is_empty()
         );
     }
 
     #[test]
     fn render_round_trips_and_sorts() {
         let deps = vec![
-            RecipeDep::Temp {
-                table: "b".into(),
-            },
+            RecipeDep::Temp { table: "b".into() },
             RecipeDep::Catalog {
                 catalog: "z".into(),
             },
-            RecipeDep::Temp {
-                table: "b".into(),
-            },
+            RecipeDep::Temp { table: "b".into() },
             RecipeDep::Catalog {
                 catalog: "a".into(),
             },
@@ -484,19 +521,28 @@ mod tests {
     #[test]
     fn dependents_skip_self_and_sort() {
         let rows = vec![
-            ("b_table".to_string(), r#"[{"kind":"temp","table":"target"}]"#.to_string()),
-            ("a_table".to_string(), r#"[{"kind":"temp","table":"TARGET"}]"#.to_string()),
-            ("target".to_string(), r#"[{"kind":"temp","table":"target"}]"#.to_string()),
-            ("c_table".to_string(), r#"[{"kind":"catalog","catalog":"mysql_src"}]"#.to_string()),
+            (
+                "b_table".to_string(),
+                r#"[{"kind":"temp","table":"target"}]"#.to_string(),
+            ),
+            (
+                "a_table".to_string(),
+                r#"[{"kind":"temp","table":"TARGET"}]"#.to_string(),
+            ),
+            (
+                "target".to_string(),
+                r#"[{"kind":"temp","table":"target"}]"#.to_string(),
+            ),
+            (
+                "c_table".to_string(),
+                r#"[{"kind":"catalog","catalog":"mysql_src"}]"#.to_string(),
+            ),
         ];
         assert_eq!(
             dependents(&rows, "target"),
             vec!["a_table".to_string(), "b_table".to_string()]
         );
-        assert_eq!(
-            dependents(&rows, "mysql_src"),
-            vec!["c_table".to_string()]
-        );
+        assert_eq!(dependents(&rows, "mysql_src"), vec!["c_table".to_string()]);
         // 只认临时表依赖：catalog 同字面不算「以这张表为原料」
         assert!(temp_dependents(&rows, "mysql_src").is_empty());
     }
@@ -519,10 +565,7 @@ mod tests {
         ];
         // 同一个字面 `proj` 在三种依赖里，反查要各归各的
         assert_eq!(catalog_dependents(&rows, "proj"), vec!["a".to_string()]);
-        assert_eq!(
-            file_source_dependents(&rows, "proj"),
-            vec!["b".to_string()]
-        );
+        assert_eq!(file_source_dependents(&rows, "proj"), vec!["b".to_string()]);
         assert_eq!(temp_dependents(&rows, "proj"), vec!["c".to_string()]);
         assert_eq!(dependents(&rows, "proj").len(), 3);
     }

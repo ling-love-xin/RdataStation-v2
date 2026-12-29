@@ -59,11 +59,7 @@ pub fn uses_project_storage(id: &str) -> bool {
 
 /// 从 ID 提取来源类型
 pub fn origin_from_id(id: &str) -> &'static str {
-    if is_global(id) {
-        "global"
-    } else {
-        "project"
-    }
+    if is_global(id) { "global" } else { "project" }
 }
 
 /// 生成项目级 ID（带指定后缀）

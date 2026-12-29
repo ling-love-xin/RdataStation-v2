@@ -6,7 +6,6 @@
 //! 铃铛计数与列表，回调只有 `&mut App`，必须借宿主 entity 的 `cx.notify()` 才能刷新。
 //! 计数与内容一律从 `service` 现读，本视图不另存一份状态（避免两套口径）。
 
-use shared::i18n::tr;
 use gpui_kit::base::{Disableable as _, StyledExt};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::badge::Badge;
@@ -19,8 +18,9 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use shared::i18n::tr;
 
-use crate::core::{format_relative_time, MAX_HISTORY};
+use crate::core::{MAX_HISTORY, format_relative_time};
 use crate::service;
 
 /// 面板宽度（px，4 的倍数）
@@ -95,7 +95,9 @@ impl Global for BellHandle {}
 impl NotificationBell {
     fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.set_global(BellHandle(cx.entity().downgrade()));
-        Self { filter: Filter::All }
+        Self {
+            filter: Filter::All,
+        }
     }
 }
 
@@ -363,7 +365,11 @@ fn notification_row(
     let icon = Icon::new(rec.type_.icon()).size_3p5().text_color(tint);
     // 未读用标准 `Badge` 圆点叠在类型图标右上：手搓圆点会丢尺寸档位与主题取色
     let leading = if unread {
-        Badge::new().dot().color(accent).child(icon).into_any_element()
+        Badge::new()
+            .dot()
+            .color(accent)
+            .child(icon)
+            .into_any_element()
     } else {
         icon.into_any_element()
     };
@@ -528,10 +534,7 @@ mod tests {
     #[test]
     fn issue_filter_keeps_errors_and_warnings() {
         assert!(Filter::Issue.matches(&record(NotificationType::Error, true)));
-        assert!(Filter::Issue.matches(&record(
-            NotificationType::Warning,
-            false
-        )));
+        assert!(Filter::Issue.matches(&record(NotificationType::Warning, false)));
         assert!(!Filter::Issue.matches(&record(NotificationType::Success, true)));
         assert!(!Filter::Issue.matches(&record(NotificationType::Info, false)));
     }

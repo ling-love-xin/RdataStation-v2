@@ -301,15 +301,7 @@ pub(crate) fn outline_section(
     body: impl IntoElement,
 ) -> Div {
     outline_section_with_trailing(
-        theme,
-        id,
-        icon,
-        icon_color,
-        title,
-        collapsed,
-        on_toggle,
-        None,
-        body,
+        theme, id, icon, icon_color, title, collapsed, on_toggle, None, body,
     )
 }
 

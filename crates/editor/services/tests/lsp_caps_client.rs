@@ -5,11 +5,11 @@ use rds_editor_services::lsp::caps::{
     caps_from_initialize, degraded_reason, missing_labels, provider,
 };
 use rds_editor_services::lsp::client::{
-    completion_params, did_change_params, did_close_params, did_open_params, initialize_params,
-    parse_incoming, rename_params, text_position_params, IdGen, Incoming, MessageId, Notification,
-    ProtocolError, Request,
+    IdGen, Incoming, MessageId, Notification, ProtocolError, Request, completion_params,
+    did_change_params, did_close_params, did_open_params, initialize_params, parse_incoming,
+    rename_params, text_position_params,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[test]
 fn three_provider_spellings_mean_supported() {
@@ -21,7 +21,10 @@ fn three_provider_spellings_mean_supported() {
     });
     assert!(provider(Some(&caps), "completionProvider"));
     assert!(provider(Some(&caps), "hoverProvider"), "对象即支持");
-    assert!(provider(Some(&caps), "signatureHelpProvider"), "空对象也是支持");
+    assert!(
+        provider(Some(&caps), "signatureHelpProvider"),
+        "空对象也是支持"
+    );
     assert!(!provider(Some(&caps), "definitionProvider"));
     assert!(!provider(Some(&caps), "renameProvider"), "缺省即不支持");
     assert!(!provider(None, "completionProvider"));
@@ -101,7 +104,8 @@ fn request_and_notification_bodies_carry_the_version() {
 
 #[test]
 fn incoming_distinguishes_four_kinds() {
-    let response = parse_incoming(br#"{"jsonrpc":"2.0","id":3,"result":{"ok":true}}"#).expect("应答");
+    let response =
+        parse_incoming(br#"{"jsonrpc":"2.0","id":3,"result":{"ok":true}}"#).expect("应答");
     match response {
         Incoming::Response { id, result } => {
             assert_eq!(id, MessageId::Number(3));
@@ -110,8 +114,9 @@ fn incoming_distinguishes_four_kinds() {
         other => panic!("应当是 Response，得到 {other:?}"),
     }
 
-    let failure = parse_incoming(br#"{"jsonrpc":"2.0","id":4,"error":{"code":-32601,"message":"no"}}"#)
-        .expect("错误应答");
+    let failure =
+        parse_incoming(br#"{"jsonrpc":"2.0","id":4,"error":{"code":-32601,"message":"no"}}"#)
+            .expect("错误应答");
     match failure {
         Incoming::Failure { id, code, message } => {
             assert_eq!(id, MessageId::Number(4));
@@ -121,8 +126,10 @@ fn incoming_distinguishes_four_kinds() {
         other => panic!("应当是 Failure，得到 {other:?}"),
     }
 
-    let notification = parse_incoming(br#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{}}"#)
-        .expect("推送");
+    let notification = parse_incoming(
+        br#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{}}"#,
+    )
+    .expect("推送");
     match notification {
         Incoming::Notification { method, params } => {
             assert_eq!(method, "textDocument/publishDiagnostics");
@@ -131,11 +138,16 @@ fn incoming_distinguishes_four_kinds() {
         other => panic!("应当是 Notification，得到 {other:?}"),
     }
 
-    let server_request = parse_incoming(br#"{"jsonrpc":"2.0","id":"srv-1","method":"workspace/configuration"}"#)
-        .expect("服务端反向请求");
+    let server_request =
+        parse_incoming(br#"{"jsonrpc":"2.0","id":"srv-1","method":"workspace/configuration"}"#)
+            .expect("服务端反向请求");
     match server_request {
         Incoming::Request { id, method, .. } => {
-            assert_eq!(id, MessageId::Text("srv-1".into()), "字符串 id 必须原样带回");
+            assert_eq!(
+                id,
+                MessageId::Text("srv-1".into()),
+                "字符串 id 必须原样带回"
+            );
             assert_eq!(method, "workspace/configuration");
         }
         other => panic!("应当是 Request，得到 {other:?}"),
@@ -153,7 +165,8 @@ fn request_with_unusable_id_is_an_error_not_a_notification() {
 
 #[test]
 fn error_response_without_message_still_parses() {
-    let failure = parse_incoming(br#"{"jsonrpc":"2.0","id":5,"error":{"code":-32602}}"#).expect("错误应答");
+    let failure =
+        parse_incoming(br#"{"jsonrpc":"2.0","id":5,"error":{"code":-32602}}"#).expect("错误应答");
     match failure {
         Incoming::Failure { message, .. } => assert_eq!(message, "未知错误"),
         other => panic!("应当是 Failure，得到 {other:?}"),
@@ -162,8 +175,14 @@ fn error_response_without_message_still_parses() {
 
 #[test]
 fn malformed_bodies_are_rejected_with_reasons() {
-    assert!(matches!(parse_incoming(b"not json"), Err(ProtocolError::Json(_))));
-    assert!(matches!(parse_incoming(b"[]"), Err(ProtocolError::NotObject)));
+    assert!(matches!(
+        parse_incoming(b"not json"),
+        Err(ProtocolError::Json(_))
+    ));
+    assert!(matches!(
+        parse_incoming(b"[]"),
+        Err(ProtocolError::NotObject)
+    ));
     assert!(matches!(
         parse_incoming(br#"{"jsonrpc":"1.0","id":1,"result":null}"#),
         Err(ProtocolError::BadVersion)
@@ -186,9 +205,18 @@ fn id_generator_is_monotonic() {
 #[test]
 fn initialize_params_declare_only_implemented_capabilities() {
     let params = initialize_params(None);
-    assert_eq!(params["capabilities"]["workspace"]["configuration"], false, "不支持 workspace/configuration 就不声明");
-    assert_eq!(params["capabilities"]["textDocument"]["completion"]["completionItem"]["snippetSupport"], false);
-    assert!(params["processId"].is_number(), "要带 pid，服务端据此回收孤儿进程");
+    assert_eq!(
+        params["capabilities"]["workspace"]["configuration"], false,
+        "不支持 workspace/configuration 就不声明"
+    );
+    assert_eq!(
+        params["capabilities"]["textDocument"]["completion"]["completionItem"]["snippetSupport"],
+        false
+    );
+    assert!(
+        params["processId"].is_number(),
+        "要带 pid，服务端据此回收孤儿进程"
+    );
     assert!(params.get("rootUri").is_none(), "没有根目录就不发该字段");
 
     let with_root = initialize_params(Some("file:///D:/proj"));
@@ -208,7 +236,10 @@ fn document_sync_params_send_whole_text() {
         "整篇同步不发 range（发了就是增量语义）"
     );
 
-    assert_eq!(did_close_params("file:///a.sql")["textDocument"]["uri"], "file:///a.sql");
+    assert_eq!(
+        did_close_params("file:///a.sql")["textDocument"]["uri"],
+        "file:///a.sql"
+    );
 }
 
 #[test]
@@ -216,7 +247,10 @@ fn position_params_lay_out_line_and_character() {
     let params = text_position_params("file:///a.sql", LspPosition::new(3, 7));
     assert_eq!(params["position"]["line"], 3);
     assert_eq!(params["position"]["character"], 7);
-    assert_eq!(completion_params("file:///a.sql", LspPosition::new(0, 0)), params_with("file:///a.sql"));
+    assert_eq!(
+        completion_params("file:///a.sql", LspPosition::new(0, 0)),
+        params_with("file:///a.sql")
+    );
 
     let rename = rename_params("file:///a.sql", LspPosition::new(1, 2), "new_t");
     assert_eq!(rename["newName"], "new_t");

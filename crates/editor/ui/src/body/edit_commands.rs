@@ -14,8 +14,8 @@
 
 use std::ops::Range;
 
-use editor_model::command::{by_id, ActionRef, COMMANDS, CommandSpec};
-use editor_model::edit::{toggle_line_comment, CommentEdit};
+use editor_model::command::{ActionRef, COMMANDS, CommandSpec, by_id};
+use editor_model::edit::{CommentEdit, toggle_line_comment};
 use editor_model::ids::CommandId;
 use editor_model::lang::LangProfile;
 use gpui_kit::base::input;
@@ -141,7 +141,9 @@ impl KernelAction {
             Self::Paste => window.dispatch_action(Box::new(input::Paste), cx),
             Self::Complete => window.dispatch_action(Box::new(input::ShowCompletions), cx),
             Self::GoToDefinition => window.dispatch_action(Box::new(input::GoToDefinition), cx),
-            Self::ToggleCodeActions => window.dispatch_action(Box::new(input::ToggleCodeActions), cx),
+            Self::ToggleCodeActions => {
+                window.dispatch_action(Box::new(input::ToggleCodeActions), cx)
+            }
         }
     }
 }
@@ -168,13 +170,26 @@ pub enum Refusal {
 pub fn route(tag: &str) -> Option<Route> {
     let route = match tag {
         // —— 宿主：文件 / 执行 / 服务 / 对话框
-        "doc.save" | "doc.save-as" | "doc.open" | "panel.close" | "edit.format" | "run.execute"
-        | "run.execute-current" | "run.execute-selection" | "run.execute-new-set"
+        "doc.save"
+        | "doc.save-as"
+        | "doc.open"
+        | "panel.close"
+        | "edit.format"
+        | "run.execute"
+        | "run.execute-current"
+        | "run.execute-selection"
+        | "run.execute-new-set"
         | "run.execute-batch"
-        | "run.explain" | "run.execute-all" | "run.script" | "lsp.signature-help" | "help.function-manual"
+        | "run.explain"
+        | "run.execute-all"
+        | "run.script"
+        | "lsp.signature-help"
+        | "help.function-manual"
         | "run.cancel"
         | "run.toggle-stop-on-error"
-        | "result.export" | "lsp.toggle" | "view.history" => Route::Host,
+        | "result.export"
+        | "lsp.toggle"
+        | "view.history" => Route::Host,
         // —— 宿主：静态分析对话框 / 转译预览窗（数据在 services 算，弹层由宿主开，UI 只提供渲染体）
         // —— 宿主：事务开关（`BEGIN` / `COMMIT` 落在连接端口，UI 只发标签）
         "sql.lineage" | "sql.resources" | "sql.explain" | "sql.translate" | "sql.tx" => Route::Host,
@@ -183,8 +198,13 @@ pub fn route(tag: &str) -> Option<Route> {
         // —— 视图就地能力
         "edit.insert-template" => Route::View(ViewAction::InsertTemplate),
         // —— 面板状态
-        "nav.toggle-bookmark" | "nav.next-bookmark" | "nav.prev-bookmark" | "nav.bookmark-note"
-        | "nav.bookmark-manager" | "nav.next-cell" | "nav.prev-cell" => Route::Panel,
+        "nav.toggle-bookmark"
+        | "nav.next-bookmark"
+        | "nav.prev-bookmark"
+        | "nav.bookmark-note"
+        | "nav.bookmark-manager"
+        | "nav.next-cell"
+        | "nav.prev-cell" => Route::Panel,
         // —— 面板状态：折叠命令只改内核的收/展，不动文本（只读文档同样可用）
         "view.fold-toggle" | "view.fold-unfold" | "view.fold-all" | "view.unfold-all" => {
             Route::Panel

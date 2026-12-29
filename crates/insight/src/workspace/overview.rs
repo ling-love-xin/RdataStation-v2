@@ -1,7 +1,7 @@
 //! 表画像概览版式：报告头 / 五卡 / 类型分布 / 值得关注 / 主体分派。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 impl super::InsightWorkspacePanel {
     /// 中间页画像版式（D66）：按载荷分派——错误 / 取样加载 / 骨架 / 表画像 / 列画像 / 空态。
@@ -507,46 +507,48 @@ impl super::InsightWorkspacePanel {
         let entity = entity.clone();
         let column = column.to_string();
         let label = text.clone();
-        Button::new(SharedString::from(format!("insight-ws-worth-{category}-{column}")))
-            .ghost()
-            .xsmall()
-            .w_full()
-            .justify_start()
-            .px_2()
-            .py_0p5()
-            .rounded(theme.radius)
-            .accessibility_label(label.clone())
-            .tooltip(text.clone())
-            .child(
-                Icon::new(icon)
-                    .with_size(Size::Size(theme.font_size * ui::INSIGHT_INLINE_ICON_SIZE))
-                    .text_color(colors.info),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_xs()
-                    .text_ellipsis()
-                    .text_color(colors.foreground)
-                    .child(label),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(colors.muted_foreground)
-                    .child("›"),
-            )
-            .on_click(move |_, window, app| {
-                entity.update(app, |panel, cx| {
-                    panel.col_open.borrow_mut().insert(column.clone());
-                    cx.notify();
-                });
-                if let Some(anchor) = &anchor {
-                    anchor.scroll_to(window, app);
-                }
-            })
+        Button::new(SharedString::from(format!(
+            "insight-ws-worth-{category}-{column}"
+        )))
+        .ghost()
+        .xsmall()
+        .w_full()
+        .justify_start()
+        .px_2()
+        .py_0p5()
+        .rounded(theme.radius)
+        .accessibility_label(label.clone())
+        .tooltip(text.clone())
+        .child(
+            Icon::new(icon)
+                .with_size(Size::Size(theme.font_size * ui::INSIGHT_INLINE_ICON_SIZE))
+                .text_color(colors.info),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .text_ellipsis()
+                .text_color(colors.foreground)
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_xs()
+                .text_color(colors.muted_foreground)
+                .child("›"),
+        )
+        .on_click(move |_, window, app| {
+            entity.update(app, |panel, cx| {
+                panel.col_open.borrow_mut().insert(column.clone());
+                cx.notify();
+            });
+            if let Some(anchor) = &anchor {
+                anchor.scroll_to(window, app);
+            }
+        })
     }
 }
 

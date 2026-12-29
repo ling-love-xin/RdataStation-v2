@@ -26,8 +26,8 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Local, Utc};
-use editor_model::contract::svc::{HistoryEntry, HistoryPort};
 use editor_model::contract::ContractError;
+use editor_model::contract::svc::{HistoryEntry, HistoryPort};
 use editor_model::history::{
     HistoryItem, HistoryQuery, driver_text, duration_text, preview_text, rows_text, source_text,
     sources_text,
@@ -254,7 +254,12 @@ fn page_scoped(
     }
     scope()
         .and_then(|history| history.query(&filter, limit, offset))
-        .map(|records| records.iter().map(|record| item_from(record, now)).collect())
+        .map(|records| {
+            records
+                .iter()
+                .map(|record| item_from(record, now))
+                .collect()
+        })
         .map_err(|error| ContractError::new(format!("读取历史失败：{error}")))
 }
 

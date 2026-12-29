@@ -8,11 +8,11 @@
 // - 版本超前不报错：读得出多少算多少（与 `file-meta` 对 `schema_version` 超前的宽容一致），
 //   由调用方决定是否告警。
 
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::meta::types::{DocMeta, LocalDocState, CURRENT_SCHEMA_VERSION};
+use crate::meta::types::{CURRENT_SCHEMA_VERSION, DocMeta, LocalDocState};
 
 /// 便携层在 sidecar `extra` 里的键
 pub const EXTRA_DOC: &str = "editor.doc";
@@ -22,9 +22,13 @@ pub const EXTRA_DOC: &str = "editor.doc";
 pub enum VersionNote {
     Current,
     /// 文件里写的版本比本进程新：字段可能读不全，但不该拒读
-    Forward { stored: u32 },
+    Forward {
+        stored: u32,
+    },
     /// 比本进程旧：存储层负责迁移
-    Legacy { stored: u32 },
+    Legacy {
+        stored: u32,
+    },
 }
 
 pub fn version_of(meta: &DocMeta) -> VersionNote {

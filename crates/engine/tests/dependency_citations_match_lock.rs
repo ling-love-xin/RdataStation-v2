@@ -52,9 +52,10 @@ fn locked_versions(lock: &str) -> BTreeMap<String, String> {
         if let Some(rest) = t.strip_prefix("name = \"") {
             name = rest.strip_suffix('"').map(str::to_string);
         } else if let Some(rest) = t.strip_prefix("version = \"")
-            && let (Some(n), Some(v)) = (name.take(), rest.strip_suffix('"')) {
-                out.entry(n).or_insert_with(|| v.to_string());
-            }
+            && let (Some(n), Some(v)) = (name.take(), rest.strip_suffix('"'))
+        {
+            out.entry(n).or_insert_with(|| v.to_string());
+        }
     }
     out
 }

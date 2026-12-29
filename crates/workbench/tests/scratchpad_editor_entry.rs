@@ -27,8 +27,8 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui_kit::component::dock::DockArea;
 use gpui_kit::component::Root;
+use gpui_kit::component::dock::DockArea;
 use gpui_kit::{App, AppContext as _, Entity, TestAppContext, VisualTestContext, Window};
 
 use rds_workbench::editor_seam::{
@@ -279,7 +279,9 @@ fn open_workbench(
     let (_, cx) = cx.add_window_view(move |window, cx| {
         let view = cx.new(|cx| WorkbenchView::new_for_test(Some(project), cx));
         let erased: Rc<dyn EditorGateway> = gateway_in.clone();
-        view.read(cx).shared_for_test().install_editor_gateway(erased);
+        view.read(cx)
+            .shared_for_test()
+            .install_editor_gateway(erased);
         *slot_in.borrow_mut() = Some(view.clone());
         Root::new(view, window, cx)
     });
@@ -330,7 +332,8 @@ fn an_open_request_lands_in_a_sql_editor_tab(cx: &mut TestAppContext) {
         "首帧应当由工作台自己开一份未命名文档"
     );
     assert_eq!(
-        cx.update(|_, cx| view.read(cx).editor_panels_for_test()).len(),
+        cx.update(|_, cx| view.read(cx).editor_panels_for_test())
+            .len(),
         1,
         "首帧只应有启动那份未命名文档"
     );
@@ -410,11 +413,7 @@ fn open_paths_opens_one_tab_per_file(cx: &mut TestAppContext) {
         window.refresh();
         window.draw(cx).clear(cx);
     });
-    assert_eq!(
-        gateway.documents().len(),
-        1,
-        "首帧只该有启动那份未命名文档"
-    );
+    assert_eq!(gateway.documents().len(), 1, "首帧只该有启动那份未命名文档");
 
     // 对话框返回两个路径（生产里由 `pick_open_paths` 给）
     cx.update(|window, cx| {
@@ -428,11 +427,7 @@ fn open_paths_opens_one_tab_per_file(cx: &mut TestAppContext) {
         vec![a_path.clone(), b_path.clone()],
         "按对话框给的顺序逐个打开，一个文件一个页签"
     );
-    assert_eq!(
-        gateway.documents().len(),
-        3,
-        "1 份启动文档 + 2 份新开文档"
-    );
+    assert_eq!(gateway.documents().len(), 3, "1 份启动文档 + 2 份新开文档");
     let active = gateway.0.borrow().active.clone().expect("应当有前台文档");
     let b_key = gateway
         .documents()

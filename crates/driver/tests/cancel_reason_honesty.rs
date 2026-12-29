@@ -17,7 +17,10 @@ fn cancel_reason_does_not_claim_a_real_cancel() {
         reason.contains("可能仍在执行"),
         "必须提示服务端可能还在跑：{reason}"
     );
-    assert!(!reason.contains("已取消"), "A3 落地前不得声称真取消：{reason}");
+    assert!(
+        !reason.contains("已取消"),
+        "A3 落地前不得声称真取消：{reason}"
+    );
     assert!(
         !reason.contains("Query cancelled"),
         "旧英文文案不得回流：{reason}"
@@ -32,7 +35,10 @@ fn every_native_driver_uses_the_shared_reason() {
             "postgres_native",
             include_str!("../src/native/postgres_native.rs"),
         ),
-        ("mysql_native", include_str!("../src/native/mysql_native.rs")),
+        (
+            "mysql_native",
+            include_str!("../src/native/mysql_native.rs"),
+        ),
         ("duckdb", include_str!("../src/native/duckdb.rs")),
         ("sqlite", include_str!("../src/native/sqlite.rs")),
     ];

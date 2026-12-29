@@ -302,36 +302,35 @@ mod tests {
             "AES:{}",
             crypto::encrypt_password_with_key(&old_key, "s3cret")?
         );
-        let auth = format!(
-            r#"{{"username":"u","password":"{secret}"}}"#
-        );
-        let net = format!(
-            r#"{{"hops":[{{"type":"ssh","host":"h","password":"{secret}"}}]}}"#
-        );
+        let auth = format!(r#"{{"username":"u","password":"{secret}"}}"#);
+        let net = format!(r#"{{"hops":[{{"type":"ssh","host":"h","password":"{secret}"}}]}}"#);
         let res = format!(r#"{{"kind":"ssh","password":"{secret}"}}"#);
-        conn.execute(
-            "INSERT INTO auth_configs VALUES ('a1', ?1)",
-            params![auth],
-        )
-        .unwrap();
+        conn.execute("INSERT INTO auth_configs VALUES ('a1', ?1)", params![auth])
+            .unwrap();
         conn.execute(
             "INSERT INTO network_configs VALUES ('n1', ?1)",
             params![net],
         )
         .unwrap();
-        conn.execute(
-            "INSERT INTO net_resources VALUES ('r1', ?1)",
-            params![res],
-        )
-        .unwrap();
+        conn.execute("INSERT INTO net_resources VALUES ('r1', ?1)", params![res])
+            .unwrap();
 
         let report = reencrypt_global_with_keys(&mut conn, &[old_key], &new_key)?;
-        assert_eq!(report, ReencryptReport { auth: 1, network: 1, resources: 1 });
+        assert_eq!(
+            report,
+            ReencryptReport {
+                auth: 1,
+                network: 1,
+                resources: 1
+            }
+        );
 
         let raw: String = conn
-            .query_row("SELECT auth_data FROM auth_configs WHERE id='a1'", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT auth_data FROM auth_configs WHERE id='a1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
         let enc = value["password"].as_str().unwrap();
@@ -360,15 +359,23 @@ mod tests {
     #[test]
     fn undecryptable_secret_fails_the_whole_switch() {
         let mut conn = setup();
-        let foreign = format!("AES:{}", crypto::encrypt_password_with_key(&[9u8; 32], "x").unwrap());
+        let foreign = format!(
+            "AES:{}",
+            crypto::encrypt_password_with_key(&[9u8; 32], "x").unwrap()
+        );
         let auth = format!(r#"{{"password":"{foreign}"}}"#);
         conn.execute("INSERT INTO auth_configs VALUES ('a1', ?1)", params![auth])
             .unwrap();
-        let err = reencrypt_global_with_keys(&mut conn, &[[1u8; 32]], &[2u8; 32]).expect_err("未知旧钥必须报错");
+        let err = reencrypt_global_with_keys(&mut conn, &[[1u8; 32]], &[2u8; 32])
+            .expect_err("未知旧钥必须报错");
         assert!(err.to_string().contains("旧密钥解不开"), "{err}");
         // 事务回滚：行保持原样
         let raw: String = conn
-            .query_row("SELECT auth_data FROM auth_configs WHERE id='a1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT auth_data FROM auth_configs WHERE id='a1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert!(raw.contains(&foreign), "回滚后旧密文必须原样保留");
     }
@@ -385,11 +392,22 @@ mod tests {
         let report = reencrypt_global_with_keys(&mut conn, &[], &new_key)?;
         assert_eq!(report.network, 1);
         let raw: String = conn
-            .query_row("SELECT config FROM network_configs WHERE id='n1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT config FROM network_configs WHERE id='n1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        let ct = v["password"].as_str().unwrap().strip_prefix("AES:").unwrap();
-        assert_eq!(crypto::decrypt_password_with_keys(&[new_key], ct).unwrap(), "legacy-plain");
+        let ct = v["password"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("AES:")
+            .unwrap();
+        assert_eq!(
+            crypto::decrypt_password_with_keys(&[new_key], ct).unwrap(),
+            "legacy-plain"
+        );
         Ok(())
     }
 }

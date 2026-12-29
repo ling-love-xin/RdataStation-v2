@@ -139,7 +139,12 @@ async fn replaced_binary_restarts_the_plugin_and_drops_the_old_process() {
     // 换载荷：**重命名**旧 exe 再放新的，不直接覆盖。
     // Windows 上运行中的 exe 不允许被覆盖（ERROR_SHARING_VIOLATION），但允许改名——
     // 这也正是人手动更新插件时唯一可行的姿势（先改名腾位置，再放新文件）。
-    let exe = dir.0.join("test.payload.fixture").join("bin").join("win-x64").join("agent.exe");
+    let exe = dir
+        .0
+        .join("test.payload.fixture")
+        .join("bin")
+        .join("win-x64")
+        .join("agent.exe");
     std::fs::rename(&exe, exe.with_extension("exe.old"))
         .expect("运行中的 exe 应当允许改名（Windows 语义）");
     std::fs::copy(fixture_bin(), &exe).unwrap();
@@ -194,7 +199,12 @@ async fn payload_change_waits_for_active_sessions() {
     // 用户正在用这个插件
     open_fixture_session(&manager, "test.payload.busy", "busy-1").await;
 
-    let exe = dir.0.join("test.payload.busy").join("bin").join("win-x64").join("agent.exe");
+    let exe = dir
+        .0
+        .join("test.payload.busy")
+        .join("bin")
+        .join("win-x64")
+        .join("agent.exe");
     std::fs::rename(&exe, exe.with_extension("exe.old")).expect("运行中的 exe 应当允许改名");
     std::fs::copy(fixture_bin(), &exe).unwrap();
 
@@ -219,10 +229,7 @@ async fn payload_change_waits_for_active_sessions() {
             1,
             "会话应当还挂着（没被静默断掉）"
         );
-        assert!(
-            sup.session_conn("busy-1").is_some(),
-            "正在用的连接不该被断"
-        );
+        assert!(sup.session_conn("busy-1").is_some(), "正在用的连接不该被断");
     }
 
     // 用户自己关掉连接 → 下一轮扫描把重启补上

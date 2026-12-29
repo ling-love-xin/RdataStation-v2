@@ -39,10 +39,10 @@ use analytics_resource::resource_view::ResourcesPanel;
 use database::nav_view::NavView;
 use scratchpad::ScratchpadView;
 
+mod audit_view;
 mod config_center;
 mod dashboard;
 mod data_objects_tab;
-mod audit_view;
 mod editor;
 mod left_tabs;
 mod metadata_search;
@@ -58,10 +58,10 @@ mod search_results;
 mod shared;
 
 // 对外路径保持 `crate::panels::X` 不变：组件层、宿主与集成测试零改动。
+pub use audit_view::AuditPanelTab;
 pub use config_center::{ConfigCenterPanel, focus_config_center_tab};
 pub use dashboard::{DashboardPanel, focus_dashboard_tab};
 pub use data_objects_tab::DataObjectsTab;
-pub use audit_view::AuditPanelTab;
 pub use database::model::PropertyRequest;
 // `EditorPanel` 是本 crate `panels/editor.rs` 自有的（中央编辑面板宿主）；旧 crate 的同名
 // `editor::EditorPanel` 是旧 `EditorHostPanel` 的壳，自 B-1b 起不再上屏——M6 退掉它的重导。

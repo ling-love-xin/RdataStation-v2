@@ -19,7 +19,7 @@ use editor_model::contract::exec::FetchDirective;
 use editor_services::sql::executor::{QueryOutcome, SqlGateway};
 use rds_app::editor_ports::sql::WorkbenchSqlGateway;
 use result_panel::changes::{
-    commit_updates_cells, BindColumns, CastStyle, CellChange, CellChangeStatus, QuoteStyle,
+    BindColumns, CastStyle, CellChange, CellChangeStatus, QuoteStyle, commit_updates_cells,
 };
 use result_panel::export::RowKey;
 use result_panel::store::{ColumnType, Rows};
@@ -88,16 +88,14 @@ fn check_one(driver: &str, url: &str) {
                 format!(
                     "CREATE TABLE {TABLE} (id INT PRIMARY KEY, \"order\" VARCHAR(32), \"MyCol\" VARCHAR(32))"
                 ),
-                format!("INSERT INTO {TABLE} (id, \"order\", \"MyCol\") VALUES (1, 'seed', 'seed')"),
+                format!(
+                    "INSERT INTO {TABLE} (id, \"order\", \"MyCol\") VALUES (1, 'seed', 'seed')"
+                ),
             ],
         )
     } else {
         (
-            vec![
-                "id".to_string(),
-                "order".to_string(),
-                "select".to_string(),
-            ],
+            vec!["id".to_string(), "order".to_string(), "select".to_string()],
             vec![
                 Some(ColumnType::parse("int")),
                 Some(ColumnType::parse("varchar")),
@@ -159,7 +157,11 @@ fn check_one(driver: &str, url: &str) {
     )
     .unwrap_or_else(|error| panic!("{driver} 生成写回语句失败：{error}"));
 
-    assert_eq!(commit.statements.len(), 1, "{driver} 同一行多列应合成一条 UPDATE");
+    assert_eq!(
+        commit.statements.len(),
+        1,
+        "{driver} 同一行多列应合成一条 UPDATE"
+    );
     let statement = &commit.statements[0];
     // 硬判据：模板里保留字列必须被引号包住（旧实现这里是裸写 `order` / `select`）
     let quoted_first = if postgres { "\"order\"" } else { "`order`" };

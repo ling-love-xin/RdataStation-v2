@@ -88,7 +88,9 @@ pub fn execute_duckdb_analysis(
 
     let actual_table = if temp_table.is_empty() {
         if let (Some(cols), Some(rws)) = (columns, rows) {
-            duckdb_service::DuckDbService::create_temp_table_internal(&mut conn, &cols, &rws, "result", owner)?
+            duckdb_service::DuckDbService::create_temp_table_internal(
+                &mut conn, &cols, &rws, "result", owner,
+            )?
         } else {
             return Err(CoreError::common(CommonError::General(
                 "No temp table or data provided".to_string(),
@@ -254,8 +256,9 @@ pub fn export_rows_via_duckdb_with(
         ensure_excel_extension(&conn)?;
     }
 
-    let table =
-        duckdb_service::DuckDbService::create_temp_table_internal(&mut conn, columns, rows, "result", "process")?;
+    let table = duckdb_service::DuckDbService::create_temp_table_internal(
+        &mut conn, columns, rows, "result", "process",
+    )?;
     let outcome = copy_table_to_file(&conn, &table, path, format, None, extra);
     // 表是纯中间产物：成败都要收（收不掉只记日志，不盖主流程的错）
     if let Err(error) =
@@ -392,8 +395,9 @@ pub fn export_batches_via_duckdb_with(
         ensure_excel_extension(&conn)?;
     }
 
-    let table =
-        duckdb_service::DuckDbService::create_temp_table_from_batches(&mut conn, batches, "process")?;
+    let table = duckdb_service::DuckDbService::create_temp_table_from_batches(
+        &mut conn, batches, "process",
+    )?;
     let row_count = batches.iter().map(|batch| batch.num_rows()).sum();
     let outcome = copy_table_to_file(&conn, &table, path, format, None, extra);
     // 临时表成败都收（与 internal 路径同一承诺）；收不掉只记日志，不盖主流程的错
@@ -491,12 +495,7 @@ fn copy_table_to_file(
         Some(select) => format!("SELECT {select} FROM {}", crate::duckdb::quote_ident(table)),
         None => format!("SELECT * FROM {}", crate::duckdb::quote_ident(table)),
     };
-    let sql = format!(
-        "COPY ({}) TO '{}' ({})",
-        projection,
-        file,
-        options
-    );
+    let sql = format!("COPY ({}) TO '{}' ({})", projection, file, options);
     conn.execute_batch(&sql).map_err(|e| {
         CoreError::common(CommonError::General(format!(
             "DuckDB 导出 {} 失败：{}",
@@ -575,8 +574,7 @@ mod export_tests {
 
         let text = std::fs::read_to_string(&path).expect("读回 CSV");
         assert_eq!(
-            text,
-            "id,v\n1,\n2,NULL\n3,\"\"\n4,\"a,b\"\n5,\"say \"\"hi\"\"\"\n6,\"line\nbreak\"\n",
+            text, "id,v\n1,\n2,NULL\n3,\"\"\n4,\"a,b\"\n5,\"say \"\"hi\"\"\"\n6,\"line\nbreak\"\n",
             "真 NULL 空字段 / 字面 NULL 原样 / 空串带引号；逗号引号换行按 RFC 4180"
         );
 
@@ -683,11 +681,13 @@ mod export_tests {
 
         let columns = vec!["id".to_string(), "name".to_string()];
         let types = vec!["BIGINT".to_string(), "VARCHAR".to_string()];
-        let data = [vec![json!(1), json!("alpha")],
+        let data = [
+            vec![json!(1), json!("alpha")],
             vec![json!(2), Value::Null],
             vec![json!(3), json!("gamma")],
             vec![json!(4), json!("delta")],
-            vec![json!(5), json!("epsilon")]];
+            vec![json!(5), json!("epsilon")],
+        ];
         // 批 2 行：5 行切 2/2/1，最后一批不满也要灌进去
         let stats = export_rows_via_duckdb_batched(
             &columns,
@@ -744,8 +744,10 @@ mod export_tests {
 
         let columns = vec!["amount".to_string(), "d".to_string()];
         let types = vec!["VARCHAR".to_string(), "VARCHAR".to_string()];
-        let data = [vec![json!("12.34"), json!("2026-07-02")],
-            vec![json!("0.50"), Value::Null]];
+        let data = [
+            vec![json!("12.34"), json!("2026-07-02")],
+            vec![json!("0.50"), Value::Null],
+        ];
         let select = "CAST(\"amount\" AS DECIMAL(10,2)) AS \"amount\", \
                       CAST(\"d\" AS DATE) AS \"d\"";
         export_rows_via_duckdb_batched(
@@ -771,7 +773,11 @@ mod export_tests {
             ),
         )
         .expect("读回类型应当成功");
-        assert_eq!(got[0][0].as_str(), Some("DECIMAL(10,2)"), "定点小数要真 DECIMAL");
+        assert_eq!(
+            got[0][0].as_str(),
+            Some("DECIMAL(10,2)"),
+            "定点小数要真 DECIMAL"
+        );
         assert_eq!(got[0][1].as_str(), Some("DATE"), "日期列要真 DATE");
 
         // `query_duckdb` 的值转换只认 JSON 原生类型，DECIMAL / DATE 会落 Null；
@@ -786,7 +792,8 @@ mod export_tests {
         .expect("读回值应当成功");
         assert_eq!(rows.len(), 2);
         assert!(
-            rows.iter().any(|row| row[0] == json!("0.5") || row[0] == json!("0.50")),
+            rows.iter()
+                .any(|row| row[0] == json!("0.5") || row[0] == json!("0.50")),
             "DECIMAL 值还在：{rows:?}"
         );
         assert!(
@@ -930,13 +937,21 @@ mod export_tests {
 
         let columns = vec!["payload".to_string()];
         let types = vec!["BLOB".to_string()];
-        let rows = [vec![json!({ "$rds_blob_hex": "0x010203" })],
-            vec![Value::Null]];
-        let stats =
-            export_rows_via_duckdb_batched(&columns, &types, rows.len(), 2, |start, len| {
-                rows[start..start + len].to_vec()
-            }, &path, DuckDbExportFormat::Parquet, None)
-            .expect("BLOB 导出应当成功");
+        let rows = [
+            vec![json!({ "$rds_blob_hex": "0x010203" })],
+            vec![Value::Null],
+        ];
+        let stats = export_rows_via_duckdb_batched(
+            &columns,
+            &types,
+            rows.len(),
+            2,
+            |start, len| rows[start..start + len].to_vec(),
+            &path,
+            DuckDbExportFormat::Parquet,
+            None,
+        )
+        .expect("BLOB 导出应当成功");
         assert_eq!(stats.rows, 2);
 
         let duckdb = DuckDbService::get_or_create_duckdb().expect("内存库");

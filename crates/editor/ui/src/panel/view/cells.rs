@@ -141,7 +141,13 @@ impl EditorView {
         if self.cells.is_empty() {
             return None;
         }
-        let offset = self.body.read(cx).cursor_offsets(cx).first().copied().unwrap_or(0);
+        let offset = self
+            .body
+            .read(cx)
+            .cursor_offsets(cx)
+            .first()
+            .copied()
+            .unwrap_or(0);
         let index = self.cells.index_at(offset).unwrap_or(0);
         Some((index + 1, self.cells.len()))
     }
@@ -165,7 +171,8 @@ impl EditorView {
         let Some(head) = self.cells.head(index) else {
             return false;
         };
-        self.body.update(cx, |body, cx| body.select_range(head, head, cx));
+        self.body
+            .update(cx, |body, cx| body.select_range(head, head, cx));
         cx.notify();
         true
     }
@@ -176,7 +183,13 @@ impl EditorView {
         if total < 2 {
             return false;
         }
-        let offset = self.body.read(cx).cursor_offsets(cx).first().copied().unwrap_or(0);
+        let offset = self
+            .body
+            .read(cx)
+            .cursor_offsets(cx)
+            .first()
+            .copied()
+            .unwrap_or(0);
         let current = self.cells.index_at(offset).unwrap_or(0);
         self.goto_cell((current + 1) % total, cx)
     }
@@ -187,7 +200,13 @@ impl EditorView {
         if total < 2 {
             return false;
         }
-        let offset = self.body.read(cx).cursor_offsets(cx).first().copied().unwrap_or(0);
+        let offset = self
+            .body
+            .read(cx)
+            .cursor_offsets(cx)
+            .first()
+            .copied()
+            .unwrap_or(0);
         let current = self.cells.index_at(offset).unwrap_or(0);
         self.goto_cell((current + total - 1) % total, cx)
     }

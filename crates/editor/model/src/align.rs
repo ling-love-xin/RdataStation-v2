@@ -159,7 +159,10 @@ fn find_separator(line: &str, separator: &str) -> Option<usize> {
 /// 为什么不做成开关：`AS` / `ON` / `WHERE` 这些关键字天然是词，`=` / `,` 天然不是；
 /// 分类由分隔符本身决定，比多一个用户看不懂的选项更贴近"选中多行按分隔符对齐"的意图。
 fn is_word(separator: &str) -> bool {
-    !separator.is_empty() && separator.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    !separator.is_empty()
+        && separator
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// 整词、ASCII 大小写不敏感地找第一个分隔符（`AS` 不命中 `CAST`，命中 ` as `）
@@ -189,7 +192,8 @@ fn find_ascii_ci(line: &str, word: &str) -> Option<usize> {
         return None;
     }
     (0..=raw.len() - needle.len()).find(|start| {
-        line.is_char_boundary(*start) && raw[*start..*start + needle.len()].eq_ignore_ascii_case(needle)
+        line.is_char_boundary(*start)
+            && raw[*start..*start + needle.len()].eq_ignore_ascii_case(needle)
     })
 }
 
@@ -262,10 +266,7 @@ mod tests {
         // `CAST` 里的 as 不算；`AS` 与 `as` 同等，重建时保留原文写法
         let text = "SELECT CAST(x AS int) AS a\nSELECT y as b";
         let edit = whole(text, "AS").unwrap();
-        assert_eq!(
-            edit.block,
-            "SELECT CAST(x AS int) AS a\nSELECT y      as b"
-        );
+        assert_eq!(edit.block, "SELECT CAST(x AS int) AS a\nSELECT y      as b");
         assert_eq!(edit.aligned, 2);
     }
 

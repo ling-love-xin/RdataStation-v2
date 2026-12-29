@@ -15,15 +15,15 @@
 //! 与中间工作页是 D65 双栏单源：完整列卡 / 关联 / 缺失 / 样本由中间页 EDA 承担，
 //! 右栏因窄（280px）只做**集合 + 摘要级下钻**，本视图不重复取数（只读 `data`）。
 
-use shared::i18n::tr;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::progress::ProgressCircle;
-use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use shared::i18n::tr;
 
 use super::{
     empty_state, error_block, grade_color, kind_badge, muted_line, sample_loading, skeleton,

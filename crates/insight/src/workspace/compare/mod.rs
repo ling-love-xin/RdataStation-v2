@@ -1,7 +1,7 @@
 //! 多表对比域渲染：候选勾选 / 运行中 / 结果表。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 mod table;
 use table::*;
@@ -33,7 +33,9 @@ impl super::InsightWorkspacePanel {
                     div()
                         .text_xs()
                         .text_color(colors.muted_foreground)
-                        .child(tr("先在导航树或结果列表上打开一张表的洞察，之后它才会出现在这里")),
+                        .child(tr(
+                            "先在导航树或结果列表上打开一张表的洞察，之后它才会出现在这里",
+                        )),
                 );
         }
 

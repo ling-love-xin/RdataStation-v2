@@ -101,11 +101,12 @@ impl DataSourceRouter {
         // 先按实现 id 直查，再按族回退：连接记录指向的插件驱动可能已被停用 / 卸载，
         // 但同族的内置实现还在——那时应当接住这条连接，而不是报「驱动不存在」。
         // 回退的日志与报告都由 `resolve_with_report` 统一产出（A7：此处不再各写一份文案）。
-        let (resolution, factory) = DriverRegistry::resolve_with_report(driver_id).ok_or_else(|| {
-            CoreError::connection(ConnectionError::DriverNotFound {
-                driver: driver_id.clone(),
-            })
-        })?;
+        let (resolution, factory) =
+            DriverRegistry::resolve_with_report(driver_id).ok_or_else(|| {
+                CoreError::connection(ConnectionError::DriverNotFound {
+                    driver: driver_id.clone(),
+                })
+            })?;
 
         // C7b：入口给了证书名就必须有人认它——否则在隧道 + verify-full 下会静默变成
         // "校验了错误的域名"，报出来的错却在说证书不对。

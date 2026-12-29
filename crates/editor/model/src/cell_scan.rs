@@ -35,7 +35,10 @@ impl CellSpan {
     /// 光标落在分隔行上时"当前格"是**它下面那一格**——分隔行属于下一格的头部，
     /// 与 VSCode 一致（在 `# %%` 行按"运行本格"跑的是下面那格）。
     pub fn start(&self) -> usize {
-        self.marker.as_ref().map(|marker| marker.start).unwrap_or(self.body.start)
+        self.marker
+            .as_ref()
+            .map(|marker| marker.start)
+            .unwrap_or(self.body.start)
     }
 }
 
@@ -58,12 +61,24 @@ pub fn scan(text: &str) -> Vec<CellSpan> {
     }
 
     let mut spans = Vec::new();
-    let first = markers.first().map(|(marker, _, _)| marker.start).unwrap_or(text.len());
+    let first = markers
+        .first()
+        .map(|(marker, _, _)| marker.start)
+        .unwrap_or(text.len());
     if !text[..first].trim().is_empty() {
-        spans.push(CellSpan { marker: None, body: 0..first, title: None, lang: None });
+        spans.push(CellSpan {
+            marker: None,
+            body: 0..first,
+            title: None,
+            lang: None,
+        });
     }
     for (index, (marker, title, lang)) in markers.iter().enumerate() {
-        let body = marker.end..markers.get(index + 1).map(|(next, _, _)| next.start).unwrap_or(text.len());
+        let body = marker.end
+            ..markers
+                .get(index + 1)
+                .map(|(next, _, _)| next.start)
+                .unwrap_or(text.len());
         spans.push(CellSpan {
             marker: Some(marker.clone()),
             body,
@@ -102,14 +117,15 @@ fn marker_of(line: &str) -> Option<(Option<String>, Option<String>)> {
     }
     // `[markdown]` / `[sql] 标题`：方括号里是语言提示，之后是标题
     if let Some(inner) = rest.strip_prefix('[')
-        && let Some(close) = inner.find(']') {
-            let lang = inner[..close].trim().to_lowercase();
-            let title = inner[close + 1..].trim();
-            return Some((
-                (!title.is_empty()).then(|| title.to_string()),
-                (!lang.is_empty()).then_some(lang),
-            ));
-        }
+        && let Some(close) = inner.find(']')
+    {
+        let lang = inner[..close].trim().to_lowercase();
+        let title = inner[close + 1..].trim();
+        return Some((
+            (!title.is_empty()).then(|| title.to_string()),
+            (!lang.is_empty()).then_some(lang),
+        ));
+    }
     Some((Some(rest.to_string()), None))
 }
 
@@ -118,7 +134,10 @@ mod tests {
     use super::*;
 
     fn texts(text: &str, spans: &[CellSpan]) -> Vec<String> {
-        spans.iter().map(|span| text[span.body.clone()].to_string()).collect()
+        spans
+            .iter()
+            .map(|span| text[span.body.clone()].to_string())
+            .collect()
     }
 
     #[test]
@@ -143,8 +162,14 @@ mod tests {
         let spans = scan(text);
         assert_eq!(spans.len(), 2);
         assert_eq!(texts(text, &spans), vec!["a = 1\n", "b = 2\n"]);
-        assert_eq!(spans[0].marker.as_ref().map(|m| &text[m.clone()]), Some("# %%\n"));
-        assert_eq!(spans[1].marker.as_ref().map(|m| &text[m.clone()]), Some("# %%\n"));
+        assert_eq!(
+            spans[0].marker.as_ref().map(|m| &text[m.clone()]),
+            Some("# %%\n")
+        );
+        assert_eq!(
+            spans[1].marker.as_ref().map(|m| &text[m.clone()]),
+            Some("# %%\n")
+        );
     }
 
     #[test]
@@ -190,7 +215,11 @@ mod tests {
         let text = "# %%\na\n# %%\n";
         let spans = scan(text);
         assert_eq!(spans.len(), 2);
-        assert_eq!(spans[1].body, text.len()..text.len(), "敲了分隔行就是开了一格");
+        assert_eq!(
+            spans[1].body,
+            text.len()..text.len(),
+            "敲了分隔行就是开了一格"
+        );
     }
 
     #[test]
@@ -199,7 +228,10 @@ mod tests {
         let spans = scan(text);
         assert_eq!(spans.len(), 2);
         assert_eq!(texts(text, &spans), vec!["a = 1\r\n", "b = 2\r\n"]);
-        assert_eq!(spans[0].marker.as_ref().map(|m| &text[m.clone()]), Some("# %%\r\n"));
+        assert_eq!(
+            spans[0].marker.as_ref().map(|m| &text[m.clone()]),
+            Some("# %%\r\n")
+        );
     }
 
     #[test]

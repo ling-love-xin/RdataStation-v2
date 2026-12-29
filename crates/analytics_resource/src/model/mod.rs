@@ -44,7 +44,10 @@ mod tests {
         );
         // `analysis` 是历史串：它的本体本来就是受管文件，读成 `File`。
         assert_eq!(ArchiveKind::resolve("analysis", None), ArchiveKind::File);
-        assert_eq!(ArchiveKind::resolve("analysis", Some("")), ArchiveKind::File);
+        assert_eq!(
+            ArchiveKind::resolve("analysis", Some("")),
+            ArchiveKind::File
+        );
         assert_eq!(ArchiveKind::resolve("file", None), ArchiveKind::File);
         assert_eq!(
             ArchiveKind::resolve("table_ref", None),

@@ -64,7 +64,10 @@ mod tests {
     #[test]
     fn anything_else_is_a_draft_path() {
         let parsed = PromotedFrom::parse("scratchpad/dau.sql");
-        assert_eq!(parsed, PromotedFrom::Draft("scratchpad/dau.sql".to_string()));
+        assert_eq!(
+            parsed,
+            PromotedFrom::Draft("scratchpad/dau.sql".to_string())
+        );
         assert_eq!(parsed.label(), "来源草稿");
         assert_eq!(parsed.value(), "scratchpad/dau.sql");
     }

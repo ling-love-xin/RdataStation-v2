@@ -1,4 +1,4 @@
-﻿//! 项目锁：防止同一项目被多个应用实例同时写入。
+//! 项目锁：防止同一项目被多个应用实例同时写入。
 //!
 //! 采用**操作系统级文件锁**（`std::fs::File::try_lock`）：进程退出（含崩溃）时由
 //! 内核自动释放，不存在"残留锁文件导致永久无法打开"的问题。
@@ -50,12 +50,14 @@ pub struct ProjectLock {
 impl ProjectLock {
     /// 项目锁文件路径：`{root}/.RSmeta/project.lock`。
     pub fn lock_path(root: &Path) -> PathBuf {
-        root.join(paths::project::META_DIR_NAME).join(LOCK_FILE_NAME)
+        root.join(paths::project::META_DIR_NAME)
+            .join(LOCK_FILE_NAME)
     }
 
     /// 占用者信息文件路径：`{root}/.RSmeta/project.lock.owner`。
     pub fn owner_path(root: &Path) -> PathBuf {
-        root.join(paths::project::META_DIR_NAME).join(OWNER_FILE_NAME)
+        root.join(paths::project::META_DIR_NAME)
+            .join(OWNER_FILE_NAME)
     }
 
     /// 尝试获取项目写锁。

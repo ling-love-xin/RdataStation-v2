@@ -15,13 +15,11 @@ use editor_model::command::SpecView;
 use editor_model::ids::DocumentId;
 use editor_model::lang::registry::{PYTHON, SQL, SQL_PROFILE};
 use editor_model::session::BackendKind;
-use editor_model::spec::mode::Mode;
 use editor_model::spec::Shape;
+use editor_model::spec::mode::Mode;
 use gpui_kit::{App, AppContext as _, Entity, Subscription, TestAppContext, Window};
 use rds_editor_ui::chrome::status_bar::{SegmentAction, Slot};
-use rds_editor_ui::panel::{
-    DocView, EditorPanel, EditorView, EditorViewEvent, SessionView,
-};
+use rds_editor_ui::panel::{DocView, EditorPanel, EditorView, EditorViewEvent, SessionView};
 
 fn draw(cx: &mut gpui_kit::VisualTestContext) {
     cx.update(|window, cx| {
@@ -48,7 +46,11 @@ fn collect(
     view: &Entity<EditorView>,
     window: &mut Window,
     cx: &mut App,
-) -> (Rc<RefCell<Vec<EditorViewEvent>>>, Entity<Recorder>, Subscription) {
+) -> (
+    Rc<RefCell<Vec<EditorViewEvent>>>,
+    Entity<Recorder>,
+    Subscription,
+) {
     let events: Rc<RefCell<Vec<EditorViewEvent>>> = Rc::new(RefCell::new(Vec::new()));
     let recorder = cx.new(|_cx| Recorder {
         events: events.clone(),
@@ -225,11 +227,17 @@ fn switching_mode_emits_mode_changed_once(cx: &mut TestAppContext) {
         .iter()
         .filter(|event| matches!(event, EditorViewEvent::ModeChanged { .. }))
         .count();
-    assert_eq!(changed, 1, "一次切换只发一条 ModeChanged（宿主据此解绑 / 重连）");
+    assert_eq!(
+        changed, 1,
+        "一次切换只发一条 ModeChanged（宿主据此解绑 / 重连）"
+    );
     assert!(
         events.borrow().iter().any(|event| matches!(
             event,
-            EditorViewEvent::ModeChanged { mode: Mode::Analysis, .. }
+            EditorViewEvent::ModeChanged {
+                mode: Mode::Analysis,
+                ..
+            }
         )),
         "事件必须带新模式（宿主不回来再读视图）"
     );

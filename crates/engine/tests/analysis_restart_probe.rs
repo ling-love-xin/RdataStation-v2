@@ -30,13 +30,15 @@ fn temp_root(tag: &str) -> std::path::PathBuf {
     root
 }
 
- #[test]
+#[test]
 fn a_registered_source_and_its_primary_survive_a_restart() {
     let root = temp_root("k3");
     let source_path = root.join("src.duckdb");
     Connection::open(&source_path)
         .expect("建源文件")
-        .execute_batch("CREATE TABLE orders AS SELECT * FROM (VALUES (1, 10), (2, 20)) t(id, amount)")
+        .execute_batch(
+            "CREATE TABLE orders AS SELECT * FROM (VALUES (1, 10), (2, 20)) t(id, amount)",
+        )
         .expect("建源表");
 
     // ── 进程 1：登记 + 设主源 + 发布 ────────────────────────────────
@@ -78,9 +80,11 @@ fn a_registered_source_and_its_primary_survive_a_restart() {
     );
 
     // ── 按登记行重建挂载（等价于文档打开 → 组装 plan → 挂载）────────
-    let instance =
-        AnalysisInstance::open_tagged(&format!("probe_{}", std::process::id()), Duration::from_secs(5))
-            .expect("开实例");
+    let instance = AnalysisInstance::open_tagged(
+        &format!("probe_{}", std::process::id()),
+        Duration::from_secs(5),
+    )
+    .expect("开实例");
     let session = instance
         .open_session("doc-probe", "编辑器 · 探针.sql")
         .expect("开会话");

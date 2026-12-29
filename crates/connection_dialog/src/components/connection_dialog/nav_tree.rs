@@ -1,4 +1,4 @@
-﻿//! 编辑态左树导航（gpui-kit `list::List` + 委托）。
+//! 编辑态左树导航（gpui-kit `list::List` + 委托）。
 //!
 //! 为什么用 `List` 而不是 `sidebar::Sidebar`（刀 1 的选型复核，2026-12-07）：
 //! 1. `Sidebar` 的子项没有方向键处理（`vendor/gpui-component/src/sidebar/menu.rs` 全文无
@@ -14,8 +14,8 @@
 //! 且「网络通道」行右侧报启用跳数（`3 跳` / `直连` / `断链`）。
 
 use super::*;
-use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::component::IndexPath;
+use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use shared::i18n::tr;
 
 /// 节点图标（`DriverProps` 沿用「高级」页的齿轮，拆页后再换）。

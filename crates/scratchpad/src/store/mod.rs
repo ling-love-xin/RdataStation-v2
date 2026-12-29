@@ -1,4 +1,4 @@
-﻿use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use tokio::sync::Mutex;
 
@@ -119,15 +119,15 @@ impl ScratchpadStore {
     }
 }
 
-mod path_ops;
-mod tree;
-mod entries;
-mod trash;
-mod refs;
-mod meta;
-mod replace;
 mod config;
+mod entries;
+mod meta;
+mod path_ops;
+mod refs;
+mod replace;
 mod tags;
+mod trash;
+mod tree;
 
 #[cfg(test)]
 mod tests;

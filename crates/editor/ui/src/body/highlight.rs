@@ -24,7 +24,6 @@
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
-
 use editor_model::lang::HighlightPlan;
 use gpui_kit::base::input::{FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter};
 use gpui_kit::component::input::{EditorState, Rope};
@@ -86,33 +85,172 @@ pub use editor_model::lang::dialect::SqlDialect;
 
 /// SQL 关键字（小写；不区分大小写比较）
 const KEYWORDS: &[&str] = &[
-    "add", "all", "alter", "analyze", "and", "any", "as", "asc", "begin", "between", "by",
-    "call", "cascade", "case", "cast", "check", "cluster", "collate", "column", "commit",
-    "constraint", "create", "cross", "current", "database", "deallocate", "declare", "default",
-    "delete", "desc", "describe", "distinct", "do", "drop", "else", "end", "escape", "except",
-    "exists", "explain", "false", "fetch", "filter", "for", "foreign", "from", "full", "function",
-    "grant", "group", "having", "if", "ilike", "in", "index", "inner", "insert", "intersect",
-    "into", "is", "join", "lateral", "left", "like", "limit", "loop", "materialized", "merge",
-    "natural", "not", "null", "offset", "on", "only", "or", "order", "outer", "over",
-    "partition", "primary", "procedure", "qualify", "references", "replace", "return",
-    "returning", "revoke", "right", "rollback", "row", "rows", "schema", "select", "set",
-    "some", "table", "temp", "temporary", "then", "to", "transaction", "trigger", "truncate",
-    "union", "unique", "update", "use", "using", "values", "view", "when", "where", "while",
-    "window", "with",
+    "add",
+    "all",
+    "alter",
+    "analyze",
+    "and",
+    "any",
+    "as",
+    "asc",
+    "begin",
+    "between",
+    "by",
+    "call",
+    "cascade",
+    "case",
+    "cast",
+    "check",
+    "cluster",
+    "collate",
+    "column",
+    "commit",
+    "constraint",
+    "create",
+    "cross",
+    "current",
+    "database",
+    "deallocate",
+    "declare",
+    "default",
+    "delete",
+    "desc",
+    "describe",
+    "distinct",
+    "do",
+    "drop",
+    "else",
+    "end",
+    "escape",
+    "except",
+    "exists",
+    "explain",
+    "false",
+    "fetch",
+    "filter",
+    "for",
+    "foreign",
+    "from",
+    "full",
+    "function",
+    "grant",
+    "group",
+    "having",
+    "if",
+    "ilike",
+    "in",
+    "index",
+    "inner",
+    "insert",
+    "intersect",
+    "into",
+    "is",
+    "join",
+    "lateral",
+    "left",
+    "like",
+    "limit",
+    "loop",
+    "materialized",
+    "merge",
+    "natural",
+    "not",
+    "null",
+    "offset",
+    "on",
+    "only",
+    "or",
+    "order",
+    "outer",
+    "over",
+    "partition",
+    "primary",
+    "procedure",
+    "qualify",
+    "references",
+    "replace",
+    "return",
+    "returning",
+    "revoke",
+    "right",
+    "rollback",
+    "row",
+    "rows",
+    "schema",
+    "select",
+    "set",
+    "some",
+    "table",
+    "temp",
+    "temporary",
+    "then",
+    "to",
+    "transaction",
+    "trigger",
+    "truncate",
+    "union",
+    "unique",
+    "update",
+    "use",
+    "using",
+    "values",
+    "view",
+    "when",
+    "where",
+    "while",
+    "window",
+    "with",
 ];
 
 /// SQL 类型名（小写）
 const TYPES: &[&str] = &[
-    "bigint", "binary", "bit", "blob", "bool", "boolean", "bytea", "char", "character",
-    "clob", "date", "datetime", "decimal", "double", "float", "int", "integer", "interval",
-    "json", "jsonb", "long", "money", "nchar", "numeric", "nvarchar", "real", "serial",
-    "smallint", "text", "time", "timestamp", "timestamptz", "tinyint", "uuid", "varbinary",
-    "varchar", "year",
+    "bigint",
+    "binary",
+    "bit",
+    "blob",
+    "bool",
+    "boolean",
+    "bytea",
+    "char",
+    "character",
+    "clob",
+    "date",
+    "datetime",
+    "decimal",
+    "double",
+    "float",
+    "int",
+    "integer",
+    "interval",
+    "json",
+    "jsonb",
+    "long",
+    "money",
+    "nchar",
+    "numeric",
+    "nvarchar",
+    "real",
+    "serial",
+    "smallint",
+    "text",
+    "time",
+    "timestamp",
+    "timestamptz",
+    "tinyint",
+    "uuid",
+    "varbinary",
+    "varchar",
+    "year",
 ];
 
 /// 字面量常量（小写，按字典序）
 const CONSTANTS: &[&str] = &[
-    "current_date", "current_time", "current_timestamp", "current_user", "now", "null",
+    "current_date",
+    "current_time",
+    "current_timestamp",
+    "current_user",
+    "now",
+    "null",
 ];
 
 // 字典序（`false` < `true`）：曾经写成 `["true","false"]`，二分永远查不到 `true`——
@@ -207,7 +345,11 @@ pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
             while j < text.len() && bytes[j] != b'\n' {
                 j += 1;
             }
-            spans.push(Span { start, end: j, class: TokenClass::Comment });
+            spans.push(Span {
+                start,
+                end: j,
+                class: TokenClass::Comment,
+            });
             i = j;
             continue;
         }
@@ -217,7 +359,11 @@ pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
             while j < text.len() && bytes[j] != b'\n' {
                 j += 1;
             }
-            spans.push(Span { start, end: j, class: TokenClass::Comment });
+            spans.push(Span {
+                start,
+                end: j,
+                class: TokenClass::Comment,
+            });
             i = j;
             continue;
         }
@@ -238,7 +384,11 @@ pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
             if !closed {
                 j = line_end(text, start);
             }
-            spans.push(Span { start, end: j, class: TokenClass::Comment });
+            spans.push(Span {
+                start,
+                end: j,
+                class: TokenClass::Comment,
+            });
             i = j;
             continue;
         }
@@ -277,7 +427,11 @@ pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
             if !closed {
                 j = line_end(text, start).max(j);
             }
-            spans.push(Span { start, end: j, class: TokenClass::String });
+            spans.push(Span {
+                start,
+                end: j,
+                class: TokenClass::String,
+            });
             i = j;
             continue;
         }
@@ -292,7 +446,11 @@ pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
             if j < text.len() && bytes[j] == b'`' {
                 j += 1;
             }
-            spans.push(Span { start, end: j, class: TokenClass::Variable });
+            spans.push(Span {
+                start,
+                end: j,
+                class: TokenClass::Variable,
+            });
             i = j;
             continue;
         }
@@ -301,8 +459,8 @@ pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
         if c.is_ascii_digit() {
             let start = i;
             let mut j = i;
-            let hex = bytes.get(j) == Some(&b'0')
-                && matches!(bytes.get(j + 1), Some(b'x') | Some(b'X'));
+            let hex =
+                bytes.get(j) == Some(&b'0') && matches!(bytes.get(j + 1), Some(b'x') | Some(b'X'));
             if hex {
                 j += 2;
                 while j < text.len() && bytes[j].is_ascii_hexdigit() {
@@ -312,7 +470,9 @@ pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
                 while j < text.len() && bytes[j].is_ascii_digit() {
                     j += 1;
                 }
-                if bytes.get(j) == Some(&b'.') && bytes.get(j + 1).is_some_and(|b| b.is_ascii_digit()) {
+                if bytes.get(j) == Some(&b'.')
+                    && bytes.get(j + 1).is_some_and(|b| b.is_ascii_digit())
+                {
                     j += 1;
                     while j < text.len() && bytes[j].is_ascii_digit() {
                         j += 1;
@@ -331,34 +491,51 @@ pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
                     }
                 }
             }
-            spans.push(Span { start, end: j, class: TokenClass::Number });
+            spans.push(Span {
+                start,
+                end: j,
+                class: TokenClass::Number,
+            });
             i = j;
             continue;
         }
 
         // 参数：`:name` / `@name` / 单个 `?`（`$` 归标识符，不在这里抢）
         if c == '?' {
-            spans.push(Span { start: i, end: i + len, class: TokenClass::Parameter });
+            spans.push(Span {
+                start: i,
+                end: i + len,
+                class: TokenClass::Parameter,
+            });
             i += len;
             continue;
         }
         if c == ':' || c == '@' {
             if let Some((ch, clen)) = char_at(text, i + len)
-                && is_ident_start(ch) {
-                    let start = i;
-                    let mut j = i + len + clen;
-                    while let Some((ch, clen)) = char_at(text, j) {
-                        if !is_ident_body(ch) {
-                            break;
-                        }
-                        j += clen;
+                && is_ident_start(ch)
+            {
+                let start = i;
+                let mut j = i + len + clen;
+                while let Some((ch, clen)) = char_at(text, j) {
+                    if !is_ident_body(ch) {
+                        break;
                     }
-                    spans.push(Span { start, end: j, class: TokenClass::Parameter });
-                    i = j;
-                    continue;
+                    j += clen;
                 }
+                spans.push(Span {
+                    start,
+                    end: j,
+                    class: TokenClass::Parameter,
+                });
+                i = j;
+                continue;
+            }
             // 冒号 / at 后面不是名字：当标点（`a::b`、`x: y`）
-            spans.push(Span { start: i, end: i + len, class: TokenClass::Punctuation });
+            spans.push(Span {
+                start: i,
+                end: i + len,
+                class: TokenClass::Punctuation,
+            });
             i += len;
             continue;
         }
@@ -390,7 +567,11 @@ pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
                 None
             };
             if let Some(class) = class {
-                spans.push(Span { start, end: j, class });
+                spans.push(Span {
+                    start,
+                    end: j,
+                    class,
+                });
             }
             i = j;
             continue;
@@ -409,7 +590,11 @@ pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
                 }
                 j += clen;
             }
-            spans.push(Span { start, end: j, class: TokenClass::Operator });
+            spans.push(Span {
+                start,
+                end: j,
+                class: TokenClass::Operator,
+            });
             i = j;
             continue;
         }
@@ -427,7 +612,11 @@ pub fn sql_spans(text: &str, dialect: SqlDialect) -> Vec<Span> {
                 }
                 j += clen;
             }
-            spans.push(Span { start, end: j, class: TokenClass::Punctuation });
+            spans.push(Span {
+                start,
+                end: j,
+                class: TokenClass::Punctuation,
+            });
             i = j;
             continue;
         }
@@ -464,7 +653,10 @@ fn followed_by_paren(text: &str, from: usize) -> bool {
 }
 
 fn is_operator(c: char) -> bool {
-    matches!(c, '+' | '-' | '*' | '/' | '%' | '=' | '<' | '>' | '!' | '|' | '&' | '^' | '~')
+    matches!(
+        c,
+        '+' | '-' | '*' | '/' | '%' | '=' | '<' | '>' | '!' | '|' | '&' | '^' | '~'
+    )
 }
 
 fn is_punctuation(c: char) -> bool {
@@ -507,7 +699,11 @@ impl LexHighlighter {
         Self {
             plan,
             text: String::new(),
-            cache: RefCell::new(Cache { text_len: 0, spans: Vec::new(), dirty: true }),
+            cache: RefCell::new(Cache {
+                text_len: 0,
+                spans: Vec::new(),
+                dirty: true,
+            }),
             scans: Cell::new(0),
         }
     }
@@ -588,9 +784,7 @@ impl InputHighlighter for LexHighlighter {
             if from > cursor {
                 runs.push((cursor..from, HighlightStyle::default()));
             }
-            let style = resolver
-                .style(span.class.theme_name())
-                .unwrap_or_default();
+            let style = resolver.style(span.class.theme_name()).unwrap_or_default();
             runs.push((from..to, style));
             cursor = to;
         }

@@ -148,7 +148,9 @@ impl SaveProblem {
     /// 完整展示句（实现方给的原文，调用方直接上屏）
     pub fn reason(&self) -> &str {
         match self {
-            Self::ReadOnly(text) | Self::NoPath(text) | Self::Write(text) | Self::Other(text) => text,
+            Self::ReadOnly(text) | Self::NoPath(text) | Self::Write(text) | Self::Other(text) => {
+                text
+            }
         }
     }
 }
@@ -812,7 +814,9 @@ mod tests {
             }
             self.log("panel");
             // 闭包内容由 app 侧的真实现填；这里只证明「拿得到闭包」，不构造元素
-            Some(Rc::new(|_window, _cx| unreachable!("socket 测试不调用面板闭包")))
+            Some(Rc::new(|_window, _cx| {
+                unreachable!("socket 测试不调用面板闭包")
+            }))
         }
 
         /// 假实现只记一次调用：真注册要面板具体类型，socket 层不该拿得到实体
@@ -919,7 +923,10 @@ mod tests {
 
         fn save_as(&self, key: &DocKey, path: &Path, _cx: &mut App) -> Result<(), SaveProblem> {
             if !self.documents.iter().any(|face| &face.key == key) {
-                return Err(SaveProblem::Other(format!("没有这份文档：{}", key.as_str())));
+                return Err(SaveProblem::Other(format!(
+                    "没有这份文档：{}",
+                    key.as_str()
+                )));
             }
             self.log(&format!("save_as:{}:{}", key.as_str(), path.display()));
             Ok(())
@@ -927,7 +934,10 @@ mod tests {
 
         fn save(&self, key: &DocKey, _cx: &mut App) -> Result<std::path::PathBuf, SaveProblem> {
             if !self.documents.iter().any(|face| &face.key == key) {
-                return Err(SaveProblem::Other(format!("没有这份文档：{}", key.as_str())));
+                return Err(SaveProblem::Other(format!(
+                    "没有这份文档：{}",
+                    key.as_str()
+                )));
             }
             self.log(&format!("save:{}", key.as_str()));
             Ok(std::path::PathBuf::from(format!("{}.sql", key.as_str())))
@@ -941,22 +951,12 @@ mod tests {
             Ok(())
         }
 
-        fn close(
-            &self,
-            key: &DocKey,
-            _window: &mut Window,
-            _cx: &mut App,
-        ) -> Result<(), String> {
+        fn close(&self, key: &DocKey, _window: &mut Window, _cx: &mut App) -> Result<(), String> {
             self.log(&format!("close:{}", key.as_str()));
             Ok(())
         }
 
-        fn discard(
-            &self,
-            key: &DocKey,
-            _window: &mut Window,
-            _cx: &mut App,
-        ) -> Result<(), String> {
+        fn discard(&self, key: &DocKey, _window: &mut Window, _cx: &mut App) -> Result<(), String> {
             self.log(&format!("discard:{}", key.as_str()));
             Ok(())
         }
@@ -1103,7 +1103,10 @@ mod tests {
                 "实现方自己决定条数（这具假实现按已开文档数回报）"
             );
             assert!(
-                fake.calls.borrow().iter().any(|line| line == "save_sessions"),
+                fake.calls
+                    .borrow()
+                    .iter()
+                    .any(|line| line == "save_sessions"),
                 "必须真的走到实现方，而不是接缝里就地返回"
             );
         });
@@ -1189,7 +1192,11 @@ mod tests {
     #[test]
     fn meta_inspector_is_empty_until_assembled_and_sees_the_real_path() {
         let shared = Shared::with_connections(Vec::new(), None);
-        assert!(shared.doc_meta_groups(std::path::Path::new("C:/a.sql")).is_empty());
+        assert!(
+            shared
+                .doc_meta_groups(std::path::Path::new("C:/a.sql"))
+                .is_empty()
+        );
 
         shared.install_doc_meta_inspector(Rc::new(
             |path: &std::path::Path, root: Option<&std::path::Path>| {
@@ -1209,7 +1216,9 @@ mod tests {
                 vec![group]
             },
         ));
-        let groups = shared.clone().doc_meta_groups(std::path::Path::new("C:/a.sql"));
+        let groups = shared
+            .clone()
+            .doc_meta_groups(std::path::Path::new("C:/a.sql"));
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].rows.len(), 3);
         assert_eq!(groups[0].rows[1].value, "C:/a.sql");

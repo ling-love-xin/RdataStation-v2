@@ -21,7 +21,7 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 
 use rds_engine::analysis::result_set::ResultSpill;
-use rds_engine::duckdb::temp_table::{qualified, TempTableManager, TempTableSource};
+use rds_engine::duckdb::temp_table::{TempTableManager, TempTableSource, qualified};
 use rds_engine::services::duckdb_service::DuckDbService;
 
 fn batch(rows: Vec<(i64, &str, Option<&[u8]>)>) -> RecordBatch {
@@ -35,7 +35,9 @@ fn batch(rows: Vec<(i64, &str, Option<&[u8]>)>) -> RecordBatch {
         rows.iter().map(|(id, _, _)| *id).collect::<Vec<_>>(),
     ));
     let amounts: ArrayRef = Arc::new(StringArray::from(
-        rows.iter().map(|(_, amount, _)| *amount).collect::<Vec<_>>(),
+        rows.iter()
+            .map(|(_, amount, _)| *amount)
+            .collect::<Vec<_>>(),
     ));
     let blobs: ArrayRef = Arc::new(BinaryArray::from(
         rows.iter()
@@ -150,8 +152,8 @@ fn spilled_table_is_registered_for_cleanup() {
 
     let duckdb = DuckDbService::get_or_create_duckdb().expect("单例起不来");
     let conn = duckdb.lock().expect("锁中毒");
-    let registered = TempTableManager::list_by_source(&conn, TempTableSource::Query)
-        .expect("列临时表失败");
+    let registered =
+        TempTableManager::list_by_source(&conn, TempTableSource::Query).expect("列临时表失败");
     assert!(
         registered.iter().any(|name| name == &table),
         "落表没登记进 tmp_q_ 清理面：{registered:?}"

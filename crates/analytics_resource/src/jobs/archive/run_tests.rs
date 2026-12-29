@@ -88,7 +88,8 @@ async fn t164_checkout_edit_rearchive_returns_to_original_version() {
     fs::create_dir_all(dest.parent().unwrap())
         .await
         .expect("scratchpad dir");
-    let checkout = run_checkout_with_service(&checkout_job(&dir, &id, dest.clone()), &service).await;
+    let checkout =
+        run_checkout_with_service(&checkout_job(&dir, &id, dest.clone()), &service).await;
     let checked_out_dest = match checkout {
         OpOutcome::CheckedOut { dest, version, .. } => {
             assert_eq!(version, 1);
@@ -132,11 +133,19 @@ async fn t164_checkout_edit_rearchive_returns_to_original_version() {
     let current = service.store().get_resource_by_id(&id).await.expect("row");
     let actual = service
         .payload()
-        .content_hash(&service.payload().resolve(current.file_rel_path.as_deref().unwrap()).unwrap())
+        .content_hash(
+            &service
+                .payload()
+                .resolve(current.file_rel_path.as_deref().unwrap())
+                .unwrap(),
+        )
         .await
         .expect("hash body");
     assert_eq!(current.content_hash.as_deref(), Some(actual.as_str()));
-    assert_eq!(std::fs::read_to_string(actual_path(&service, &current.file_rel_path)).unwrap(), "select 2;\n");
+    assert_eq!(
+        std::fs::read_to_string(actual_path(&service, &current.file_rel_path)).unwrap(),
+        "select 2;\n"
+    );
 
     // 凭据结案 + 回溯链可查。
     let consumed = service
@@ -182,7 +191,9 @@ fn actual_path(service: &ArchiveService, rel: &Option<String>) -> PathBuf {
 #[tokio::test]
 async fn t165_without_receipt_still_creates_a_new_archive() {
     let (service, dir) = env().await;
-    fs::create_dir_all(dir.join("draft")).await.expect("draft dir");
+    fs::create_dir_all(dir.join("draft"))
+        .await
+        .expect("draft dir");
     let a = dir.join("draft/a.sql");
     let b = dir.join("draft/b.sql");
     fs::write(&a, b"select 1;").await.expect("a");
@@ -204,14 +215,18 @@ async fn t165_without_receipt_still_creates_a_new_archive() {
 #[tokio::test]
 async fn t166_receipt_pointing_at_deleted_archive_is_ignored() {
     let (service, dir) = env().await;
-    fs::create_dir_all(dir.join("draft")).await.expect("draft dir");
+    fs::create_dir_all(dir.join("draft"))
+        .await
+        .expect("draft dir");
     let draft = dir.join("draft/a.sql");
     fs::write(&draft, b"select 1;").await.expect("draft");
     let (id, _, _, _) =
         archived(run_archive_with_service(&archive_job(&dir, draft, "a.sql"), &service).await);
 
     let dest = dir.join("scratchpad/a.sql");
-    fs::create_dir_all(dest.parent().unwrap()).await.expect("dir");
+    fs::create_dir_all(dest.parent().unwrap())
+        .await
+        .expect("dir");
     service
         .store()
         .record_checkout(&dest, &id, 1)
@@ -312,11 +327,15 @@ async fn t168_reference_archive_does_not_rearchive_from_draft() {
 #[tokio::test]
 async fn t169_structured_flag_follows_the_probe() {
     let (service, dir) = env().await;
-    fs::create_dir_all(dir.join("draft")).await.expect("draft dir");
+    fs::create_dir_all(dir.join("draft"))
+        .await
+        .expect("draft dir");
 
     // ① 真探到结构的数据文件。
     let csv = dir.join("draft/orders.csv");
-    fs::write(&csv, b"id,amount\n1,10\n2,20\n").await.expect("csv");
+    fs::write(&csv, b"id,amount\n1,10\n2,20\n")
+        .await
+        .expect("csv");
     let mut job = archive_job(&dir, csv, "data/orders.csv");
     job.analysis_probe = true;
     let (id, _, _, _) = archived(run_archive_with_service(&job, &service).await);

@@ -185,7 +185,12 @@ mod tests {
     #[test]
     fn group_names_are_not_search_targets() {
         let rows = vec![
-            Row::new(NodeId::Path("资产库".into()), 2, NodeKind::Group, "资产库 orders"),
+            Row::new(
+                NodeId::Path("资产库".into()),
+                2,
+                NodeKind::Group,
+                "资产库 orders",
+            ),
             Row::new(
                 NodeId::DbTable {
                     conn: "mysql_src".into(),
@@ -244,8 +249,18 @@ mod tests {
     #[test]
     fn navigation_rows_are_skipped() {
         let rows = vec![
-            Row::new(NodeId::Path("conn".into()), 1, NodeKind::Conn, "orders_conn"),
-            Row::new(NodeId::Path("dir".into()), 2, NodeKind::Folder, "orders_dir"),
+            Row::new(
+                NodeId::Path("conn".into()),
+                1,
+                NodeKind::Conn,
+                "orders_conn",
+            ),
+            Row::new(
+                NodeId::Path("dir".into()),
+                2,
+                NodeKind::Folder,
+                "orders_dir",
+            ),
         ];
         let out = search("orders", &rows, &[]);
         assert_eq!(out.total, 0);

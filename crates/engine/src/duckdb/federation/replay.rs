@@ -11,12 +11,10 @@
 //! 口令不参与指纹的**存储**：指纹只进 `mount_state`，而口令改过 `updated_at` 就会变。
 
 use rds_store::persistence::attach_sources::{AttachSourceRow, DATA_TYPES};
-use rds_store::persistence::credentials::{
-    decode_keys_for_root, CredentialRow, SecretKeys,
-};
+use rds_store::persistence::credentials::{CredentialRow, SecretKeys, decode_keys_for_root};
 use rds_store::persistence::mount_state::MountStateRow;
 
-use super::attachment::{build, AttachSpec};
+use super::attachment::{AttachSpec, build};
 use super::registry::validate_alias;
 
 /// 一条登记行的挂载计划。
@@ -264,7 +262,12 @@ mod tests {
 
     #[test]
     fn plan_carries_secret_and_substitutes_pwd() {
-        let mut r = row("shop", "postgres", "conn", "host=10.0.3.9 dbname=ops password=:pwd");
+        let mut r = row(
+            "shop",
+            "postgres",
+            "conn",
+            "host=10.0.3.9 dbname=ops password=:pwd",
+        );
         r.cred_id = Some("cred_ab12cd34ef".to_string());
         let c = cred("2026-12-01T00:00:00Z");
         let plan = plan_with_keys(&r, Some((&c, &keys()))).unwrap();
@@ -298,7 +301,11 @@ mod tests {
         let r = row("shop", "postgres", "conn", "host=h dbname=ops");
         let a = cred("2026-12-01T00:00:00Z");
         let b = cred("2026-12-19T00:00:00Z");
-        assert_ne!(fingerprint(&r, Some(&a)), fingerprint(&r, Some(&b)), "改凭据要变指纹");
+        assert_ne!(
+            fingerprint(&r, Some(&a)),
+            fingerprint(&r, Some(&b)),
+            "改凭据要变指纹"
+        );
         assert_eq!(fingerprint(&r, Some(&a)), fingerprint(&r, Some(&a)));
         // 改 ATTACH 原文同样要变
         let r2 = row("shop", "postgres", "conn", "host=h2 dbname=ops");

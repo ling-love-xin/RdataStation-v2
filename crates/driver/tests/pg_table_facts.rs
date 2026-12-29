@@ -57,15 +57,10 @@ async fn pg_table_facts_reads_reltuples_and_index_count() {
     .expect("插 3 行");
 
     // ① 刚建好、未 ANALYZE：reltuples = -1 → 行数必须是 None（不是 0）
-    let fresh = <PostgresNativeDatabase as Database>::table_facts(
-        &db,
-        SCHEMA,
-        Some(SCHEMA),
-        "t",
-    )
-    .await
-    .expect("内省成功")
-    .expect("存在的表必须给出事实");
+    let fresh = <PostgresNativeDatabase as Database>::table_facts(&db, SCHEMA, Some(SCHEMA), "t")
+        .await
+        .expect("内省成功")
+        .expect("存在的表必须给出事实");
     assert_eq!(
         fresh.row_count, None,
         "未 ANALYZE 的表 reltuples = -1，不能当成 0 行"
@@ -76,29 +71,20 @@ async fn pg_table_facts_reads_reltuples_and_index_count() {
     db.query(&format!("ANALYZE {SCHEMA}.t"))
         .await
         .expect("analyze");
-    let analyzed = <PostgresNativeDatabase as Database>::table_facts(
-        &db,
-        SCHEMA,
-        Some(SCHEMA),
-        "t",
-    )
-    .await
-    .expect("内省成功")
-    .expect("存在的表必须给出事实");
+    let analyzed =
+        <PostgresNativeDatabase as Database>::table_facts(&db, SCHEMA, Some(SCHEMA), "t")
+            .await
+            .expect("内省成功")
+            .expect("存在的表必须给出事实");
     assert_eq!(analyzed.row_count, Some(3), "ANALYZE 后 3 行：{analyzed:?}");
     assert_eq!(analyzed.index_count, Some(2));
 
     // ③ 不存在的表 → None（不编 0）
     assert!(
-        <PostgresNativeDatabase as Database>::table_facts(
-            &db,
-            SCHEMA,
-            Some(SCHEMA),
-            "nope"
-        )
-        .await
-        .expect("内省成功")
-        .is_none(),
+        <PostgresNativeDatabase as Database>::table_facts(&db, SCHEMA, Some(SCHEMA), "nope")
+            .await
+            .expect("内省成功")
+            .is_none(),
         "查不到的表不能编一个 0 出来"
     );
 

@@ -48,7 +48,9 @@ fn tx_statement_stops_when_the_user_cancels_on_real_servers() {
     }
 
     if checked == 0 {
-        eprintln!("⚠️  未设 RDS_TEST_MYSQL_URL / RDS_TEST_PG_URL，K8c 事务取消链未覆盖（不算失败）");
+        eprintln!(
+            "⚠️  未设 RDS_TEST_MYSQL_URL / RDS_TEST_PG_URL，K8c 事务取消链未覆盖（不算失败）"
+        );
     }
 }
 

@@ -76,7 +76,10 @@ fn dispatch_row_appears_only_when_the_global_has_been_used() {
     // 项目行没有这一行：空串不产生行（与其它空值同一纪律）。
     let project = detail(ArchiveStatus::Normal, ArchiveKind::File);
     assert!(
-        !detail_rows(&project)[0].1.iter().any(|(label, _)| *label == "使用"),
+        !detail_rows(&project)[0]
+            .1
+            .iter()
+            .any(|(label, _)| *label == "使用"),
         "项目行不该有「使用」行"
     );
 }
@@ -84,8 +87,7 @@ fn dispatch_row_appears_only_when_the_global_has_been_used() {
 #[test]
 fn checkout_row_appears_only_when_a_draft_is_out() {
     let mut checked_out = detail(ArchiveStatus::Normal, ArchiveKind::File);
-    checked_out.checkout_label =
-        Some("已取回：草稿箱/月报（工作副本）.sql（基准 v3）".to_string());
+    checked_out.checkout_label = Some("已取回：草稿箱/月报（工作副本）.sql（基准 v3）".to_string());
 
     let rows = detail_rows(&checked_out);
     let checkout = rows[0]
@@ -102,7 +104,10 @@ fn checkout_row_appears_only_when_a_draft_is_out() {
     // 没有活跃取回时不产生这一行（不写“未取回”占地方）。
     let idle = detail(ArchiveStatus::Normal, ArchiveKind::File);
     assert!(
-        !detail_rows(&idle)[0].1.iter().any(|(label, _)| *label == "取回"),
+        !detail_rows(&idle)[0]
+            .1
+            .iter()
+            .any(|(label, _)| *label == "取回"),
         "没有活跃取回就不该有「取回」行"
     );
 }
@@ -242,7 +247,10 @@ fn origin_row_appears_only_when_the_upstream_is_known() {
     known.scope = RowScope::Global;
     known.origin_label = "项目存档 arp_1 的 v5".to_string();
     let rows = detail_rows(&known);
-    let section = rows.iter().find(|(title, _)| title == "来源").expect("来源区");
+    let section = rows
+        .iter()
+        .find(|(title, _)| title == "来源")
+        .expect("来源区");
     assert!(
         section
             .1
@@ -254,7 +262,10 @@ fn origin_row_appears_only_when_the_upstream_is_known() {
     let mut bare = detail(ArchiveStatus::Normal, ArchiveKind::File);
     bare.origin_label = String::new();
     let rows = detail_rows(&bare);
-    let section = rows.iter().find(|(title, _)| title == "来源").expect("来源区");
+    let section = rows
+        .iter()
+        .find(|(title, _)| title == "来源")
+        .expect("来源区");
     assert!(
         !section.1.iter().any(|(label, _)| *label == "上游"),
         "上游未知时不画"

@@ -191,8 +191,8 @@ fn snapshot_history_round_trip_over_a_real_project() {
     seed(table, "amount DECIMAL(12,2)", "VALUES (1.5), (2.5), (NULL)");
 
     // 首版：库里空空，保存后列表只此一条
-    let first =
-        InsightService::save_column_snapshot(Some(&root), table, "amount", None, None).expect("保存首版");
+    let first = InsightService::save_column_snapshot(Some(&root), table, "amount", None, None)
+        .expect("保存首版");
     assert_eq!(first.entity, "amount");
     assert_eq!(first.entries.len(), 1, "首版应只有一条记录");
     assert!(first.entries[0].is_latest);
@@ -249,8 +249,8 @@ fn snapshot_comparison_reads_both_stored_bodies() {
     let root = temp_project_dir("history_compare");
     seed(table, "amount DECIMAL(12,2)", "VALUES (1.5), (2.5), (NULL)");
 
-    let first =
-        InsightService::save_column_snapshot(Some(&root), table, "amount", None, None).expect("首版");
+    let first = InsightService::save_column_snapshot(Some(&root), table, "amount", None, None)
+        .expect("首版");
     let baseline = first.entries[0].version_id.clone();
 
     // 数据变了再存一版：插一行 + 把空值补上
@@ -262,8 +262,8 @@ fn snapshot_comparison_reads_both_stored_bodies() {
         let sql = format!("UPDATE \"{table}\" SET amount = 3.5 WHERE amount IS NULL");
         conn.execute_batch(&sql).expect("补上空值");
     }
-    let second =
-        InsightService::save_column_snapshot(Some(&root), table, "amount", None, None).expect("第二版");
+    let second = InsightService::save_column_snapshot(Some(&root), table, "amount", None, None)
+        .expect("第二版");
     assert_eq!(second.entries.len(), 2);
 
     let compared = InsightService::compare_column_snapshots(Some(&root), "amount", &baseline)
@@ -330,7 +330,8 @@ fn cleanup_with_a_30_day_window_leaves_fresh_snapshots_alone() {
     let root = temp_project_dir("cleanup");
     seed(table, "amount DECIMAL(12,2)", "VALUES (1.5), (2.5)");
 
-    InsightService::save_column_snapshot(Some(&root), table, "amount", None, None).expect("保存一版");
+    InsightService::save_column_snapshot(Some(&root), table, "amount", None, None)
+        .expect("保存一版");
     let view =
         InsightService::cleanup_old_snapshots(Some(&root), "amount", SNAPSHOT_RETENTION_DAYS)
             .expect("清理应成功");

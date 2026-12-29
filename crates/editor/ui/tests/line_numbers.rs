@@ -80,6 +80,9 @@ fn same_value_is_not_rewritten(cx: &mut TestAppContext) {
     push(&view, cx, false);
     draw(cx);
     draw(cx);
-    assert!(!kernel_line_number(&view, cx), "已落值稳定，不会被下一帧抹回");
+    assert!(
+        !kernel_line_number(&view, cx),
+        "已落值稳定，不会被下一帧抹回"
+    );
     assert!(!view.read_with(cx, |view, cx| view.body().read(cx).line_numbers()));
 }

@@ -122,11 +122,7 @@ impl ExtensionOperation {
         self
     }
 
-    pub fn build(
-        mut self,
-        kernel_version: impl Into<String>,
-        platform: impl Into<String>,
-    ) -> Self {
+    pub fn build(mut self, kernel_version: impl Into<String>, platform: impl Into<String>) -> Self {
         self.kernel_version = Some(kernel_version.into());
         self.platform = Some(platform.into());
         self
@@ -426,8 +422,10 @@ mod tests {
     /// 而这条测试要断言的正是「真实表结构下删除行为如何」。
     fn memory_db() -> Connection {
         let conn = Connection::open_in_memory().expect("开内存库");
-        conn.execute_batch(include_str!("../../migrations/global/031_duckdb_extensions.sql"))
-            .expect("按迁移 031 建表");
+        conn.execute_batch(include_str!(
+            "../../migrations/global/031_duckdb_extensions.sql"
+        ))
+        .expect("按迁移 031 建表");
         conn
     }
 

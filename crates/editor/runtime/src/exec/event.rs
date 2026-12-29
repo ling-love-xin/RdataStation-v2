@@ -9,8 +9,8 @@
 //   - 失败也一定落成 `Outcome::Error` 信封（消息为空时补一句可读的兜底），终态永远可等。
 // "首批 vs 追加"不额外打标：ui 按"这一格此前有没有块"自己判断，事件形状保持最小。
 
-use editor_model::contract::exec::ExecEvent;
 use editor_model::contract::ContractError;
+use editor_model::contract::exec::ExecEvent;
 use editor_model::ids::DocumentId;
 use editor_model::result::{Envelope, Outcome, StreamChunk};
 

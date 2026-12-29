@@ -38,17 +38,37 @@ fn language_menu_covers_every_tree_sitter_grammar_in_this_build() {
     );
 
     let entries = language_entries();
-    assert_eq!(entries.len(), registry::BUILTINS.len(), "列表必须覆盖全部档案");
+    assert_eq!(
+        entries.len(),
+        registry::BUILTINS.len(),
+        "列表必须覆盖全部档案"
+    );
     assert_eq!(entries[0].id, registry::PLAIN, "纯文本固定第一");
-    assert_eq!(entries[1].id, registry::AUTO, "自动固定第二（与纯文本这两档挨着）");
+    assert_eq!(
+        entries[1].id,
+        registry::AUTO,
+        "自动固定第二（与纯文本这两档挨着）"
+    );
     // 后面的按展示名不区分大小写排序（这就是 VSCode 的列表口径），逐个核对排序不变式
     let order: Vec<&str> = entries[2..].iter().map(|profile| profile.label).collect();
     let mut sorted = order.clone();
     sorted.sort_by_key(|label| label.to_lowercase());
     assert_eq!(order, sorted, "展示名必须按小写排序");
     // 长尾语言真的在列表里（2026-12-04 扩表：31 档 syntect 档案）
-    for label in ["YAML", "TOML", "XML", "HTML", "JavaScript", "Go", "Java", "Shell"] {
-        assert!(order.contains(&label), "{label} 应在语言列表里，实际 {order:?}");
+    for label in [
+        "YAML",
+        "TOML",
+        "XML",
+        "HTML",
+        "JavaScript",
+        "Go",
+        "Java",
+        "Shell",
+    ] {
+        assert!(
+            order.contains(&label),
+            "{label} 应在语言列表里，实际 {order:?}"
+        );
     }
 
     // `.json` 不再落进纯文本：本构建编进了 `tree-sitter-json`，它有自己的档案
@@ -61,18 +81,24 @@ fn language_menu_covers_every_tree_sitter_grammar_in_this_build() {
         editor_model::lang::HighlightPlan::TreeSitter { lang: "json" }
     );
     assert_eq!(
-        registry::LangRegistry::new().by_extension("json").map(|p| p.id),
+        registry::LangRegistry::new()
+            .by_extension("json")
+            .map(|p| p.id),
         Some(registry::JSON),
         "打开 .json 走 JSON 档案，不再当纯文本"
     );
     // 有语法的配置格式各有一档（2026-12-04 起不再只靠自动档猜）
     assert_eq!(
-        registry::LangRegistry::new().by_extension("toml").map(|p| p.id),
+        registry::LangRegistry::new()
+            .by_extension("toml")
+            .map(|p| p.id),
         Some(registry::TOML),
         ".toml 走 TOML 档案（着色仍是 syntect，但显示名与显式选择是真的）"
     );
     assert_eq!(
-        registry::LangRegistry::new().by_extension("txt").map(|p| p.id),
+        registry::LangRegistry::new()
+            .by_extension("txt")
+            .map(|p| p.id),
         Some(registry::PLAIN)
     );
 }
@@ -88,7 +114,13 @@ fn indent_detection_and_conversion_use_the_real_document(cx: &mut TestAppContext
             DocView::new("notes.txt", 1),
             SessionView::new(BackendKind::Connection, "本地 DuckDB"),
         );
-        EditorView::new(panel, &PLAIN_PROFILE, "fn a() {\n\treturn 1;\n}\n", window, cx)
+        EditorView::new(
+            panel,
+            &PLAIN_PROFILE,
+            "fn a() {\n\treturn 1;\n}\n",
+            window,
+            cx,
+        )
     });
     draw(cx);
 
@@ -103,7 +135,10 @@ fn indent_detection_and_conversion_use_the_real_document(cx: &mut TestAppContext
         cx.update(|window, cx| view.update(cx, |view, cx| view.convert_indent(false, window, cx)));
     assert!(converted, "可写文档必须转换成功");
     let after = cx.update(|_window, cx| view.read(cx).text(cx));
-    assert_eq!(after, "fn a() {\n  return 1;\n}\n", "2 列制表符展开成 2 空格");
+    assert_eq!(
+        after, "fn a() {\n  return 1;\n}\n",
+        "2 列制表符展开成 2 空格"
+    );
     let dirty = cx.update(|_window, cx| view.read(cx).panel().dirty());
     assert!(dirty, "转换改正文 = 一次真编辑，必须标脏");
 }

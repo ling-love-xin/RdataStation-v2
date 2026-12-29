@@ -15,10 +15,10 @@ use std::sync::Arc;
 
 use editor_model::cell_scan;
 use editor_model::channel::ExecChannel;
+use editor_model::contract::ContractError;
 use editor_model::contract::exec::{
     BoundStatement, ExecHandle, ExecPlan, ExecRequest, ExecService, FetchDirective,
 };
-use editor_model::contract::ContractError;
 use editor_model::doc::{Doc, Encoding, FileFormat};
 use editor_model::ids::{ConnRef, DocumentId, LangId};
 use editor_model::lang::registry::{LangRegistry, SQL};
@@ -542,9 +542,12 @@ impl EditorAdapter {
         text: &mut dyn DocumentText,
     ) -> Result<Opened, OpenError> {
         match request.kind.clone() {
-            OpenKind::File { path } => {
-                self.open_file(path, text, request.wants_read_only(), request.conn().cloned())
-            }
+            OpenKind::File { path } => self.open_file(
+                path,
+                text,
+                request.wants_read_only(),
+                request.conn().cloned(),
+            ),
             OpenKind::Untitled { preset } => {
                 let id = self.store.new_untitled();
                 // 新建也认连接：新建查询（菜单）带的是当前连接的 id；不带 = 只读空文档。
@@ -640,7 +643,11 @@ impl EditorAdapter {
         index: usize,
     ) -> Result<RunOutcome, RunError> {
         let (is_cells, doc_lang, bind) = match self.views.get(id) {
-            Some(view) => (view.spec.is_cells(), view.spec.lang(), view.bind.exec().cloned()),
+            Some(view) => (
+                view.spec.is_cells(),
+                view.spec.lang(),
+                view.bind.exec().cloned(),
+            ),
             None => return Err(RunError::Unknown(id.clone())),
         };
         // 形态先判：单文档没有"格"（`NotSingle` 的反向用法：两边各自说自己的形态）
@@ -667,18 +674,16 @@ impl EditorAdapter {
         }
         // 连接就绪：端口是 UI 线程对象，在提交侧判（与 `run_on_flagged` 同一处、同一句）
         if let ExecTarget::Connection(conn) = &target
-            && !self.ports.connection.is_connected(conn.as_str()) {
-                return Err(RunError::NotConnected(self.connection_label(conn.as_str())));
-            }
+            && !self.ports.connection.is_connected(conn.as_str())
+        {
+            return Err(RunError::NotConnected(self.connection_label(conn.as_str())));
+        }
         self.seq += 1;
         let handle = ExecHandle::new(id.clone(), format!("cell-{index}-{}", self.seq));
         // 格也是这份文档的正文：SQL 格同样按文档绑定的 schema 解析未限定名。
         // 只有连接目标才带（内核格与 schema 无关），所以要在 `target` 被移进请求前先算出来。
         let schema = match &target {
-            ExecTarget::Connection(_) => self
-                .views
-                .get(id)
-                .and_then(|view| view.schema.clone()),
+            ExecTarget::Connection(_) => self.views.get(id).and_then(|view| view.schema.clone()),
             _ => None,
         };
         let request = ExecRequest::new(
@@ -716,7 +721,10 @@ impl EditorAdapter {
             };
         }
         if editor_services::kernel::kernel_language_of(lang).is_none() {
-            return Err(RunError::CellLanguage { index, hint: lang.to_string() });
+            return Err(RunError::CellLanguage {
+                index,
+                hint: lang.to_string(),
+            });
         }
         let kernel = self
             .ports
@@ -761,7 +769,14 @@ impl EditorAdapter {
         fetch: FetchDirective,
     ) -> Result<RunOutcome, RunError> {
         self.run_on_flagged(
-            id, target, channel, code, placement, fetch, false, Vec::new(),
+            id,
+            target,
+            channel,
+            code,
+            placement,
+            fetch,
+            false,
+            Vec::new(),
         )
     }
 
@@ -835,9 +850,10 @@ impl EditorAdapter {
         }
         // 连接就绪：端口是 UI 线程对象，在提交侧判（异步后端不持端口）
         if let ExecTarget::Connection(conn) = &target
-            && !self.ports.connection.is_connected(conn.as_str()) {
-                return Err(RunError::NotConnected(self.connection_label(conn.as_str())));
-            }
+            && !self.ports.connection.is_connected(conn.as_str())
+        {
+            return Err(RunError::NotConnected(self.connection_label(conn.as_str())));
+        }
         self.seq += 1;
         let handle = ExecHandle::new(id.clone(), format!("run-{}", self.seq));
         let request = ExecRequest::new(
@@ -872,7 +888,10 @@ impl EditorAdapter {
     /// 出示：激活并交出宿主建面板 / 定位 tab 需要的三件事
     pub fn reveal_document(&mut self, id: &DocumentId) -> Result<Reveal, StoreError> {
         self.store.activate(id)?;
-        let doc = self.store.get(id).ok_or_else(|| StoreError::UnknownDocument(id.clone()))?;
+        let doc = self
+            .store
+            .get(id)
+            .ok_or_else(|| StoreError::UnknownDocument(id.clone()))?;
         let title = self
             .views
             .get(id)
@@ -898,12 +917,7 @@ impl EditorAdapter {
     /// 而 `DocumentStore` 只管"文档是哪一份"——路径与标题必须一起换，否则 tab 条与
     /// 下次"同路径只激活"的判定会指向旧路径。
     /// `DocumentId` 不变（`DocumentStore::save_as` 的既定口径：结果集 / 书签继续有效）。
-    pub fn save_as(
-        &mut self,
-        id: &DocumentId,
-        path: PathBuf,
-        body: &str,
-    ) -> Result<(), SaveError> {
+    pub fn save_as(&mut self, id: &DocumentId, path: PathBuf, body: &str) -> Result<(), SaveError> {
         if !self.views.contains_key(id) {
             return Err(SaveError::Unknown(id.clone()));
         }
@@ -1039,7 +1053,11 @@ impl EditorAdapter {
     /// 顺序与旧实现同口径：**先读盘、再改缓冲区、最后清脏**——读失败的一步不能留下
     /// "已经同步"的假状态。文本落地走 `DocumentText` 端口（与打开文件同一条写口），
     /// 视图侧由调用方在写回之后翻脏标。
-    pub fn reload(&mut self, id: &DocumentId, text: &mut dyn DocumentText) -> Result<(), ReloadError> {
+    pub fn reload(
+        &mut self,
+        id: &DocumentId,
+        text: &mut dyn DocumentText,
+    ) -> Result<(), ReloadError> {
         if self.store.get(id).is_none() {
             return Err(ReloadError::Unknown(id.clone()));
         }
@@ -1070,18 +1088,19 @@ impl EditorAdapter {
     ) -> Result<Opened, OpenError> {
         let sql = sql.trim();
         if sql.is_empty()
-            && let Some(id) = self.reusable_query(request.conn.as_ref(), text) {
-                let run = if run {
-                    Some(self.run_all(&id, text).map_err(OpenError::Run)?)
-                } else {
-                    None
-                };
-                return Ok(Opened {
-                    id,
-                    how: How::Reused,
-                    run,
-                });
-            }
+            && let Some(id) = self.reusable_query(request.conn.as_ref(), text)
+        {
+            let run = if run {
+                Some(self.run_all(&id, text).map_err(OpenError::Run)?)
+            } else {
+                None
+            };
+            return Ok(Opened {
+                id,
+                how: How::Reused,
+                run,
+            });
+        }
         let bind = match request.conn.as_ref() {
             Some(conn) => SessionBind::new(
                 Some(ExecTarget::Connection(conn.clone())),
@@ -1175,10 +1194,8 @@ impl EditorAdapter {
         // 打开时就带连接的文档（草稿带绑定 / 发起方判定）：绑成「连这条库 + 结果进底部 dock」。
         // 不带连接 = 只读 / 编辑，不出现执行控件（`SessionBind::readonly()` 的既定语义）。
         let bind = match conn {
-            Some(conn) => {
-                SessionBind::new(Some(ExecTarget::Connection(conn)), Presentation::Dock)
-                    .map_err(OpenError::Bind)?
-            }
+            Some(conn) => SessionBind::new(Some(ExecTarget::Connection(conn)), Presentation::Dock)
+                .map_err(OpenError::Bind)?,
             None => SessionBind::readonly(),
         };
         let id = DocumentId::new(format!("file:{path}"));
@@ -1216,13 +1233,18 @@ impl EditorAdapter {
     /// 存盘 / 重载之后刷新文档的磁盘字节数（取不到就保留旧值，不清空）
     fn refresh_disk_bytes(&mut self, id: &DocumentId, target: &str) {
         if let Ok(bytes) = self.ports.file.size(target)
-            && let Some(doc) = self.store.get_mut(id) {
-                doc.set_disk_bytes(Some(bytes));
-            }
+            && let Some(doc) = self.store.get_mut(id)
+        {
+            doc.set_disk_bytes(Some(bytes));
+        }
     }
 
     /// 可复用的查询文档：未命名 + SQL + 内容空 + 同一绑定（多一条都不复用）
-    fn reusable_query(&self, conn: Option<&ConnRef>, text: &dyn DocumentText) -> Option<DocumentId> {
+    fn reusable_query(
+        &self,
+        conn: Option<&ConnRef>,
+        text: &dyn DocumentText,
+    ) -> Option<DocumentId> {
         let expected = conn.map(|c| ExecTarget::Connection(c.clone()));
         self.store
             .docs()

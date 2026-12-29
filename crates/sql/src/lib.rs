@@ -89,7 +89,7 @@ pub use table_lineage::{
 };
 pub use tables::{TablePath, cte_columns, cte_names, table_paths};
 pub use transpiler::{
-    StepState, TraceStatus, TranspileReport, TranslateStatement, TranslateStep, statement_patch,
+    StepState, TraceStatus, TranslateStatement, TranslateStep, TranspileReport, statement_patch,
     translate_trace, transpile_with_report,
 };
 

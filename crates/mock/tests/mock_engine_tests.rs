@@ -80,7 +80,6 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-
 // ==================== 生成 ====================
 
 #[tokio::test]
@@ -109,7 +108,10 @@ async fn generate_preview_has_expected_shape() {
 
     let preview = &result.preview;
     assert_eq!(preview.columns.len(), 3, "预览列数应与定义一致");
-    assert!(matches!(&preview.payload, shared::models::QueryPayload::Batches(batches) if batches.len() == 1), "预览应为单批次");
+    assert!(
+        matches!(&preview.payload, shared::models::QueryPayload::Batches(batches) if batches.len() == 1),
+        "预览应为单批次"
+    );
     // 预览取前 10 行（PREVIEW_ROWS），不超过请求行数。
     assert_eq!(preview.total_rows(), 10);
 

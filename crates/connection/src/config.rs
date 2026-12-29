@@ -130,9 +130,10 @@ impl Endpoint {
     /// 挂上（或替换）层清单，并做上面的单向派生。
     pub fn attach_plan(&mut self, plan: crate::layer::LayerPlan) {
         if self.server_name.is_none()
-            && let Some(tls) = plan.tls() {
-                self.server_name = tls.server_name.clone();
-            }
+            && let Some(tls) = plan.tls()
+        {
+            self.server_name = tls.server_name.clone();
+        }
         self.plan = plan;
     }
 
@@ -691,8 +692,11 @@ mod tests {
             crate::layer::ForwardLayer::ssh("bastion", 22),
         ));
         plan.push(crate::layer::Layer::Inject(
-            crate::layer::InjectLayer::new(TlsRequest::new(SslMode::VerifyFull, SslConfig::default()))
-                .with_server_name("db.prod.example.com"),
+            crate::layer::InjectLayer::new(TlsRequest::new(
+                SslMode::VerifyFull,
+                SslConfig::default(),
+            ))
+            .with_server_name("db.prod.example.com"),
         ));
 
         let ep = Endpoint::rewritten_with_plan(
@@ -700,7 +704,11 @@ mod tests {
             "postgres://127.0.0.1:41234/app",
             plan.clone(),
         );
-        assert_eq!(ep.server_name.as_deref(), Some("db.prod.example.com"), "应回填");
+        assert_eq!(
+            ep.server_name.as_deref(),
+            Some("db.prod.example.com"),
+            "应回填"
+        );
         assert_eq!(ep.via(), "ssh:bastion:22 → tls:verify-full");
         assert_eq!(ep.plan, plan);
     }
@@ -710,8 +718,11 @@ mod tests {
         // 反向：rewritten 已按 host 变化算出 db.prod.example.com，层清单不得覆盖它。
         let mut plan = crate::layer::LayerPlan::empty();
         plan.push(crate::layer::Layer::Inject(
-            crate::layer::InjectLayer::new(TlsRequest::new(SslMode::VerifyCa, SslConfig::default()))
-                .with_server_name("attacker.example"),
+            crate::layer::InjectLayer::new(TlsRequest::new(
+                SslMode::VerifyCa,
+                SslConfig::default(),
+            ))
+            .with_server_name("attacker.example"),
         ));
         let ep = Endpoint::rewritten_with_plan(
             "postgres://db.prod.example.com:5432/app",

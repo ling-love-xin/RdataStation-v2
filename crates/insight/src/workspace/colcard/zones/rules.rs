@@ -1,9 +1,9 @@
 //! 列卡「规则」区：规则摘要列表 + 载入按钮 + SQL 查看入口。
 
-use shared::i18n::tr;
 use super::super::*;
 use gpui_kit::assets::IconName as AssetsIconName;
 use gpui_kit::component::IconName;
+use shared::i18n::tr;
 
 impl super::super::super::InsightWorkspacePanel {
     /// 列卡「规则」区：适用该列的规则摘要列表 + 载入按钮 + SQL 查看入口。
@@ -124,7 +124,12 @@ impl super::super::super::InsightWorkspacePanel {
     /// 列规则摘要载入（事件路径：on_click 触发；同步 `with_rules` 无 I/O，
     /// 数十条规则代入毫秒级——不合规范的地方在于它在**宿主 App 上下文**，
     /// 故经后台执行器走一道，与 jobs 同款姿势）。
-    pub(crate) fn ensure_col_rules(&mut self, column: &str, kind: ColumnKind, cx: &mut Context<Self>) {
+    pub(crate) fn ensure_col_rules(
+        &mut self,
+        column: &str,
+        kind: ColumnKind,
+        cx: &mut Context<Self>,
+    ) {
         if self.col_rules.borrow().contains_key(column) {
             return;
         }

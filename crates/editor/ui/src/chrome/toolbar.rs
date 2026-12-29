@@ -83,7 +83,6 @@ pub struct ToolbarSection {
     pub entries: Vec<Entry>,
 }
 
-
 /// 一次渲染用的工具栏快照
 ///
 /// `sections` 即布局的全部段（顺序 / 可见性 / 分组都来自用户排过的那一份）；模式控件由渲染层
@@ -104,12 +103,16 @@ impl ToolbarModel {
 
     /// 摆出来的按钮（顺序 = 段顺序 + 段内顺序）
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
-        self.sections.iter().flat_map(|section| section.entries.iter())
+        self.sections
+            .iter()
+            .flat_map(|section| section.entries.iter())
     }
 
     /// 全部在场项（"不漏命令"与开关态断言按它来）
     pub fn all_entries(&self) -> impl Iterator<Item = &Entry> {
-        self.sections.iter().flat_map(|section| section.entries.iter())
+        self.sections
+            .iter()
+            .flat_map(|section| section.entries.iter())
     }
 
     /// 某一格在哪一段（测试与日志定位用；不在场返回 `None`）

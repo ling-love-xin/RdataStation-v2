@@ -20,6 +20,8 @@ use gpui_kit::{Pixels, px};
 // 选中行的左侧标识条走共用原语 `workbench_shell::tree::active_bar`（不在本 crate 手搓）。
 /// 工具栏行高（26px，与数据导航筛选行同档；对齐原型 30px 行的视觉密度）
 pub use workbench_shell::ui::CONTROL_HEIGHT_SM;
+/// 小状态点直径（0.4375rem = 7px；`style::status_dot` 用，与外壳 / 草稿箱同档）
+pub use workbench_shell::ui::DIALOG_STATUS_DOT_SIZE;
 /// 固定描边（工具栏底部分隔线）
 pub use workbench_shell::ui::HAIRLINE;
 /// 面板头高度（36px）
@@ -27,8 +29,6 @@ pub use workbench_shell::ui::PANEL_HEADER_HEIGHT;
 /// 面板内距（8px）
 pub use workbench_shell::ui::PANEL_PADDING;
 pub use workbench_shell::ui::ROW_HEIGHT;
-/// 小状态点直径（0.4375rem = 7px；`style::status_dot` 用，与外壳 / 草稿箱同档）
-pub use workbench_shell::ui::DIALOG_STATUS_DOT_SIZE;
 
 // ===== 本 crate 自有尺寸 =====
 

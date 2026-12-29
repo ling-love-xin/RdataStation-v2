@@ -94,7 +94,8 @@ fn project_file_root_facts() {
     );
 
     // 事实 4：`USE analytics` 之后未限定名落项目文件——旧 Manager 的写句柄全靠这一条。
-    conn.execute_batch("USE analytics").expect("USE analytics 失败");
+    conn.execute_batch("USE analytics")
+        .expect("USE analytics 失败");
     conn.execute_batch("CREATE TABLE bare_probe AS SELECT 7 AS a")
         .expect("USE 之后建有未限定名的表失败");
     assert_eq!(
@@ -112,7 +113,10 @@ fn project_file_root_facts() {
         "重开后根 catalog 名不变"
     );
     assert_eq!(
-        text(&reopened, "SELECT count(*)::VARCHAR FROM analytics.bare_probe"),
+        text(
+            &reopened,
+            "SELECT count(*)::VARCHAR FROM analytics.bare_probe"
+        ),
         "1",
         "项目文件为根的核心收益：表跟着项目文件活下来"
     );

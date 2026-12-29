@@ -1,7 +1,7 @@
 //! 标签对话框：列表、三态勾选、新建与批量应用。
 
-use shared::i18n::tr;
 use super::*;
+use shared::i18n::tr;
 
 pub fn open_tag_dialog(
     window: &mut Window,

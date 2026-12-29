@@ -78,9 +78,7 @@ pub use global_db::{GlobalDatabaseManager, GlobalPooledConnection, GlobalSqliteP
 pub use global_registry::{get_global_db_manager, install_global_db_manager};
 // 全局数据库路径助手：自 engine `migration::global_init` 下沉，
 // store 各 store 与 engine 启动编排两侧共用（engine 经薄壳重导出保持路径）。
-pub use global_paths::{
-    get_global_data_dir, get_global_db_path, get_secrets_dir, get_system_dir,
-};
+pub use global_paths::{get_global_data_dir, get_global_db_path, get_secrets_dir, get_system_dir};
 pub use metadata_cache::{
     ChunkResult, ConnectionType, FtsSearchResult, IndexEntry, IndexSearchHit, MetadataCacheManager,
     MetadataCacheOps, NameMatchMode, SchemaObjectCounts, TriggerInfo,

@@ -5,7 +5,7 @@ use editor_model::contract::svc::HistoryEntry;
 use editor_model::result::{RichData, RichOutput};
 
 use rds_editor_runtime::history;
-use rds_editor_runtime::output::{pick, pick_with_note, rank, PREFERENCE};
+use rds_editor_runtime::output::{PREFERENCE, pick, pick_with_note, rank};
 
 fn text(mime: &str, body: &str) -> RichOutput {
     RichOutput::new(mime, RichData::Text(body.to_string()))
@@ -19,7 +19,11 @@ fn png() -> RichOutput {
 
 #[test]
 fn html_wins_over_png_and_plain_text() {
-    let outputs = [text("text/plain", "1"), text("text/html", "<b>1</b>"), png()];
+    let outputs = [
+        text("text/plain", "1"),
+        text("text/html", "<b>1</b>"),
+        png(),
+    ];
     let picked = pick(&outputs).expect("应挑出一条");
     assert_eq!(picked.mime(), "text/html");
 }
@@ -36,7 +40,10 @@ fn png_wins_over_plain_text_but_loses_to_svg() {
 #[test]
 fn mime_parameters_do_not_change_the_ranking() {
     assert_eq!(rank("text/html; charset=utf-8"), rank("text/html"));
-    let outputs = [text("text/plain", "x"), text("text/html; charset=utf-8", "<b/>")];
+    let outputs = [
+        text("text/plain", "x"),
+        text("text/html; charset=utf-8", "<b/>"),
+    ];
     assert_eq!(pick(&outputs).unwrap().mime(), "text/html; charset=utf-8");
 }
 
@@ -58,7 +65,10 @@ fn unknown_mime_falls_back_to_a_text_payload_and_says_so() {
     assert!(!native, "不在优先序里就不能宣称原生渲染");
 
     // 全是不认识的二进制 → 挑不出来，调用方显示"无可展示输出"
-    let binary_only = [RichOutput::new("application/x-custom", RichData::Bytes(vec![7]))];
+    let binary_only = [RichOutput::new(
+        "application/x-custom",
+        RichData::Bytes(vec![7]),
+    )];
     assert_eq!(pick(&binary_only), None);
 
     // 优先序里的任意一条都算原生
@@ -87,7 +97,11 @@ fn title_is_the_first_non_empty_line_without_indent() {
 fn title_is_cut_at_a_character_boundary() {
     let long: String = "中".repeat(history::TITLE_CHARS + 5);
     let title = history::title_of(&long);
-    assert_eq!(title.chars().count(), history::TITLE_CHARS + 1, "截断后加一个省略号");
+    assert_eq!(
+        title.chars().count(),
+        history::TITLE_CHARS + 1,
+        "截断后加一个省略号"
+    );
     assert!(title.ends_with('…'));
     assert!(!title.contains('\u{fffd}'), "不许把汉字切坏");
 }
@@ -130,10 +144,14 @@ fn history_is_truncated_at_the_limit_keeping_newest() {
         "最新一条在最前"
     );
     // 上限 0 也不能清空历史（按 1 处理）
-    let kept = history::push(vec![HistoryEntry {
-        title: "t".to_string(),
-        code: "c".to_string(),
-        at_ms: 1,
-    }], history::entry_of("other", 2).unwrap(), 0);
+    let kept = history::push(
+        vec![HistoryEntry {
+            title: "t".to_string(),
+            code: "c".to_string(),
+            at_ms: 1,
+        }],
+        history::entry_of("other", 2).unwrap(),
+        0,
+    );
     assert_eq!(kept.len(), 1);
 }

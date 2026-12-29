@@ -105,7 +105,8 @@ impl ExplainAnalyzer {
 
     /// 跑 `EXPLAIN (FORMAT JSON) <query>`，返回 `explain_value` 列的计划 JSON。
     pub fn explain_json(conn: &Connection, query: &str) -> Result<String, CoreError> {
-        let sql = Self::generate_explain_sql(Self::strip_explain_prefix(query), Some("FORMAT JSON"));
+        let sql =
+            Self::generate_explain_sql(Self::strip_explain_prefix(query), Some("FORMAT JSON"));
         tracing::info!("[ExplainAnalyzer] EXPLAIN SQL: {}", sql);
         let rows = Self::explain_rows(conn, &sql)?;
         let values: Vec<String> = rows.into_iter().map(|(_, value)| value).collect();
@@ -173,7 +174,9 @@ impl ExplainAnalyzer {
             .map(|(_, value)| value)
             .find(|value| !value.trim().is_empty())
             .ok_or_else(|| {
-                CoreError::common(CommonError::General("EXPLAIN (SQL) 没有返回文本".to_string()))
+                CoreError::common(CommonError::General(
+                    "EXPLAIN (SQL) 没有返回文本".to_string(),
+                ))
             })
     }
 
@@ -194,10 +197,7 @@ impl ExplainAnalyzer {
 
         let raw = std::fs::read_to_string(&path).map_err(|e| {
             let _ = std::fs::remove_file(&path);
-            CoreError::common(CommonError::General(format!(
-                "读取剖析文件失败: {}",
-                e
-            )))
+            CoreError::common(CommonError::General(format!("读取剖析文件失败: {}", e)))
         })?;
         // 读完就删：剖析文件是连接级单文件，留着会串到下一次查询
         let _ = std::fs::remove_file(&path);
@@ -230,10 +230,8 @@ impl ExplainAnalyzer {
                             .insert(format!("{namespace}.{key}"), Self::scalar_to_string(field));
                     }
                 } else {
-                    run.values.insert(
-                        namespace.clone(),
-                        Self::scalar_to_string(block),
-                    );
+                    run.values
+                        .insert(namespace.clone(), Self::scalar_to_string(block));
                 }
             }
         }
@@ -299,15 +297,16 @@ impl ExplainAnalyzer {
 
     /// 跑一条语句并把结果抽干（剖析只认**真执行**；不取行就不产生运行期事实）
     fn run_and_drain(conn: &Connection, sql: &str) -> Result<(), CoreError> {
-        let mut stmt = conn.prepare(sql).map_err(|e| {
-            CoreError::common(CommonError::General(format!("准备语句失败: {}", e)))
-        })?;
-        let mut rows = stmt.query([]).map_err(|e| {
-            CoreError::common(CommonError::General(format!("执行语句失败: {}", e)))
-        })?;
-        while rows.next().map_err(|e| {
-            CoreError::common(CommonError::General(format!("读取结果失败: {}", e)))
-        })?.is_some()
+        let mut stmt = conn
+            .prepare(sql)
+            .map_err(|e| CoreError::common(CommonError::General(format!("准备语句失败: {}", e))))?;
+        let mut rows = stmt
+            .query([])
+            .map_err(|e| CoreError::common(CommonError::General(format!("执行语句失败: {}", e))))?;
+        while rows
+            .next()
+            .map_err(|e| CoreError::common(CommonError::General(format!("读取结果失败: {}", e))))?
+            .is_some()
         {}
         Ok(())
     }
@@ -407,9 +406,7 @@ impl ExplainAnalyzer {
                 .and_then(|v| v.as_str())
                 .map(str::to_string),
             timing: value.get("timing").and_then(|v| v.as_f64()),
-            intermediate_rows: value
-                .get("intermediate_rows")
-                .and_then(|v| v.as_u64()),
+            intermediate_rows: value.get("intermediate_rows").and_then(|v| v.as_u64()),
             intermediate_bytes: value
                 .get("intermediate_size_bytes")
                 .and_then(|v| v.as_u64()),
@@ -568,7 +565,8 @@ impl ExplainAnalyzer {
 
     /// 是否包含嵌套循环连接。
     pub fn has_nested_loop_join(plan: &PlanNode) -> bool {
-        Self::find_operator(plan, "NESTED_LOOP_JOIN") || Self::find_operator(plan, "PIECEWISE_MERGE_JOIN")
+        Self::find_operator(plan, "NESTED_LOOP_JOIN")
+            || Self::find_operator(plan, "PIECEWISE_MERGE_JOIN")
     }
 
     fn find_operator(plan: &PlanNode, operator: &str) -> bool {
@@ -841,7 +839,8 @@ mod tests {
         let conn = Connection::open_in_memory().expect("open");
         conn.execute("CREATE TABLE t(a INT, b VARCHAR)", [])
             .expect("create");
-        conn.execute("INSERT INTO t VALUES (1, 'x')", []).expect("insert");
+        conn.execute("INSERT INTO t VALUES (1, 'x')", [])
+            .expect("insert");
 
         let plan =
             ExplainAnalyzer::analyze_query(&conn, "SELECT a FROM t ORDER BY a").expect("分析成功");
@@ -868,7 +867,10 @@ mod tests {
             ExplainAnalyzer::strip_explain_prefix("EXPLAIN (FORMAT JSON) SELECT 1"),
             "SELECT 1"
         );
-        assert_eq!(ExplainAnalyzer::strip_explain_prefix("SELECT 1"), "SELECT 1");
+        assert_eq!(
+            ExplainAnalyzer::strip_explain_prefix("SELECT 1"),
+            "SELECT 1"
+        );
     }
 
     /// 外部源扫描不算「本地全表扫描」：Oracle 表函数不该触发「加索引」提示。
@@ -904,15 +906,19 @@ mod tests {
         )
         .expect("灌数据");
 
-        let set =
-            ExplainAnalyzer::plan_set(&conn, "SELECT a FROM t WHERE a > 0 ORDER BY a").expect("三层");
+        let set = ExplainAnalyzer::plan_set(&conn, "SELECT a FROM t WHERE a > 0 ORDER BY a")
+            .expect("三层");
 
         let physical = set.physical().expect("物理层");
         let optimized = set.tree(PlanLayer::Optimized).expect("优化后");
         let pre = set.tree(PlanLayer::PreOptimized).expect("优化前");
 
         assert_eq!(physical.node_count(), 4, "物理层 4 节点");
-        assert_eq!(optimized.node_count(), 5, "优化后 5 节点（多一层纯 cast 投影）");
+        assert_eq!(
+            optimized.node_count(),
+            5,
+            "优化后 5 节点（多一层纯 cast 投影）"
+        );
         assert_eq!(pre.node_count(), 4, "优化前 4 节点（独立 FILTER）");
 
         // 优化前才有独立 FILTER（优化后已下推进扫描）——按算子名对拍，不猜父子位置
@@ -949,7 +955,8 @@ mod tests {
         }
 
         // RESET 生效：再跑一条裸 EXPLAIN 只回一行
-        let rows = ExplainAnalyzer::explain_rows(&conn, "EXPLAIN SELECT a FROM t").expect("explain");
+        let rows =
+            ExplainAnalyzer::explain_rows(&conn, "EXPLAIN SELECT a FROM t").expect("explain");
         assert_eq!(rows.len(), 1, "explain_output 必须复位，否则会一直回三行");
     }
 
@@ -968,7 +975,10 @@ mod tests {
             "物理层用 Projections：{:?}",
             root.extra_info
         );
-        assert!(root.is_type_adaptation(), "CAST(#0 AS INTEGER) 是纯 cast → 类型适配");
+        assert!(
+            root.is_type_adaptation(),
+            "CAST(#0 AS INTEGER) 是纯 cast → 类型适配"
+        );
 
         let optimized = set.tree(PlanLayer::Optimized).expect("优化后");
         let root = optimized.root.as_ref().expect("根");
@@ -977,7 +987,10 @@ mod tests {
             "逻辑层用 Expressions：{:?}",
             root.extra_info
         );
-        assert!(root.is_type_adaptation(), "Expressions 里的纯 cast 同样要压");
+        assert!(
+            root.is_type_adaptation(),
+            "Expressions 里的纯 cast 同样要压"
+        );
     }
 
     /// 剖析树的包装层要剥：`RESULT_COLLECTOR → EXECUTE → 真计划`
@@ -1053,8 +1066,8 @@ mod tests {
         )
         .expect("建表");
 
-        let run = ExplainAnalyzer::profile_query(&conn, "SELECT a FROM t WHERE a > 500")
-            .expect("剖析");
+        let run =
+            ExplainAnalyzer::profile_query(&conn, "SELECT a FROM t WHERE a > 500").expect("剖析");
 
         assert!(run.parse_error.is_none(), "实际情况：{:?}", run.parse_error);
         assert_eq!(run.statement, "SELECT a FROM t WHERE a > 500");

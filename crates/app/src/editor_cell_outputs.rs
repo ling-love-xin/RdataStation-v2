@@ -193,10 +193,9 @@ impl CellOutputs {
         let Some(index) = Self::index_of(handle) else {
             return false;
         };
-        self.map
-            .retain(|(known_document, known_handle), _| {
-                known_document != document || Self::index_of(known_handle) != Some(index)
-            });
+        self.map.retain(|(known_document, known_handle), _| {
+            known_document != document || Self::index_of(known_handle) != Some(index)
+        });
         // 提交时定下的指纹此刻才有着落（`intend` 在受理之前，见字段注释）
         let fingerprint = self.pending.remove(&(document.clone(), index));
         let in_n = Some(self.take_in_n(document));
@@ -455,9 +454,8 @@ impl CellOutputs {
     /// 走 `mark_stale`（卡片留着、挂徽标），那是另一件事。
     pub fn prune(&mut self, document: &DocumentId, live: &[usize]) -> usize {
         let before = self.map.len();
-        self.map.retain(|_, output| {
-            &output.document != document || live.contains(&output.index)
-        });
+        self.map
+            .retain(|_, output| &output.document != document || live.contains(&output.index));
         self.pending
             .retain(|(known, index), _| known != document || live.contains(index));
         before - self.map.len()
@@ -496,7 +494,11 @@ mod tests {
     fn a_rerun_takes_over_the_same_cell_instead_of_stacking_cards() {
         let mut cells = CellOutputs::new();
         cells.started(&doc(), "cell-1-1");
-        cells.chunk(&doc(), "cell-1-1", &StreamChunk::new(Stream::Stdout, "old\n"));
+        cells.chunk(
+            &doc(),
+            "cell-1-1",
+            &StreamChunk::new(Stream::Stdout, "old\n"),
+        );
         cells.started(&doc(), "cell-1-2");
 
         let cards = cells.cells(&doc());
@@ -512,7 +514,10 @@ mod tests {
         cells.started(&doc(), "cell-0-1");
         cells.chunk(&doc(), "cell-0-1", &StreamChunk::new(Stream::Stdout, "a"));
         cells.chunk(&doc(), "cell-0-1", &StreamChunk::new(Stream::Stderr, "b\n"));
-        assert_eq!(cells.get(&doc(), "cell-0-1").map(|c| c.stream.as_str()), Some("ab\n"));
+        assert_eq!(
+            cells.get(&doc(), "cell-0-1").map(|c| c.stream.as_str()),
+            Some("ab\n")
+        );
 
         // 另一格：跑时没收到块，终态是 Stream → 用终态拼
         cells.finish(&envelope(
@@ -522,7 +527,12 @@ mod tests {
         ));
         let card = cells.get(&doc(), "cell-1-1").expect("补建");
         assert_eq!(card.stream, "done\n");
-        assert_eq!(card.state, CellState::Done { elapsed_ms: Some(12) });
+        assert_eq!(
+            card.state,
+            CellState::Done {
+                elapsed_ms: Some(12)
+            }
+        );
         assert_eq!(card.in_n(), Some(2), "第一格占 In[1]，这一格是 In[2]");
     }
 
@@ -552,8 +562,13 @@ mod tests {
         );
         // 另一份文档自己从 1 数
         cells.finish(
-            &Envelope::new(other.as_str(), "cell-0-1", None, Outcome::Message("ok".into()))
-                .with_meta(editor_model::result::ExecMeta::default()),
+            &Envelope::new(
+                other.as_str(),
+                "cell-0-1",
+                None,
+                Outcome::Message("ok".into()),
+            )
+            .with_meta(editor_model::result::ExecMeta::default()),
         );
         assert_eq!(
             cells.get(&other, "cell-0-1").and_then(CellOutput::in_n),

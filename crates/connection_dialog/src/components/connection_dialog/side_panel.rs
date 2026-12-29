@@ -112,126 +112,128 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
             Toolbar::new("staging-toolbar")
                 .with_size(Size::XSmall)
                 .child(
-            Button::new("staging-collapse")
-                .ghost()
-                .with_size(Size::XSmall)
-                .px_0()
-                .icon(if staging_collapsed {
-                    IconName::ChevronRight
-                } else {
-                    IconName::ChevronDown
-                })
-                .label(tr("暂存列表"))
-                .tooltip(if staging_collapsed {
-                    tr("展开暂存列表")
-                } else {
-                    tr("收起暂存列表")
-                })
-                .on_click({
-                    let state = Rc::clone(&state);
-                    let entity = entity.clone();
-                    let shared = shared.clone();
-                    move |_, _, app| {
-                        state.toggle_section("side-staging");
-                        entity.update(app, |_, cx| cx.notify());
-                        shared.dialog_redraw(app);
-                    }
-                }),
-            )
-            // 弹簧 spacer：折叠按钮 + 标题在左，动作按钮在右（`content` 槽放纯布局元素）。
-            .content(div().flex_1())
-            .content(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                    // 「导入模板」（#5）：读剪贴板 JSON → 校验 → 追加为草稿并选中；
-                    // 密码留空（模板不含凭据），导入后提示补填。
-                    Button::new("staging-import")
+                    Button::new("staging-collapse")
                         .ghost()
-                        .label(tr("导入"))
                         .with_size(Size::XSmall)
-                        .tooltip(tr("从剪贴板导入模板 JSON（追加为草稿，密码请补填）"))
+                        .px_0()
+                        .icon(if staging_collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .label(tr("暂存列表"))
+                        .tooltip(if staging_collapsed {
+                            tr("展开暂存列表")
+                        } else {
+                            tr("收起暂存列表")
+                        })
                         .on_click({
                             let state = Rc::clone(&state);
                             let entity = entity.clone();
-                            move |_, window, app| {
-                                let text = app
-                                    .read_from_clipboard()
-                                    .and_then(|item| item.text().map(|s| s.to_string()))
-                                    .unwrap_or_default();
-                                match state.templates_import(&text, window, app) {
-                                    Ok(count) => set_result(
-                                        &state.result,
-                                        ResultLevel::Success,
-                                        format!("已导入 {count} 条草稿（密码请补填）"),
-                                    ),
-                                    Err(e) => set_result(
-                                        &state.result,
-                                        ResultLevel::Error,
-                                        format!("导入失败：{e}"),
-                                    ),
-                                }
-                                entity.update(app, |_, cx| cx.notify());
-                            }
-                        }),
-                )
-                .child(
-                    // 「导出模板」（#5）：未保存且非空的草稿 → 模板 JSON → 剪贴板；
-                    // 结果行提示条数。密码不入模板（见 `templates_export` 的过滤规则）。
-                    Button::new("staging-export")
-                        .ghost()
-                        .label(tr("导出"))
-                        .with_size(Size::XSmall)
-                        .tooltip(tr("导出未保存草稿为模板 JSON（写入剪贴板）"))
-                        .on_click({
-                            let state = Rc::clone(&state);
-                            let entity = entity.clone();
-                            move |_, _, app| {
-                                let count = state.templates_export_count();
-                                let json = state.templates_export();
-                                app.write_to_clipboard(gpui_kit::ClipboardItem::new_string(json));
-                                let level = if count > 0 {
-                                    ResultLevel::Success
-                                } else {
-                                    ResultLevel::Info
-                                };
-                                set_result(
-                                    &state.result,
-                                    level,
-                                    if count > 0 {
-                                        format!("已导出 {count} 条草稿为模板（剪贴板）")
-                                    } else {
-                                        "暂存区没有未保存的草稿可导出".to_string()
-                                    },
-                                );
-                                entity.update(app, |_, cx| cx.notify());
-                            }
-                        }),
-                )
-                .child(
-                    // 「添加草稿」：真按钮（hover / 焦点 / 键盘激活 / tooltip），
-                    // 不再是一个可点的文本 div。
-                    Button::new("staging-add")
-                        .ghost()
-                        .icon(IconName::Plus)
-                        .label(tr("添加"))
-                        .with_size(Size::XSmall)
-                        .tooltip(tr("新增一条空草稿（连续配置多个连接）"))
-                        .on_click({
-                            let state = Rc::clone(&state);
                             let shared = shared.clone();
-                            let entity = entity.clone();
-                            move |_, window, app| {
-                                state.staging_add(window, app);
-                                shared.dialog_redraw(app);
+                            move |_, _, app| {
+                                state.toggle_section("side-staging");
                                 entity.update(app, |_, cx| cx.notify());
+                                shared.dialog_redraw(app);
                             }
                         }),
+                )
+                // 弹簧 spacer：折叠按钮 + 标题在左，动作按钮在右（`content` 槽放纯布局元素）。
+                .content(div().flex_1())
+                .content(
+                    div()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            // 「导入模板」（#5）：读剪贴板 JSON → 校验 → 追加为草稿并选中；
+                            // 密码留空（模板不含凭据），导入后提示补填。
+                            Button::new("staging-import")
+                                .ghost()
+                                .label(tr("导入"))
+                                .with_size(Size::XSmall)
+                                .tooltip(tr("从剪贴板导入模板 JSON（追加为草稿，密码请补填）"))
+                                .on_click({
+                                    let state = Rc::clone(&state);
+                                    let entity = entity.clone();
+                                    move |_, window, app| {
+                                        let text = app
+                                            .read_from_clipboard()
+                                            .and_then(|item| item.text().map(|s| s.to_string()))
+                                            .unwrap_or_default();
+                                        match state.templates_import(&text, window, app) {
+                                            Ok(count) => set_result(
+                                                &state.result,
+                                                ResultLevel::Success,
+                                                format!("已导入 {count} 条草稿（密码请补填）"),
+                                            ),
+                                            Err(e) => set_result(
+                                                &state.result,
+                                                ResultLevel::Error,
+                                                format!("导入失败：{e}"),
+                                            ),
+                                        }
+                                        entity.update(app, |_, cx| cx.notify());
+                                    }
+                                }),
+                        )
+                        .child(
+                            // 「导出模板」（#5）：未保存且非空的草稿 → 模板 JSON → 剪贴板；
+                            // 结果行提示条数。密码不入模板（见 `templates_export` 的过滤规则）。
+                            Button::new("staging-export")
+                                .ghost()
+                                .label(tr("导出"))
+                                .with_size(Size::XSmall)
+                                .tooltip(tr("导出未保存草稿为模板 JSON（写入剪贴板）"))
+                                .on_click({
+                                    let state = Rc::clone(&state);
+                                    let entity = entity.clone();
+                                    move |_, _, app| {
+                                        let count = state.templates_export_count();
+                                        let json = state.templates_export();
+                                        app.write_to_clipboard(
+                                            gpui_kit::ClipboardItem::new_string(json),
+                                        );
+                                        let level = if count > 0 {
+                                            ResultLevel::Success
+                                        } else {
+                                            ResultLevel::Info
+                                        };
+                                        set_result(
+                                            &state.result,
+                                            level,
+                                            if count > 0 {
+                                                format!("已导出 {count} 条草稿为模板（剪贴板）")
+                                            } else {
+                                                "暂存区没有未保存的草稿可导出".to_string()
+                                            },
+                                        );
+                                        entity.update(app, |_, cx| cx.notify());
+                                    }
+                                }),
+                        )
+                        .child(
+                            // 「添加草稿」：真按钮（hover / 焦点 / 键盘激活 / tooltip），
+                            // 不再是一个可点的文本 div。
+                            Button::new("staging-add")
+                                .ghost()
+                                .icon(IconName::Plus)
+                                .label(tr("添加"))
+                                .with_size(Size::XSmall)
+                                .tooltip(tr("新增一条空草稿（连续配置多个连接）"))
+                                .on_click({
+                                    let state = Rc::clone(&state);
+                                    let shared = shared.clone();
+                                    let entity = entity.clone();
+                                    move |_, window, app| {
+                                        state.staging_add(window, app);
+                                        shared.dialog_redraw(app);
+                                        entity.update(app, |_, cx| cx.notify());
+                                    }
+                                }),
+                        ),
                 ),
-            ),
-    );
+        );
 
     // ---- 区域二：数据源类型树的正文（吃剩余高度；`List` 自带虚拟滚动与空态）----
     let types_body = div()
@@ -248,7 +250,9 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .when_some(type_list, |d, list| d.child(List::new(list).flex_1().min_h_0())),
+                .when_some(type_list, |d, list| {
+                    d.child(List::new(list).flex_1().min_h_0())
+                }),
         );
 
     let types_header = div()
@@ -260,73 +264,73 @@ pub(crate) fn side_panel_ui<H: 'static>(p: SidePanel<'_, H>) -> impl IntoElement
             Toolbar::new("types-toolbar")
                 .with_size(Size::XSmall)
                 .child(
-            Button::new("types-collapse")
-                .ghost()
-                .with_size(Size::XSmall)
-                .px_0()
-                .icon(if types_collapsed {
-                    IconName::ChevronRight
-                } else {
-                    IconName::ChevronDown
-                })
-                .label(tr("数据源类型"))
-                .tooltip(if types_collapsed {
-                    tr("展开数据源类型")
-                } else {
-                    tr("收起数据源类型")
-                })
-                .on_click({
-                    let state = Rc::clone(&state);
-                    let entity = entity.clone();
-                    let shared = shared.clone();
-                    move |_, _, app| {
-                        state.toggle_section("side-types");
-                        entity.update(app, |_, cx| cx.notify());
-                        shared.dialog_redraw(app);
-                    }
-                }),
-            )
-            .content(div().flex_1())
-            .content(
-            // 块头动作的观测锚点随状态换 id：无缺口 = 新增驱动，有缺口 = 安装驱动。
-            // （`Button` 是 RenderOnce，kit 观测不到，只能包一层带 id 的 div。）
-            div()
-                .id(if driverless_count > 0 {
-                    "install-driver-entry"
-                } else {
-                    "add-driver-entry"
-                })
-                .test_support()
-                .h_flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    Button::new("add-driver")
+                    Button::new("types-collapse")
                         .ghost()
                         .with_size(Size::XSmall)
-                        .icon(IconName::Plus)
-                        .label(add_driver_label)
-                        .tooltip(add_driver_tooltip)
+                        .px_0()
+                        .icon(if types_collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .label(tr("数据源类型"))
+                        .tooltip(if types_collapsed {
+                            tr("展开数据源类型")
+                        } else {
+                            tr("收起数据源类型")
+                        })
                         .on_click({
-                            let shared = shared.clone();
-                            let result = result.clone();
+                            let state = Rc::clone(&state);
                             let entity = entity.clone();
-                            move |_, window, app| {
-                                if shared.show_plugin_manager(window, app) {
-                                    return;
-                                }
-                                // 宿主没挂上回调时别让按钮“点了没反应”。
-                                set_result(
-                                    &result,
-                                    ResultLevel::Warning,
-                                    tr("插件管理页没挂上，暂时无法从这里安装驱动"),
-                                );
+                            let shared = shared.clone();
+                            move |_, _, app| {
+                                state.toggle_section("side-types");
                                 entity.update(app, |_, cx| cx.notify());
+                                shared.dialog_redraw(app);
                             }
                         }),
+                )
+                .content(div().flex_1())
+                .content(
+                    // 块头动作的观测锚点随状态换 id：无缺口 = 新增驱动，有缺口 = 安装驱动。
+                    // （`Button` 是 RenderOnce，kit 观测不到，只能包一层带 id 的 div。）
+                    div()
+                        .id(if driverless_count > 0 {
+                            "install-driver-entry"
+                        } else {
+                            "add-driver-entry"
+                        })
+                        .test_support()
+                        .h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("add-driver")
+                                .ghost()
+                                .with_size(Size::XSmall)
+                                .icon(IconName::Plus)
+                                .label(add_driver_label)
+                                .tooltip(add_driver_tooltip)
+                                .on_click({
+                                    let shared = shared.clone();
+                                    let result = result.clone();
+                                    let entity = entity.clone();
+                                    move |_, window, app| {
+                                        if shared.show_plugin_manager(window, app) {
+                                            return;
+                                        }
+                                        // 宿主没挂上回调时别让按钮“点了没反应”。
+                                        set_result(
+                                            &result,
+                                            ResultLevel::Warning,
+                                            tr("插件管理页没挂上，暂时无法从这里安装驱动"),
+                                        );
+                                        entity.update(app, |_, cx| cx.notify());
+                                    }
+                                }),
+                        ),
                 ),
-            ),
-    );
+        );
 
     // 区域容器：块头自己一条底色、正文一条次底色，两段上下紧贴——边界只靠底色，
     // 不画描边、不留外距、也不加圆角（圆角会把通栏底色的直边切掉）。

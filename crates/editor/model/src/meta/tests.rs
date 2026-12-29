@@ -133,12 +133,21 @@ fn ambiguous_lists_candidates_sorted() {
 
 #[test]
 fn anchor_is_trim_normalized_and_stable() {
-    assert_eq!(resolve::anchor_of("  select 1  "), resolve::anchor_of("select 1"));
+    assert_eq!(
+        resolve::anchor_of("  select 1  "),
+        resolve::anchor_of("select 1")
+    );
     assert_eq!(resolve::anchor_of(""), "");
     assert_eq!(resolve::anchor_of("   "), "");
-    assert_ne!(resolve::anchor_of("select 1"), resolve::anchor_of("select 2"));
+    assert_ne!(
+        resolve::anchor_of("select 1"),
+        resolve::anchor_of("select 2")
+    );
     // 同一文本重复求值必须一致（不含随机种子）
-    assert_eq!(resolve::anchor_of("select 1"), resolve::anchor_of("select 1"));
+    assert_eq!(
+        resolve::anchor_of("select 1"),
+        resolve::anchor_of("select 1")
+    );
 }
 
 #[test]
@@ -173,7 +182,14 @@ fn bookmarks_keep_drift_or_lost() {
 
 #[test]
 fn drifted_bookmark_finds_nearest_line() {
-    let lines = ["// new", "// new", "fn a() {", "    run();", "}", "    run();"];
+    let lines = [
+        "// new",
+        "// new",
+        "fn a() {",
+        "    run();",
+        "}",
+        "    run();",
+    ];
     let drift = Bookmark {
         line: 1,
         label: "run".to_string(),
@@ -328,8 +344,5 @@ fn declarations_must_sit_within_the_head_budget() {
     }
     text.push('\n');
     text.push_str("-- @rds:connection=ok\n");
-    assert_eq!(
-        declaration::parse(&text).connection.as_deref(),
-        Some("ok")
-    );
+    assert_eq!(declaration::parse(&text).connection.as_deref(), Some("ok"));
 }

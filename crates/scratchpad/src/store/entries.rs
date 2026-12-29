@@ -7,14 +7,11 @@ use std::path::Path;
 use chrono::Utc;
 use tokio::fs;
 
-use crate::models::{
-    ScratchpadEntry, ScratchpadEntryKind,
-};
+use crate::models::{ScratchpadEntry, ScratchpadEntryKind};
 use shared::error::{CoreError, StorageError};
 
-
-use super::*;
 use super::path_ops::*;
+use super::*;
 
 impl ScratchpadStore {
     pub async fn create_entry(
@@ -511,7 +508,8 @@ impl ScratchpadStore {
             .parent()
             .map(|parent_dir| parent_dir == dest_parent_path.as_path())
             .unwrap_or(false);
-        if is_dir && (dest_parent_path == source_path || dest_parent_path.starts_with(&source_path)) {
+        if is_dir && (dest_parent_path == source_path || dest_parent_path.starts_with(&source_path))
+        {
             return Err(CoreError::storage(StorageError::io(
                 relative_path.to_string(),
                 "copy",

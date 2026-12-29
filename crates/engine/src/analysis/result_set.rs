@@ -136,12 +136,9 @@ pub fn create_from_sql_named(
         SessionHandle::None => Err(invalid(
             "分析档没有 DuckDB 会话：结果无处落表（句柄拿错了）".to_string(),
         )),
-        SessionHandle::Instance { session, .. } => {
-            session.run_into_temp_table_named(sql, name)
-        }
+        SessionHandle::Instance { session, .. } => session.run_into_temp_table_named(sql, name),
     }
 }
-
 
 ///
 /// 与 [`materialize_rows`] 的分工：那条把每格转成文本（列类型由 `infer_type` 猜，数值列常落
@@ -261,7 +258,9 @@ pub fn materialize_cells(
     }
 
     // 列宽以列名清单为准；行比列宽时（模型层已校验，这里只防切片 panic）按最宽那行补齐
-    let width = columns.len().max(rows.iter().map(Vec::len).max().unwrap_or(0));
+    let width = columns
+        .len()
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0));
     let families: Vec<Family> = (0..width).map(|column| family_of(rows, column)).collect();
     let fields: Vec<Field> = (0..width)
         .map(|column| {
@@ -363,7 +362,8 @@ pub fn materialize_cells_named(
 }
 
 /// 单条 `rowid IN (…)` 的批量上限：500 个 id 已覆盖一页可见窗口，SQL 文本也短
-const ROWS_AT_BATCH: usize = 500;/// 结果集落表阈值（96 MiB）：取数收尾时按 **Arrow 载荷** 估算字节，超过就落本地表（K5）
+const ROWS_AT_BATCH: usize = 500;
+/// 结果集落表阈值（96 MiB）：取数收尾时按 **Arrow 载荷** 估算字节，超过就落本地表（K5）
 ///
 /// 与面板侧 `RowSource::SPILL_THRESHOLD_BYTES` 是**同一个数**（那边按 typed 行估算，
 /// 这边按 Arrow 载荷估算；两处都只判定"要不要落表"，落表本身收敛到一条原语）。
@@ -404,9 +404,8 @@ impl ResultSpill {
         let mut conn = duckdb
             .lock()
             .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
-        let table = DuckDbService::create_temp_table_shell(
-            &mut conn, columns, types, description, owner,
-        )?;
+        let table =
+            DuckDbService::create_temp_table_shell(&mut conn, columns, types, description, owner)?;
         let target = crate::duckdb::temp_table::qualified(&table);
         Ok(Self {
             table,
@@ -511,7 +510,11 @@ impl ResultSpill {
     }
 
     /// 按行号窗口取 `len` 行（`start` 越过末尾就返回空，不报错）
-    pub fn window(&self, start: usize, len: usize) -> Result<Vec<Vec<serde_json::Value>>, CoreError> {
+    pub fn window(
+        &self,
+        start: usize,
+        len: usize,
+    ) -> Result<Vec<Vec<serde_json::Value>>, CoreError> {
         if len == 0 {
             return Ok(Vec::new());
         }
@@ -700,11 +703,7 @@ impl ResultSpill {
     ///
     /// 与内存筛选同口径：两边 `lower` 后做子串包含（非 ASCII 走 Unicode 小写），
     /// `%` / `_` / `\` 按字面匹配（不当通配符）。
-    pub fn row_ids_matching(
-        &self,
-        column: usize,
-        needle: &str,
-    ) -> Result<Vec<usize>, CoreError> {
+    pub fn row_ids_matching(&self, column: usize, needle: &str) -> Result<Vec<usize>, CoreError> {
         let name = self.column_name(column)?;
         let sql = format!(
             "SELECT rowid FROM {} WHERE lower(CAST({} AS VARCHAR)) LIKE ? ESCAPE '\\' ORDER BY rowid",
@@ -717,16 +716,22 @@ impl ResultSpill {
         let conn = duckdb
             .lock()
             .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
-        let mut stmt = conn.prepare(&sql).map_err(|e| {
-            invalid(format!("筛选准备失败: {e}"))
-        })?;
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| invalid(format!("筛选准备失败: {e}")))?;
         let params: [&dyn duckdb::types::ToSql; 1] = [&pattern];
         let mut rows = stmt
             .query(&params[..])
             .map_err(|e| invalid(format!("筛选执行失败: {e}")))?;
         let mut ids = Vec::new();
-        while let Some(row) = rows.next().map_err(|e| invalid(format!("筛选取行失败: {e}")))? {
-            ids.push(row.get::<_, i64>(0).map_err(|e| invalid(format!("rowid 读取失败: {e}")))? as usize);
+        while let Some(row) = rows
+            .next()
+            .map_err(|e| invalid(format!("筛选取行失败: {e}")))?
+        {
+            ids.push(
+                row.get::<_, i64>(0)
+                    .map_err(|e| invalid(format!("rowid 读取失败: {e}")))? as usize,
+            );
         }
         Ok(ids)
     }
@@ -734,11 +739,7 @@ impl ResultSpill {
     /// **落表模式的列去重取值**：按首次出现顺序（`min(rowid)`），最多 `limit` 个。
     ///
     /// 与内存口径一致：值按复制口径文本（`CellValue::as_text`，NULL 落空串）去重。
-    pub fn distinct_values(
-        &self,
-        column: usize,
-        limit: usize,
-    ) -> Result<Vec<String>, CoreError> {
+    pub fn distinct_values(&self, column: usize, limit: usize) -> Result<Vec<String>, CoreError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -762,10 +763,12 @@ impl ResultSpill {
     }
 
     fn column_name(&self, column: usize) -> Result<&str, CoreError> {
-        self.columns
-            .get(column)
-            .map(String::as_str)
-            .ok_or_else(|| invalid(format!("列号 {column} 越界（共 {} 列）", self.columns.len())))
+        self.columns.get(column).map(String::as_str).ok_or_else(|| {
+            invalid(format!(
+                "列号 {column} 越界（共 {} 列）",
+                self.columns.len()
+            ))
+        })
     }
 
     fn row_ids_of(&self, sql: &str) -> Result<Vec<usize>, CoreError> {
@@ -819,8 +822,6 @@ fn escape_like(value: &str) -> String {
     escaped
 }
 
-
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -828,10 +829,10 @@ mod tests {
     use crate::services::duckdb_service::DuckDbService;
 
     use super::{
-        list_insight_samples, list_result_sets, materialize_rows, open_for_result_set, ResultSpill,
+        ResultSpill, list_insight_samples, list_result_sets, materialize_rows, open_for_result_set,
     };
-    use crate::duckdb::temp_table::TempTableSource;
     use crate::duckdb::DuckDBManager;
+    use crate::duckdb::temp_table::TempTableSource;
 
     /// 落表原语：增量追加、`rowid` 窗口读、NULL 保真、定向回收。
     #[test]
@@ -845,7 +846,11 @@ mod tests {
             .map(|ty| (*ty).to_string())
             .collect();
         let spill = ResultSpill::create(&columns, &types, "spill", "test").expect("建落表");
-        assert!(!spill.table().starts_with("tmp_"), "结果集去前缀: {}", spill.table());
+        assert!(
+            !spill.table().starts_with("tmp_"),
+            "结果集去前缀: {}",
+            spill.table()
+        );
         assert_eq!(spill.row_count().expect("空表计数"), 0);
 
         spill
@@ -867,11 +872,17 @@ mod tests {
         let tail = spill.window(2, 2).expect("末页");
         assert_eq!(tail.len(), 1);
         assert_eq!(tail[0][0], json!(3));
-        assert!(spill.window(10, 5).expect("越界窗口").is_empty(), "越过末尾 = 空");
+        assert!(
+            spill.window(10, 5).expect("越界窗口").is_empty(),
+            "越过末尾 = 空"
+        );
 
         spill.drop_table().expect("回收");
         assert!(
-            !list_result_sets().expect("列表").iter().any(|name| name.contains("spill")),
+            !list_result_sets()
+                .expect("列表")
+                .iter()
+                .any(|name| name.contains("spill")),
             "回收后不该还在结果集列表里"
         );
     }
@@ -898,8 +909,14 @@ mod tests {
 
         let rows = spill.rows_at_typed(&[2, 0, 9]).expect("按 id 取行");
         assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].as_ref().map(|r| r[1].as_text()), Some("50%".to_string()));
-        assert_eq!(rows[1].as_ref().map(|r| r[1].as_text()), Some("Alpha".to_string()));
+        assert_eq!(
+            rows[0].as_ref().map(|r| r[1].as_text()),
+            Some("50%".to_string())
+        );
+        assert_eq!(
+            rows[1].as_ref().map(|r| r[1].as_text()),
+            Some("Alpha".to_string())
+        );
         assert!(rows[2].is_none(), "越界 id 必须是 None，不能补错行");
 
         // 升序 rowid 列表原样访问：与 window_typed 的内容一致
@@ -945,7 +962,10 @@ mod tests {
         );
 
         // 筛选大小写不敏感；`%` 是字面，不当通配符
-        assert_eq!(spill.row_ids_matching(1, "alpha").expect("筛 alpha"), vec![0, 4]);
+        assert_eq!(
+            spill.row_ids_matching(1, "alpha").expect("筛 alpha"),
+            vec![0, 4]
+        );
         assert_eq!(spill.row_ids_matching(1, "50%").expect("筛 50%"), vec![2]);
         assert!(spill.row_ids_matching(1, "zzz").expect("无命中").is_empty());
 
@@ -1000,11 +1020,7 @@ mod tests {
             panic!("NaN 必须是 Float，实际 {:?}", rows[0][0]);
         };
         assert!(value.is_nan(), "NaN 要保留，不能落 NULL");
-        assert_eq!(
-            rows[0][2],
-            cell::CellValue::Null,
-            "SQL NULL 才是 Null"
-        );
+        assert_eq!(rows[0][2], cell::CellValue::Null, "SQL NULL 才是 Null");
     }
 
     #[test]
@@ -1052,15 +1068,13 @@ mod tests {
     #[test]
     fn a_query_temp_table_shows_up_in_the_list() {
         let handle = open_for_result_set("结果集").expect("拿句柄");
-        let table = crate::duckdb::generate_unique_name(crate::duckdb::TempTableSource::Query, "rs");
+        let table =
+            crate::duckdb::generate_unique_name(crate::duckdb::TempTableSource::Query, "rs");
         handle
             .run(&format!("CREATE TABLE {table} AS SELECT 1 AS a"))
             .expect("建结果集表");
         // 去前缀档按登记表 owner 归并：测试直建的表要先登记到进程面
-        DuckDBManager::register_temp_table(
-            &table,
-            TempTableSource::Query.default_owner(),
-        );
+        DuckDBManager::register_temp_table(&table, TempTableSource::Query.default_owner());
         let listed = list_result_sets().expect("列表");
         assert!(listed.contains(&table), "列表应含 {table}，实际 {listed:?}");
         // 收尾：别把表留给别的用例（单例是进程级的）
@@ -1076,17 +1090,15 @@ mod tests {
         let handle = open_for_result_set("洞察产物").expect("拿句柄");
         let sample =
             crate::duckdb::generate_unique_name(crate::duckdb::TempTableSource::Insight, "样本");
-        let query = crate::duckdb::generate_unique_name(crate::duckdb::TempTableSource::Query, "rs");
+        let query =
+            crate::duckdb::generate_unique_name(crate::duckdb::TempTableSource::Query, "rs");
         handle
             .run(&format!("CREATE TABLE {sample} AS SELECT 1 AS a"))
             .expect("建样本表");
         handle
             .run(&format!("CREATE TABLE {query} AS SELECT 2 AS b"))
             .expect("建结果集表");
-        DuckDBManager::register_temp_table(
-            &query,
-            TempTableSource::Query.default_owner(),
-        );
+        DuckDBManager::register_temp_table(&query, TempTableSource::Query.default_owner());
 
         let samples = list_insight_samples().expect("样本列表");
         assert!(samples.contains(&sample), "样本列表应含 {sample}");

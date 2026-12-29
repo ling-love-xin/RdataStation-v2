@@ -62,7 +62,10 @@ impl TranslatePanelState {
 
     /// 预览全文（按段顺序拼回去；这就是确认后写回正文的那份文本）
     pub fn text(&self) -> String {
-        self.blocks.iter().map(|block| block.text.as_str()).collect()
+        self.blocks
+            .iter()
+            .map(|block| block.text.as_str())
+            .collect()
     }
 
     /// 有没有内容可预览
@@ -103,7 +106,10 @@ mod tests {
         let mut state = TranslatePanelState::new("MySQL", "Postgres");
         state.transpiled = 2;
         state.kept_verbatim = 1;
-        assert_eq!(state.summary(), "MySQL → Postgres：2 条已转译，1 条原样保留");
+        assert_eq!(
+            state.summary(),
+            "MySQL → Postgres：2 条已转译，1 条原样保留"
+        );
     }
 
     #[test]

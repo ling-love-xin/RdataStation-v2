@@ -22,8 +22,8 @@
 use std::sync::mpsc;
 
 use editor_model::contract::ContractError;
-use editor_model::result::{CellValue, Column, SpillRef, TableData};
 use editor_model::contract::exec::FetchDirective;
+use editor_model::result::{CellValue, Column, SpillRef, TableData};
 use editor_services::sql::executor::{QueryOutcome, SqlGateway};
 use engine::services::sql_service::{SqlExecuteOptions, SqlExecuteResult, SqlService};
 use shared::models::{QueryPayload, QueryResult, Value};
@@ -79,7 +79,9 @@ impl WorkbenchSqlGateway {
                     TxStep::Begin => service.begin_session_transaction(Some(conn), &owner).await,
                     TxStep::Commit => service.commit_session_transaction(Some(conn), &owner).await,
                     TxStep::Rollback => {
-                        service.rollback_session_transaction(Some(conn), &owner).await
+                        service
+                            .rollback_session_transaction(Some(conn), &owner)
+                            .await
                     }
                 }
             };
@@ -95,7 +97,8 @@ impl WorkbenchSqlGateway {
 
 impl SqlGateway for WorkbenchSqlGateway {
     fn query(&self, conn_id: &str, sql: &str) -> Result<TableData, ContractError> {
-        self.query_with_meta(conn_id, sql).map(|executed| executed.table)
+        self.query_with_meta(conn_id, sql)
+            .map(|executed| executed.table)
     }
 
     /// 带**取数指令**的一次执行（刀 1b）：`after_row` / `all` 直通引擎
@@ -136,8 +139,15 @@ impl SqlGateway for WorkbenchSqlGateway {
         let code = sql.to_string();
         // `spawn` 而不是 `block_on`：调用线程可能已经在别的 runtime 里
         self.runtime.spawn(async move {
-            let outcome =
-                run_engine(conn, code, FetchDirective::default(), String::new(), None, None).await;
+            let outcome = run_engine(
+                conn,
+                code,
+                FetchDirective::default(),
+                String::new(),
+                None,
+                None,
+            )
+            .await;
             let _ = sender.send(outcome);
         });
         receiver
@@ -410,7 +420,9 @@ fn cell_to_value(cell: CellValue) -> Value {
         CellValue::Float(value) => Value::Float(value),
         CellValue::Bool(value) => Value::Bool(value),
         CellValue::Text(value) => Value::Text(value),
-        CellValue::Bytes(blob) => Value::Bytes(blob.inline().map(<[u8]>::to_vec).unwrap_or_default()),
+        CellValue::Bytes(blob) => {
+            Value::Bytes(blob.inline().map(<[u8]>::to_vec).unwrap_or_default())
+        }
     }
 }
 
@@ -430,8 +442,7 @@ pub fn table(result: QueryResult, truncated: bool) -> Result<TableData, Contract
         .into_iter()
         .map(|row| row.into_iter().map(cell).collect())
         .collect();
-    TableData::new(columns, rows, truncated)
-        .map_err(|shape| ContractError::new(shape.to_string()))
+    TableData::new(columns, rows, truncated).map_err(|shape| ContractError::new(shape.to_string()))
 }
 
 /// 一个引擎值 → 一个网格值（NULL 与空串必须分得开）

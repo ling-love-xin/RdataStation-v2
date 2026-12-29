@@ -273,7 +273,12 @@ impl Wizard {
             if root.is_empty() {
                 continue;
             }
-            if !self.draft.roots.iter().any(|known| known.eq_ignore_ascii_case(&root)) {
+            if !self
+                .draft
+                .roots
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(&root))
+            {
                 self.draft.roots.push(root);
             }
         }
@@ -513,7 +518,8 @@ impl Wizard {
             .filter(|path| !keep.iter().any(|kept| kept == path))
             .collect();
         group.units.retain_mut(|unit| {
-            unit.files.retain(|path| keep.iter().any(|kept| kept == path));
+            unit.files
+                .retain(|path| keep.iter().any(|kept| kept == path));
             !unit.files.is_empty()
         });
         if group.selected_count() == 0 && group.shape == Shape::Units {
@@ -771,7 +777,10 @@ impl Wizard {
 
     /// 扫描到、且真有文件的组（非数据组也列出来：读不读由开关决定，行要给用户看见）。
     pub fn visible_groups(&self) -> impl Iterator<Item = &GroupDraft> {
-        self.draft.groups.iter().filter(|group| !group.files.is_empty())
+        self.draft
+            .groups
+            .iter()
+            .filter(|group| !group.files.is_empty())
     }
 
     /// 估算：会产出的对象数。
@@ -801,7 +810,11 @@ impl Wizard {
 
     /// 扫到的文件总数（"合计 69 个文件"）。
     pub fn scanned_files(&self) -> usize {
-        self.draft.groups.iter().map(|group| group.files.len()).sum()
+        self.draft
+            .groups
+            .iter()
+            .map(|group| group.files.len())
+            .sum()
     }
 
     /// 真会读的文件数（"已选 61"）。
@@ -928,10 +941,7 @@ impl Wizard {
         endpoint: String,
         default_alias: String,
     ) -> bool {
-        let same = self
-            .db
-            .as_ref()
-            .is_some_and(|db| db.conn_id == conn_id);
+        let same = self.db.as_ref().is_some_and(|db| db.conn_id == conn_id);
         if same {
             return false;
         }
@@ -1123,7 +1133,9 @@ impl Wizard {
 
     /// 编排弹窗对应的组（弹窗开着却没组 → `None`，界面按关闭处理）。
     pub fn compose_group(&self) -> Option<&GroupDraft> {
-        self.compose.as_ref().and_then(|compose| self.draft.group(compose.kind))
+        self.compose
+            .as_ref()
+            .and_then(|compose| self.draft.group(compose.kind))
     }
 
     pub fn compose_group_mut(&mut self) -> Option<&mut GroupDraft> {
@@ -1175,7 +1187,11 @@ impl Wizard {
         if let Some(unit) = group.units.get_mut(index) {
             unit.files.retain(|file| file != path);
         }
-        if group.units.get(index).is_some_and(|unit| unit.files.is_empty()) {
+        if group
+            .units
+            .get(index)
+            .is_some_and(|unit| unit.files.is_empty())
+        {
             group.units.remove(index);
         }
         self.compose_fix_tab();
@@ -1234,7 +1250,10 @@ impl Wizard {
         if group.units.iter().any(|unit| unit.name == name) {
             return Err("名字重复了，换一个");
         }
-        group.units.push(Unit { name, files: compose.picked.clone() });
+        group.units.push(Unit {
+            name,
+            files: compose.picked.clone(),
+        });
         let index = group.units.len() - 1;
         if let Some(compose) = self.compose.as_mut() {
             compose.picked.clear();
@@ -1329,21 +1348,33 @@ mod tests {
     };
 
     fn file(path: &str, size: u64) -> SourceFile {
-        SourceFile { path: path.to_string(), size }
+        SourceFile {
+            path: path.to_string(),
+            size,
+        }
     }
 
     fn scanned(csv: usize, parquet: usize) -> ScanReport {
         let mut groups = vec![GroupDraft::new(
             GroupKind::Csv,
-            (0..csv).map(|i| file(&format!("D:/data/{i}.csv"), 10)).collect(),
+            (0..csv)
+                .map(|i| file(&format!("D:/data/{i}.csv"), 10))
+                .collect(),
         )];
         if parquet > 0 {
             groups.push(GroupDraft::new(
                 GroupKind::Parquet,
-                (0..parquet).map(|i| file(&format!("D:/data/{i}.parquet"), 20)).collect(),
+                (0..parquet)
+                    .map(|i| file(&format!("D:/data/{i}.parquet"), 20))
+                    .collect(),
             ));
         }
-        ScanReport { groups, skipped: Vec::new(), issues: Vec::new(), excel_ready: true }
+        ScanReport {
+            groups,
+            skipped: Vec::new(),
+            issues: Vec::new(),
+            excel_ready: true,
+        }
     }
 
     #[test]
@@ -1369,7 +1400,10 @@ mod tests {
         assert!(wizard.can_advance("销售", ""));
         assert!(wizard.advance("销售", ""));
         assert_eq!(wizard.step, Step::Mapping, "文件源先去映射设计器");
-        assert_eq!(wizard.draft.schema, "src", "中文名不硬翻，落 src_ 的基名兜底");
+        assert_eq!(
+            wizard.draft.schema, "src",
+            "中文名不硬翻，落 src_ 的基名兜底"
+        );
         assert!(!wizard.can_advance("销售", ""), "还没探测过不放行");
         // 探测是"按组分批"的：先开探（给分母）再收口，才算探完
         wizard.mark_probing(1);
@@ -1385,13 +1419,29 @@ mod tests {
         wizard.pick(SourceKind::Database);
         assert!(wizard.advance("", ""));
         assert!(!wizard.can_advance("", ""), "没选连接不放行");
-        assert!(wizard.pick_db("G_shop", "店铺库 · mysql".to_string(), "mysql".to_string(), "10.0.0.5:3306/shop".to_string(), "shop".to_string()));
-        assert!(wizard.can_advance("", "shop"), "选了连接 + 别名可当标识符 → 放行");
+        assert!(wizard.pick_db(
+            "G_shop",
+            "店铺库 · mysql".to_string(),
+            "mysql".to_string(),
+            "10.0.0.5:3306/shop".to_string(),
+            "shop".to_string()
+        ));
+        assert!(
+            wizard.can_advance("", "shop"),
+            "选了连接 + 别名可当标识符 → 放行"
+        );
         assert!(!wizard.can_advance("", ""), "别名空不放行");
-        assert!(!wizard.can_advance("", "店铺"), "中文别名折不出 ascii，不能当 catalog 名");
+        assert!(
+            !wizard.can_advance("", "店铺"),
+            "中文别名折不出 ascii，不能当 catalog 名"
+        );
         wizard.set_db_schemas("ods, dwd  dws");
         wizard.advance("", " shop ");
-        assert_eq!(wizard.db().unwrap().alias, "shop", "别名在这一步收口（去空白）");
+        assert_eq!(
+            wizard.db().unwrap().alias,
+            "shop",
+            "别名在这一步收口（去空白）"
+        );
         assert_eq!(
             wizard.db().unwrap().schema_list(),
             vec!["ods".to_string(), "dwd".to_string(), "dws".to_string()],
@@ -1404,10 +1454,22 @@ mod tests {
     #[test]
     fn picking_the_same_connection_keeps_the_edits() {
         let mut wizard = Wizard::new(Vec::new());
-        assert!(wizard.pick_db("G_shop", "店铺库".to_string(), "mysql".to_string(), "10.0.0.5:3306/shop".to_string(), "shop".to_string()));
+        assert!(wizard.pick_db(
+            "G_shop",
+            "店铺库".to_string(),
+            "mysql".to_string(),
+            "10.0.0.5:3306/shop".to_string(),
+            "shop".to_string()
+        ));
         wizard.set_db_schemas("ods");
         assert!(
-            !wizard.pick_db("G_shop", "店铺库".to_string(), "mysql".to_string(), "10.0.0.5:3306/shop".to_string(), "shop_2".to_string()),
+            !wizard.pick_db(
+                "G_shop",
+                "店铺库".to_string(),
+                "mysql".to_string(),
+                "10.0.0.5:3306/shop".to_string(),
+                "shop_2".to_string()
+            ),
             "同一条连接 = 没变"
         );
         let db = wizard.db().unwrap();
@@ -1427,7 +1489,11 @@ mod tests {
             vec![file(r"D:\d\a.csv", 1), file(r"D:\d\b.csv", 2)],
         )];
         wizard.prepare_check();
-        assert_eq!(wizard.sql_text(), plan(&wizard.draft), "配置没改前 = plan()");
+        assert_eq!(
+            wizard.sql_text(),
+            plan(&wizard.draft),
+            "配置没改前 = plan()"
+        );
         assert!(!wizard.has_sql_error(), "{:?}", wizard.issues());
 
         wizard.step = Step::Scan;
@@ -1475,7 +1541,10 @@ mod tests {
         let mut wizard = Wizard::new(vec!["src_used".to_string()]);
         wizard.pick(SourceKind::File);
         wizard.draft.schema = "src_sales".to_string();
-        wizard.draft.groups = vec![GroupDraft::new(GroupKind::Csv, vec![file(r"D:\d\a.csv", 1)])];
+        wizard.draft.groups = vec![GroupDraft::new(
+            GroupKind::Csv,
+            vec![file(r"D:\d\a.csv", 1)],
+        )];
         wizard.step = Step::Run;
         wizard.prepare_check();
         assert!(wizard.can_run());
@@ -1493,7 +1562,11 @@ mod tests {
         assert!(wizard.kind.is_none());
         assert!(wizard.sql.is_none());
         assert!(wizard.run.is_none());
-        assert_eq!(wizard.taken_schemas, vec!["src_used".to_string()], "占用名单要留着");
+        assert_eq!(
+            wizard.taken_schemas,
+            vec!["src_used".to_string()],
+            "占用名单要留着"
+        );
     }
 
     #[test]
@@ -1501,7 +1574,10 @@ mod tests {
         let mut wizard = Wizard::new(Vec::new());
         wizard.add_roots(vec!["D:/data".into(), " D:/data ".into(), "".into()]);
         wizard.add_roots(vec!["D:/other".into()]);
-        assert_eq!(wizard.draft.roots, vec!["D:/data".to_string(), "D:/other".to_string()]);
+        assert_eq!(
+            wizard.draft.roots,
+            vec!["D:/data".to_string(), "D:/other".to_string()]
+        );
         wizard.remove_root(0);
         assert_eq!(wizard.draft.roots, vec!["D:/other".to_string()]);
     }

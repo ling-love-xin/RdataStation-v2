@@ -88,10 +88,7 @@ impl FileFormat {
     }
 
     pub const fn with_encoding(self, encoding: Encoding) -> Self {
-        Self {
-            encoding,
-            ..self
-        }
+        Self { encoding, ..self }
     }
 
     pub const fn with_newline(self, newline: Newline) -> Self {

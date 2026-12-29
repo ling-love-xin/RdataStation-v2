@@ -1,7 +1,7 @@
 //! 列卡「质量」区：检查器命中汇总 + 四态列表。
 
-use shared::i18n::tr;
 use super::super::*;
+use shared::i18n::tr;
 
 impl super::super::super::InsightWorkspacePanel {
     /// 检查器命中汇总（原型 749 行）：`检查器 h/t 命中 · n 不适用` + 规则列表。

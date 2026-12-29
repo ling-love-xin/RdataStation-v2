@@ -186,11 +186,18 @@ impl ResourcesHost for RecordingHost {
         _window: &mut Window,
         _cx: &mut App,
     ) {
-        self.calls
-            .borrow_mut()
-            .push(format!("restore-global:{}:v{}", detail.name, detail.version - 1));
+        self.calls.borrow_mut().push(format!(
+            "restore-global:{}:v{}",
+            detail.name,
+            detail.version - 1
+        ));
     }
-    fn request_show_origin_chain(&self, detail: &ArchiveDetail, _window: &mut Window, _cx: &mut App) {
+    fn request_show_origin_chain(
+        &self,
+        detail: &ArchiveDetail,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
         self.calls
             .borrow_mut()
             .push(format!("origin-chain:{}", detail.id));
@@ -453,7 +460,12 @@ fn snapshot_push_drives_rows_selection_and_dangling_cleanup(cx: &mut TestAppCont
                 snapshot(
                     vec![
                         row("ar_1", ArchiveKind::File, ArchiveStatus::Normal, 3),
-                        row("ar_2", ArchiveKind::AnalyticsTable, ArchiveStatus::Normal, 1),
+                        row(
+                            "ar_2",
+                            ArchiveKind::AnalyticsTable,
+                            ArchiveStatus::Normal,
+                            1,
+                        ),
                         row("ar_3", ArchiveKind::TableRef, ArchiveStatus::Normal, 1),
                         row("ar_4", ArchiveKind::File, ArchiveStatus::Missing, 2),
                     ],
@@ -517,7 +529,12 @@ fn toolbar_conditions_narrow_rows_and_clear_dangling_selection(cx: &mut TestAppC
                 snapshot(
                     vec![
                         row("ar_1", ArchiveKind::File, ArchiveStatus::Normal, 3),
-                        row("ar_2", ArchiveKind::AnalyticsTable, ArchiveStatus::Normal, 1),
+                        row(
+                            "ar_2",
+                            ArchiveKind::AnalyticsTable,
+                            ArchiveStatus::Normal,
+                            1,
+                        ),
                         row("ar_3", ArchiveKind::File, ArchiveStatus::Missing, 2),
                     ],
                     false,
@@ -603,7 +620,12 @@ fn host_selection_mirrors_into_list_without_reentry(cx: &mut TestAppContext) {
                 snapshot(
                     vec![
                         row("ar_1", ArchiveKind::File, ArchiveStatus::Normal, 3),
-                        row("ar_2", ArchiveKind::AnalyticsTable, ArchiveStatus::Normal, 1),
+                        row(
+                            "ar_2",
+                            ArchiveKind::AnalyticsTable,
+                            ArchiveStatus::Normal,
+                            1,
+                        ),
                         row("ar_3", ArchiveKind::File, ArchiveStatus::Missing, 2),
                     ],
                     false,
@@ -824,7 +846,12 @@ fn clear_search_action_clears_query_only(cx: &mut TestAppContext) {
                 snapshot(
                     vec![
                         row("ar_1", ArchiveKind::File, ArchiveStatus::Normal, 3),
-                        row("ar_2", ArchiveKind::AnalyticsTable, ArchiveStatus::Normal, 1),
+                        row(
+                            "ar_2",
+                            ArchiveKind::AnalyticsTable,
+                            ArchiveStatus::Normal,
+                            1,
+                        ),
                     ],
                     false,
                 ),
@@ -932,7 +959,12 @@ fn sort_click_flips_direction_and_keeps_it_across_fields(cx: &mut TestAppContext
                 snapshot(
                     vec![
                         row("ar_2", ArchiveKind::File, ArchiveStatus::Normal, 2),
-                        row("ar_1", ArchiveKind::AnalyticsTable, ArchiveStatus::Normal, 1),
+                        row(
+                            "ar_1",
+                            ArchiveKind::AnalyticsTable,
+                            ArchiveStatus::Normal,
+                            1,
+                        ),
                         row("ar_3", ArchiveKind::File, ArchiveStatus::Normal, 8),
                     ],
                     false,
@@ -1167,7 +1199,12 @@ fn no_match_state_renders_and_clear_filter_restores_rows(cx: &mut TestAppContext
                 snapshot(
                     vec![
                         row("ar_1", ArchiveKind::File, ArchiveStatus::Normal, 3),
-                        row("ar_2", ArchiveKind::AnalyticsTable, ArchiveStatus::Normal, 1),
+                        row(
+                            "ar_2",
+                            ArchiveKind::AnalyticsTable,
+                            ArchiveStatus::Normal,
+                            1,
+                        ),
                     ],
                     false,
                 ),
@@ -1383,7 +1420,12 @@ fn search_matches_alias_tag_name_and_source_table(cx: &mut TestAppContext) {
         move |_window, cx| ResourcesPanel::new(host.clone(), cx)
     });
 
-    let mut aliased = row("ar_1", ArchiveKind::AnalyticsTable, ArchiveStatus::Normal, 1);
+    let mut aliased = row(
+        "ar_1",
+        ArchiveKind::AnalyticsTable,
+        ArchiveStatus::Normal,
+        1,
+    );
     aliased.alias = Some("月报".to_string());
     let mut tagged = row("ar_2", ArchiveKind::File, ArchiveStatus::Normal, 1);
     tagged.tags = vec![ArchiveTagChip {
@@ -1678,14 +1720,12 @@ struct DetailHarness {
 
 impl Render for DetailHarness {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .child(render_detail(
-                &self.detail,
-                self.actions.clone(),
-                &VersionSelection::default(),
-                cx,
-            ))
+        div().size_full().child(render_detail(
+            &self.detail,
+            self.actions.clone(),
+            &VersionSelection::default(),
+            cx,
+        ))
     }
 }
 
@@ -1804,7 +1844,9 @@ fn detail_version_timeline_puts_current_first(cx: &mut TestAppContext) {
         window.draw(cx).clear(cx);
     });
 
-    let current = cx.debug_bounds("archive-timeline-v3").expect("当前版本节点");
+    let current = cx
+        .debug_bounds("archive-timeline-v3")
+        .expect("当前版本节点");
     let middle = cx.debug_bounds("archive-timeline-v2").expect("v2 节点");
     let oldest = cx.debug_bounds("archive-timeline-v1").expect("v1 节点");
     assert!(

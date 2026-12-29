@@ -115,9 +115,7 @@ pub fn build(candidates: &[Candidate], bound_key: Option<&str>) -> PickerModel {
     for (order, candidate) in candidates.iter().enumerate() {
         let bound = !marked
             && bound_key
-                .map(|key| {
-                    candidate.id.as_deref() == Some(key) || candidate.label == key
-                })
+                .map(|key| candidate.id.as_deref() == Some(key) || candidate.label == key)
                 .unwrap_or(false);
         if bound {
             marked = true;

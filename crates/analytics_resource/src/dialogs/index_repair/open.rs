@@ -1,8 +1,8 @@
 //! 索引修复对话框：打开入口与分组列表装配。
 
-use shared::i18n::tr;
-use super::*;
 use super::render::repair_line;
+use super::*;
+use shared::i18n::tr;
 
 /// 打开索引修复对话框（宿主入口）。
 ///
@@ -168,4 +168,3 @@ pub fn open_index_repair_dialog_with(
             .on_cancel(|_, _, _| true)
     });
 }
-

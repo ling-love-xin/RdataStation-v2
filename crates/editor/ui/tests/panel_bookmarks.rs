@@ -40,11 +40,7 @@ fn replace_bookmarks_takes_the_batch_verbatim() {
     ]);
     assert_eq!(
         state.bookmark_entries(),
-        vec![
-            (2, Some("为什么记这里".to_string())),
-            (5, None),
-            (7, None),
-        ],
+        vec![(2, Some("为什么记这里".to_string())), (5, None), (7, None),],
         "升序、说明去尾空白、空白说明不占位"
     );
 
@@ -58,9 +54,8 @@ fn replace_bookmarks_takes_the_batch_verbatim() {
 fn snapshot_carries_line_label_and_anchor(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let text = "SELECT a;\nSELECT b;\nSELECT c;\n";
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(), &SQL_PROFILE, text, window, cx)
-    });
+    let (view, cx) = cx
+        .add_window_view(|window, cx| EditorView::new(sql_panel(), &SQL_PROFILE, text, window, cx));
     draw(cx);
 
     let goto = |cx: &mut gpui_kit::VisualTestContext, line: usize| {
@@ -109,9 +104,8 @@ fn adopt_follows_the_anchor_and_drops_the_lost(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     // 存的快照来自 "a\nb\nc\n"：第 2 行原文是 `b`，打开时前面多了一行 `x`
     let text = "x\na\nb\nc\n";
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        EditorView::new(sql_panel(), &SQL_PROFILE, text, window, cx)
-    });
+    let (view, cx) = cx
+        .add_window_view(|window, cx| EditorView::new(sql_panel(), &SQL_PROFILE, text, window, cx));
 
     let stored = vec![
         Bookmark {
@@ -130,7 +124,10 @@ fn adopt_follows_the_anchor_and_drops_the_lost(cx: &mut TestAppContext) {
         assert_eq!(kept, 1, "锚在的那条留下，锚不在的那条丢弃");
         let snapshot = view.read(cx).bookmark_snapshot(cx);
         assert_eq!(snapshot.len(), 1);
-        assert_eq!(snapshot[0].line, 3, "`b` 现在在第 3 行（1 基），不是原行号 2");
+        assert_eq!(
+            snapshot[0].line, 3,
+            "`b` 现在在第 3 行（1 基），不是原行号 2"
+        );
         assert_eq!(snapshot[0].label, "为什么要看这一行", "说明跟着书签一起搬");
         assert_eq!(snapshot[0].anchor, anchor_of("b"), "锚按新行重算");
     });
@@ -152,14 +149,24 @@ fn marker_shape_follows_whether_a_note_exists(cx: &mut TestAppContext) {
             view.handle("nav.toggle-bookmark", window, view_cx);
             // 先确认只有一枚、且是无说明那一档
             let body = view.body().clone();
-            let markers = body.read(view_cx).state().read(view_cx).gutter_markers().to_vec();
+            let markers = body
+                .read(view_cx)
+                .state()
+                .read(view_cx)
+                .gutter_markers()
+                .to_vec();
             assert_eq!(markers.len(), 1);
             assert_eq!(markers[0].line, 0, "光标在首行（0 基）");
             assert_eq!(markers[0].kind, GutterMarkerKind::Bookmark);
             assert!(markers[0].note.is_empty(), "没有说明就不下发说明文本");
 
             view.apply_bookmark_note(0, "为什么看这一行", view_cx);
-            let markers = body.read(view_cx).state().read(view_cx).gutter_markers().to_vec();
+            let markers = body
+                .read(view_cx)
+                .state()
+                .read(view_cx)
+                .gutter_markers()
+                .to_vec();
             assert_eq!(markers.len(), 1, "写说明不额外多一条标记");
             assert_eq!(
                 markers[0].kind,
@@ -189,13 +196,23 @@ fn hover_note_switch_empties_the_note_but_keeps_the_marker(cx: &mut TestAppConte
             let body = view.body().clone();
 
             view.set_bookmark_options(false, true, view_cx);
-            let markers = body.read(view_cx).state().read(view_cx).gutter_markers().to_vec();
+            let markers = body
+                .read(view_cx)
+                .state()
+                .read(view_cx)
+                .gutter_markers()
+                .to_vec();
             assert_eq!(markers.len(), 1, "关掉悬停 ≠ 看不见书签");
             assert_eq!(markers[0].kind, GutterMarkerKind::BookmarkNote);
             assert!(markers[0].note.is_empty(), "关掉后不下发说明文本");
 
             view.set_bookmark_options(true, true, view_cx);
-            let markers = body.read(view_cx).state().read(view_cx).gutter_markers().to_vec();
+            let markers = body
+                .read(view_cx)
+                .state()
+                .read(view_cx)
+                .gutter_markers()
+                .to_vec();
             assert_eq!(markers[0].note.as_ref(), "说明", "再打开要能把说明还回来");
         });
     });

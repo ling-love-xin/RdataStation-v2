@@ -26,7 +26,7 @@ use crate::{
     Transaction,
 };
 use shared::error::{CoreError, DatabaseError};
-use shared::models::{format_bytes_hex, ArrowBatch, QueryResult, Value};
+use shared::models::{ArrowBatch, QueryResult, Value, format_bytes_hex};
 
 /// 连接属性 → 开库动作（纯函数产物，可测）。
 ///
@@ -293,15 +293,16 @@ impl SqliteDatabase {
         let path = path.split('?').next().unwrap_or(path);
 
         if let Some(parent) = std::path::Path::new(path).parent()
-            && !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    CoreError::database(DatabaseError::Driver {
-                        db_type: "sqlite".to_string(),
-                        operation: "create_directory".to_string(),
-                        source: e.to_string(),
-                    })
-                })?;
-            }
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                CoreError::database(DatabaseError::Driver {
+                    db_type: "sqlite".to_string(),
+                    operation: "create_directory".to_string(),
+                    source: e.to_string(),
+                })
+            })?;
+        }
 
         let plan = plan_connection(props)?;
         let conn = match plan.flags {
@@ -359,9 +360,10 @@ impl SqliteDatabase {
             .tx_leaked
             .swap(false, std::sync::atomic::Ordering::SeqCst)
             && let Ok(conn) = self.conn.lock()
-                && let Err(e) = conn.execute("ROLLBACK", []) {
-                    tracing::warn!(target: "sqlite", "回滚遗留事务失败: {}", e);
-                }
+            && let Err(e) = conn.execute("ROLLBACK", [])
+        {
+            tracing::warn!(target: "sqlite", "回滚遗留事务失败: {}", e);
+        }
         gate
     }
 }
@@ -770,11 +772,7 @@ impl Database for SqliteDatabase {
             // 出现「界面说服务端停、实际客户端停」两张皮。
             limit: declared_limit("sqlite"),
             truncated: extra,
-            exhausted: if extra {
-                Exhausted::No
-            } else {
-                Exhausted::Yes
-            },
+            exhausted: if extra { Exhausted::No } else { Exhausted::Yes },
             scanned_hint: Some(scanned),
             // 续取 = 重新 `prepare` + 从头 `step`：期间有写入就可能重复/漏行。
             consistency: Consistency::Moving,
@@ -1031,9 +1029,10 @@ impl Database for SqliteDatabase {
                     row.get::<_, String>(3)?,         // 本表列
                     row.get::<_, Option<String>>(4)?, // 被引用列（可空 = 隐式指对方主键）
                 ))
-            }) {
-                fk_rows.extend(fk_mapped.flatten());
-            }
+            })
+        {
+            fk_rows.extend(fk_mapped.flatten());
+        }
         let mut fk_count: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
         for (id, _, _, _) in &fk_rows {
             *fk_count.entry(*id).or_default() += 1;
@@ -1493,8 +1492,7 @@ impl Database for SqliteDatabase {
             match row {
                 Ok((name, table)) => {
                     // `parent_name` = 触发器所属表（NodeInfo 的唯一约定用途）。
-                    let mut node =
-                        crate::NodeInfo::new(name, crate::SchemaObjectKind::Trigger);
+                    let mut node = crate::NodeInfo::new(name, crate::SchemaObjectKind::Trigger);
                     node.parent_name = Some(table);
                     out.push(node);
                 }
@@ -1893,7 +1891,7 @@ fn sqlite_rows_to_arrow(
                         source: format!(
                             "第 {row_idx} 行缺第 {col_idx} 列（{name}）：结果行数与列名不一致"
                         ),
-                    }))
+                    }));
                 }
                 Some(rusqlite::types::Value::Null) => {}
                 Some(rusqlite::types::Value::Integer(i)) => {
@@ -1961,8 +1959,7 @@ fn sqlite_rows_to_arrow(
                         other => panic!("纯二进制列出现非二进制值：{other:?}"),
                     })
                     .collect();
-                let refs: Vec<Option<&[u8]>> =
-                    owned.iter().map(|opt| opt.as_deref()).collect();
+                let refs: Vec<Option<&[u8]>> = owned.iter().map(|opt| opt.as_deref()).collect();
                 Arc::new(BinaryArray::from(refs))
             }
             _ => {
@@ -2287,7 +2284,8 @@ mod tests {
         let db = SqliteDatabase::new(&path)?;
         // 注意：`INTEGER PRIMARY KEY` 是 rowid 别名，SQLite **不**为它建独立索引
         // （实测 `PRAGMA index_list` 只有 1 条）。要隐式索引得用非 INTEGER 的 PK。
-        db.query("CREATE TABLE t(a INT PRIMARY KEY, b TEXT)").await?;
+        db.query("CREATE TABLE t(a INT PRIMARY KEY, b TEXT)")
+            .await?;
         db.query("CREATE INDEX i_b ON t(b)").await?;
 
         let indexes = db.list_indexes("main", None, "t").await?;

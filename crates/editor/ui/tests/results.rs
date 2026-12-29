@@ -88,7 +88,13 @@ fn diff_stats_and_identical_note() {
     let view = diff::view(&input, 3, 0);
     assert!(!view.identical);
     assert!(view.empty_note().is_none());
-    assert_eq!(view.stats, Stats { added: 1, removed: 1 });
+    assert_eq!(
+        view.stats,
+        Stats {
+            added: 1,
+            removed: 1
+        }
+    );
     assert_eq!(view.stats.label(), "+1 / -1");
     assert_eq!(view.hunks.len(), 1);
 
@@ -130,7 +136,13 @@ fn diff_hunks_split_on_far_changes() {
     let input = DiffInput::new("t", "L", "R", left, right);
     let view = diff::view(&input, 1, 0);
     assert_eq!(view.hunks.len(), 2, "两处远隔的改动各成一块");
-    assert_eq!(view.stats, Stats { added: 2, removed: 2 });
+    assert_eq!(
+        view.stats,
+        Stats {
+            added: 2,
+            removed: 2
+        }
+    );
 }
 
 #[test]

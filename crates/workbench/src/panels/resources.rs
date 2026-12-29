@@ -346,9 +346,10 @@ impl SidebarPanel {
     /// 无待办时再多等一拍后退出（避免空转）。
     fn ensure_resources_pump(&self, cx: &mut Context<Self>) {
         if let Some(task) = self.resources_pump.borrow().as_ref()
-            && !task.is_ready() {
-                return;
-            }
+            && !task.is_ready()
+        {
+            return;
+        }
         let weak = cx.entity().downgrade();
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |_this, cx| {
@@ -359,51 +360,51 @@ impl SidebarPanel {
                     && weak
                         .update(cx, |this, cx| this.apply_resource_op(outcome, cx))
                         .is_err()
-                    {
-                        return;
-                    }
+                {
+                    return;
+                }
                 if let Some(result) = resource_jobs::drain_snapshot()
                     && weak
                         .update(cx, |this, cx| this.apply_resources_snapshot(result, cx))
                         .is_err()
-                    {
-                        return;
-                    }
+                {
+                    return;
+                }
                 if let Some(result) = resource_jobs::drain_versions()
                     && weak
                         .update(cx, |this, cx| this.apply_versions(result, cx))
                         .is_err()
-                    {
-                        return;
-                    }
+                {
+                    return;
+                }
                 if let Some(result) = resource_jobs::drain_version_diff()
                     && weak
                         .update(cx, |this, cx| this.apply_version_diff(result, cx))
                         .is_err()
-                    {
-                        return;
-                    }
+                {
+                    return;
+                }
                 if let Some(result) = resource_jobs::drain_index_scan()
                     && weak
                         .update(cx, |this, cx| this.apply_index_scan(result, cx))
                         .is_err()
-                    {
-                        return;
-                    }
+                {
+                    return;
+                }
                 if let Some(result) = resource_jobs::drain_trash_rows()
                     && weak
                         .update(cx, |this, cx| this.apply_trash_rows(result, cx))
                         .is_err()
-                    {
-                        return;
-                    }
+                {
+                    return;
+                }
                 if let Some(result) = resource_jobs::drain_tag_rows()
                     && weak
                         .update(cx, |this, cx| this.apply_tag_rows(result, cx))
                         .is_err()
-                    {
-                        return;
-                    }
+                {
+                    return;
+                }
                 if !resource_jobs::has_pending() {
                     // 多等一拍：入队与轮询之间可能还隔着一次点击。
                     executor.timer(Duration::from_millis(120)).await;
@@ -456,12 +457,13 @@ impl SidebarPanel {
                 {
                     let mut flow = self.shared.version_dialog.borrow_mut();
                     if let Some(session) = flow.session.as_ref()
-                        && session.resource_id == rows.resource_id {
-                            session.state.set_busy(false);
-                            session.state.set_note(None);
-                            session.state.set_rows(rows.seed.rows.clone());
-                            opened = true;
-                        }
+                        && session.resource_id == rows.resource_id
+                    {
+                        session.state.set_busy(false);
+                        session.state.set_note(None);
+                        session.state.set_rows(rows.seed.rows.clone());
+                        opened = true;
+                    }
                     if !opened {
                         flow.pending = Some(rows);
                     }
@@ -581,16 +583,17 @@ impl SidebarPanel {
                 {
                     let mut flow = self.shared.tag_dialog.borrow_mut();
                     if let Some(session) = flow.session.as_ref()
-                        && session.targets.as_slice() == rows.targets.as_slice() {
-                            session.state.set_busy(false);
-                            session.state.set_note(None);
-                            session.state.set_options(rows.seed.options.clone());
-                            // 新状态即新比较基准：不然刚打完就显示“本次改动：去 1 个”。
-                            session
-                                .state
-                                .reset_batch(rows.seed.selected.clone(), rows.seed.partial.clone());
-                            opened = true;
-                        }
+                        && session.targets.as_slice() == rows.targets.as_slice()
+                    {
+                        session.state.set_busy(false);
+                        session.state.set_note(None);
+                        session.state.set_options(rows.seed.options.clone());
+                        // 新状态即新比较基准：不然刚打完就显示“本次改动：去 1 个”。
+                        session
+                            .state
+                            .reset_batch(rows.seed.selected.clone(), rows.seed.partial.clone());
+                        opened = true;
+                    }
                     if !opened {
                         flow.pending = Some(rows);
                     }

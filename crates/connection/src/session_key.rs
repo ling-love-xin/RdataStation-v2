@@ -143,10 +143,9 @@ fn proxy_auth_identity(auth: Option<&ProxyAuth>, auth_ref: Option<&str>) -> Opti
             let username = non_empty(Some(auth.username.as_str()));
             let password = non_empty(Some(auth.password.as_str()));
             match (username, password) {
-                (Some(username), Some(password)) => Some(format!(
-                    "user:{username}:sha256:{}",
-                    auth_digest(password)
-                )),
+                (Some(username), Some(password)) => {
+                    Some(format!("user:{username}:sha256:{}", auth_digest(password)))
+                }
                 _ => None,
             }
         }

@@ -29,7 +29,11 @@ pub(super) async fn test_service() -> (ArchiveService, PathBuf) {
     (ArchiveService::new(&dir, store), dir)
 }
 
-pub(super) fn archive_req(source: &std::path::Path, rel: &str, existing: Option<&str>) -> ArchiveRequest {
+pub(super) fn archive_req(
+    source: &std::path::Path,
+    rel: &str,
+    existing: Option<&str>,
+) -> ArchiveRequest {
     ArchiveRequest {
         source_path: source.to_path_buf(),
         rel_path: rel.to_string(),

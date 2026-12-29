@@ -113,13 +113,15 @@ pub async fn collect_files(
                     .to_string_lossy()
                     .replace('\\', "/");
                 if let Some(inc) = include
-                    && !glob_matches(inc, &rel) {
-                        continue;
-                    }
+                    && !glob_matches(inc, &rel)
+                {
+                    continue;
+                }
                 if let Some(exc) = exclude
-                    && glob_matches(exc, &rel) {
-                        continue;
-                    }
+                    && glob_matches(exc, &rel)
+                {
+                    continue;
+                }
                 out.push(path);
             }
         }

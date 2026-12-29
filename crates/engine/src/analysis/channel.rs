@@ -149,7 +149,7 @@ pub fn classify_conn(historical_id: Option<&str>, live_ids: &[&str]) -> Option<C
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_conn, AnalysisChannel, ConnRef};
+    use super::{AnalysisChannel, ConnRef, classify_conn};
 
     #[test]
     fn source_channel_needs_no_session() {

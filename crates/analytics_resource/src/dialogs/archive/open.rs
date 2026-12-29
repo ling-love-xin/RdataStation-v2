@@ -1,9 +1,9 @@
 //! 归档对话框：打开入口与表单装配。
 
-use shared::i18n::tr;
-use super::*;
 use super::fields::{field_label, group_picker, hint_line, mode_picker, readonly_block};
+use super::*;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use shared::i18n::tr;
 
 /// 打开归档确认对话框（宿主入口）。
 ///
@@ -74,7 +74,7 @@ pub fn open_archive_dialog_with(
             let Some(result) = submit_archive(&inputs, cx) else {
                 return false;
             };
-            
+
             on_submit(result, cx);
             true
         })
@@ -128,9 +128,17 @@ pub fn open_archive_dialog_with(
                     .pt_1()
                     .border_t(ui::HAIRLINE)
                     .border_color(theme.colors.border)
-                    .child(div().text_xs().text_color(theme.colors.foreground).child(tr("业务断言（选填）"))),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.foreground)
+                            .child(tr("业务断言（选填）")),
+                    ),
             )
-            .child(hint_line("写清口径，半年后才知道这个数是什么意思；取回后再归档会保留上次口径", theme.colors.muted_foreground))
+            .child(hint_line(
+                "写清口径，半年后才知道这个数是什么意思；取回后再归档会保留上次口径",
+                theme.colors.muted_foreground,
+            ))
             .child(field_label(theme, "指标名"))
             .child(Input::new(&assertion_metric))
             .child(field_label(theme, "口径定义"))
@@ -192,4 +200,3 @@ pub fn open_archive_dialog_with(
             .on_cancel(|_, _, _| true)
     });
 }
-

@@ -42,7 +42,11 @@ pub fn entry_of(code: &str, at_ms: i64) -> Option<HistoryEntry> {
 }
 
 /// 把一条塞进现有列表：同代码先移除，再插到最前，最后按上限截断
-pub fn push(mut entries: Vec<HistoryEntry>, entry: HistoryEntry, limit: usize) -> Vec<HistoryEntry> {
+pub fn push(
+    mut entries: Vec<HistoryEntry>,
+    entry: HistoryEntry,
+    limit: usize,
+) -> Vec<HistoryEntry> {
     entries.retain(|existing| existing.code != entry.code);
     entries.insert(0, entry);
     entries.truncate(limit.max(1));
@@ -50,7 +54,12 @@ pub fn push(mut entries: Vec<HistoryEntry>, entry: HistoryEntry, limit: usize) -
 }
 
 /// 一次对话式写入：空代码不记（返回原列表），并给出是否真的写入了
-pub fn record(mut entries: Vec<HistoryEntry>, code: &str, at_ms: i64, limit: usize) -> (Vec<HistoryEntry>, bool) {
+pub fn record(
+    mut entries: Vec<HistoryEntry>,
+    code: &str,
+    at_ms: i64,
+    limit: usize,
+) -> (Vec<HistoryEntry>, bool) {
     match entry_of(code, at_ms) {
         Some(entry) => (push(entries, entry, limit), true),
         None => {

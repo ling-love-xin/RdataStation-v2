@@ -394,9 +394,10 @@ fn spec_from_kernelspec(found: &FoundSpec) -> Option<KernelSpec> {
     // 系统 3.14 桩上，venv 里的 ipykernel 根本用不上。
     if !has_path_separator(&argv[0])
         && let Some(prefix) = prefix_of_data_dir(&found.data_dir)
-            && let Some(exe) = find_env_executable(&prefix, &argv[0]) {
-                argv[0] = exe.display().to_string();
-            }
+        && let Some(exe) = find_env_executable(&prefix, &argv[0])
+    {
+        argv[0] = exe.display().to_string();
+    }
 
     // 绝对路径不存在 = 这个内核实际装不上（环境被删 / 挪走），如实置灰
     let ready = has_path_separator(&argv[0]) && Path::new(&argv[0]).is_file();
@@ -411,8 +412,10 @@ fn spec_from_kernelspec(found: &FoundSpec) -> Option<KernelSpec> {
         .env
         .as_ref()
         .map(|map| {
-            let mut pairs: Vec<(String, String)> =
-                map.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
+            let mut pairs: Vec<(String, String)> = map
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
             pairs.sort();
             pairs
         })
@@ -444,7 +447,10 @@ fn python_spec(id: &str, display: &str, probe: &PythonProbe) -> KernelSpec {
     let (ready, note) = if probe.has_ipykernel {
         (true, None)
     } else {
-        (false, Some("未装 ipykernel（python -m pip install ipykernel）"))
+        (
+            false,
+            Some("未装 ipykernel（python -m pip install ipykernel）"),
+        )
     };
     KernelSpec {
         id: id.to_string(),
@@ -641,12 +647,20 @@ mod tests {
         } else {
             root.join("bin")
         };
-        let exe_name = if cfg!(windows) { "python.exe" } else { "python" };
+        let exe_name = if cfg!(windows) {
+            "python.exe"
+        } else {
+            "python"
+        };
         std::fs::create_dir_all(&env_bin).unwrap();
         std::fs::write(env_bin.join(exe_name), b"").unwrap();
 
         let found = scan_kernelspecs(std::slice::from_ref(&data_dir));
-        assert_eq!(found.len(), 2, "两个 spec 都应被扫到（rust 在转换阶段才丢）");
+        assert_eq!(
+            found.len(),
+            2,
+            "两个 spec 都应被扫到（rust 在转换阶段才丢）"
+        );
         let specs: Vec<KernelSpec> = found.iter().filter_map(spec_from_kernelspec).collect();
         assert_eq!(specs.len(), 1, "rust 没有对应单元语言，不该进注册表");
         let spec = &specs[0];
@@ -736,11 +750,7 @@ mod tests {
     fn merge_kernelspec_dirs_dedups_across_sources() {
         let env_prefix = PathBuf::from("C:/env");
         let shared = env_prefix.join("share").join("jupyter");
-        let dirs = merge_kernelspec_dirs(
-            &[env_prefix],
-            vec![shared.clone()],
-            vec![shared.clone()],
-        );
+        let dirs = merge_kernelspec_dirs(&[env_prefix], vec![shared.clone()], vec![shared.clone()]);
         assert_eq!(dirs, vec![shared]);
     }
 

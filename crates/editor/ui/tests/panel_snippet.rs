@@ -35,7 +35,9 @@ fn function_call_lands_at_cursor_with_caret_between_parens(cx: &mut TestAppConte
         view.update(cx, |view, view_cx| {
             // 光标放在行首：插完正文应是"函数调用 + 原句"
             let state = view.body().read(view_cx).state().clone();
-            state.update(view_cx, |state, inner| state.set_selected_range(0..0, inner));
+            state.update(view_cx, |state, inner| {
+                state.set_selected_range(0..0, inner)
+            });
             view.insert_function_call("SUBSTR", window, view_cx);
         });
 
@@ -47,7 +49,8 @@ fn function_call_lands_at_cursor_with_caret_between_parens(cx: &mut TestAppConte
         );
         let selection = view.body().read(cx).state().read(cx).selected_range();
         assert_eq!(
-            selection, 7..7,
+            selection,
+            7..7,
             "光标必须停在括号之间（`SUBSTR(` 是 7 个字符），否则用户还得自己挪"
         );
     });
@@ -66,7 +69,9 @@ fn read_only_document_refuses_the_insert(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         view.update(cx, |view, view_cx| {
             let state = view.body().read(view_cx).state().clone();
-            state.update(view_cx, |state, inner| state.set_selected_range(0..0, inner));
+            state.update(view_cx, |state, inner| {
+                state.set_selected_range(0..0, inner)
+            });
             view.insert_function_call("SUBSTR", window, view_cx);
         });
         assert_eq!(

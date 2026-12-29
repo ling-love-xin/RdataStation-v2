@@ -340,7 +340,10 @@ mod tests {
         assert_eq!(row.operation.plugin_id.as_deref(), Some("rds.driver.sqlx"));
         assert_eq!(row.operation.driver_id.as_deref(), Some("mysql"));
         assert_eq!(row.operation.result, "ok");
-        assert_eq!(row.operation.after_json.as_deref(), Some("{\"version\":\"0.1.0\"}"));
+        assert_eq!(
+            row.operation.after_json.as_deref(),
+            Some("{\"version\":\"0.1.0\"}")
+        );
         assert!(!row.occurred_at.is_empty());
     }
 

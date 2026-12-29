@@ -735,7 +735,9 @@ mod tests {
     /// `sqlx-driver-extraction-plan.md` §7.2 的真机验收表）。
     #[test]
     fn native_drivers_declare_only_what_they_implement() {
-        use crate::registry::{duckdb_driver, mysql_native_driver, postgres_native_driver, sqlite_driver};
+        use crate::registry::{
+            duckdb_driver, mysql_native_driver, postgres_native_driver, sqlite_driver,
+        };
 
         fn has(keys: &[String], k: &str) -> bool {
             keys.iter().any(|x| x == k)
@@ -753,9 +755,15 @@ mod tests {
         );
 
         let native_sqlite = sqlite_driver().capability_keys();
-        assert!(has(&native_sqlite, "meta_triggers"), "sqlite 已实现 list_triggers");
+        assert!(
+            has(&native_sqlite, "meta_triggers"),
+            "sqlite 已实现 list_triggers"
+        );
         assert!(!has(&native_sqlite, "meta_sequences"), "SQLite 无序列对象");
-        assert!(!has(&native_sqlite, "meta_routine_source"), "SQLite 无存储过程");
+        assert!(
+            !has(&native_sqlite, "meta_routine_source"),
+            "SQLite 无存储过程"
+        );
 
         let duck = duckdb_driver().capability_keys();
         assert!(has(&duck, "meta_sequences"), "duckdb 已实现 list_sequences");
@@ -901,7 +909,8 @@ mod tests {
             .map(|e| e.driver_id)
             .collect();
         assert_eq!(
-            unique, {
+            unique,
+            {
                 let mut f = fetch_ids.clone();
                 f.sort_unstable();
                 f.dedup();
@@ -943,7 +952,10 @@ mod tests {
         for id in ["postgres_native", "mysql_native"] {
             let entry = connect_caps_for(id).unwrap_or_else(|| panic!("{id} 缺连接能力表态"));
             assert_eq!(entry.caps.endpoint_shape, EndpointShape::Url);
-            assert!(entry.caps.tls_server_name, "{id} 已实现证书名覆盖（C4a/C4b）");
+            assert!(
+                entry.caps.tls_server_name,
+                "{id} 已实现证书名覆盖（C4a/C4b）"
+            );
             assert!(entry.caps.structured_tls, "{id} 从 TlsRequest 取证书");
         }
     }

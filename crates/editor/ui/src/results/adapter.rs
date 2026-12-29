@@ -133,12 +133,14 @@ pub fn value_of(text: &str) -> CellValue {
         return CellValue::Null;
     }
     if let Ok(int) = text.parse::<i64>()
-        && int.to_string() == text {
-            return CellValue::Int(int);
-        }
+        && int.to_string() == text
+    {
+        return CellValue::Int(int);
+    }
     if let Ok(float) = text.parse::<f64>()
-        && float.to_string() == text {
-            return CellValue::Float(float);
-        }
+        && float.to_string() == text
+    {
+        return CellValue::Float(float);
+    }
     CellValue::Text(text.to_string())
 }
