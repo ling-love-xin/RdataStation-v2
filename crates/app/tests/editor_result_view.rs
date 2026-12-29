@@ -27,6 +27,15 @@ fn doc() -> DocumentId {
     DocumentId::new("doc-1")
 }
 
+fn init_app(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        if !cx.has_global::<settings::model::Settings>() {
+            cx.set_global(settings::model::Settings::default());
+        }
+    });
+}
+
 fn table_row(name: &str) -> TableData {
     TableData::new(
         vec![Column::new("id", "int8"), Column::new("name", "text")],
@@ -260,7 +269,7 @@ fn panel() -> EditorPanel {
 /// 没有结果时不挂第二个 panel：整块只有编辑区，结果区不占位。
 #[gpui_kit::test]
 fn the_result_area_takes_no_space_until_there_are_rows(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store_in = Rc::new(RefCell::new(EditorResultStore::new()));
     let (host, cx) = cx.add_window_view(move |window, cx| {
         let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
@@ -278,7 +287,7 @@ fn the_result_area_takes_no_space_until_there_are_rows(cx: &mut TestAppContext) 
 /// 落一条结果 → `refresh` → 结果区出现，同帧画出编辑器与面板两块。
 #[gpui_kit::test]
 fn the_result_area_appears_once_a_receipt_lands(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
@@ -306,7 +315,7 @@ fn the_result_area_appears_once_a_receipt_lands(cx: &mut TestAppContext) {
 /// 不重复建页。覆盖「首跑 pending → materialize 建唯一页 → NewSet 再建一页 → 分支①命中复用」。
 #[gpui_kit::test]
 fn a_new_set_materializes_a_second_page_and_replace_reuses_it(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
@@ -392,7 +401,7 @@ fn a_new_set_materializes_a_second_page_and_replace_reuses_it(cx: &mut TestAppCo
 /// 关光后重跑在空 store 上分配新 SetId 全新建页，不做「最后一份保留 / 重挂旧页」。
 #[gpui_kit::test]
 fn closing_the_only_page_empties_workspace_and_rerun_rebuilds(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
@@ -458,7 +467,7 @@ fn closing_the_only_page_empties_workspace_and_rerun_rebuilds(cx: &mut TestAppCo
 /// 重复 flush（含程序化关闭残留信号）必须幂等，不 panic、不重复删存储。
 #[gpui_kit::test]
 fn dock_removed_signal_flushes_page_and_is_idempotent(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
@@ -516,7 +525,7 @@ fn dock_removed_signal_flushes_page_and_is_idempotent(cx: &mut TestAppContext) {
 fn ask_fetch_all_is_intercepted_by_the_host_not_the_executor(cx: &mut TestAppContext) {
     use gpui_kit::component::Root;
 
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let store_in = store.clone();
     let host_slot: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> =
@@ -586,7 +595,7 @@ fn the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host(
 ) {
     use gpui_kit::component::Root;
 
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let store_in = store.clone();
     let slot: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> = Rc::new(RefCell::new(None));
@@ -649,7 +658,7 @@ fn the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host(
 /// 面板动作分流：面板态 / 偏好类请求由宿主就地兑现，执行类原样交回（参数不得丢）。
 #[gpui_kit::test]
 fn panel_requests_land_and_execution_ones_are_handed_back(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     // 宿主不再预建占位页：先落一份结果，refresh 建页后才有活动结果面板承接面板类请求。
     store
@@ -709,7 +718,7 @@ fn panel_requests_land_and_execution_ones_are_handed_back(cx: &mut TestAppContex
 /// 结果集动作落到存储并立刻重投影：切选中 / 钉住 / 关闭都反映到标签条。
 #[gpui_kit::test]
 fn set_requests_rewrite_the_store_and_reproject(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
@@ -762,7 +771,7 @@ fn set_requests_rewrite_the_store_and_reproject(cx: &mut TestAppContext) {
 /// 下一次投影就从「无行定位依据」变成「可编辑」；落库本身不探测（键的权威在事件路径）。
 #[gpui_kit::test]
 fn a_key_probe_backfills_the_row_key_and_unlocks_editing(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
@@ -815,7 +824,7 @@ fn a_key_probe_backfills_the_row_key_and_unlocks_editing(cx: &mut TestAppContext
 /// 没装端口时不写文件、不假装成功（只给一句「未接入」）。
 #[gpui_kit::test]
 fn export_writes_through_the_injected_picker_and_stays_landed(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
@@ -879,7 +888,7 @@ fn export_writes_through_the_injected_picker_and_stays_landed(cx: &mut TestAppCo
 /// 这条接线对两个档是同一段代码（`export_result` → 文本落盘分支）。
 #[gpui_kit::test]
 fn export_without_a_picker_reports_it_instead_of_writing(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
@@ -911,7 +920,7 @@ fn export_without_a_picker_reports_it_instead_of_writing(cx: &mut TestAppContext
 /// 翻页 / 跳行（M7-3-4b-2b-2）：纯视图导航——落在网格状态上，不回队列、不重查。
 #[gpui_kit::test]
 fn go_row_and_go_page_land_on_the_grid(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
@@ -957,7 +966,7 @@ fn go_row_and_go_page_land_on_the_grid(cx: &mut TestAppContext) {
 /// 保存值（M7-3-4b-2b-2）：字节与建议名取自面板，宿主只选路径 + 写盘。
 #[gpui_kit::test]
 fn save_value_writes_the_selected_cell_through_the_picker(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
@@ -1007,7 +1016,7 @@ fn save_value_writes_the_selected_cell_through_the_picker(cx: &mut TestAppContex
 /// 没选中格（或被选中的是 NULL 格）→ 保存值 / 外部打开都如实报「先选中」，不写空文件。
 #[gpui_kit::test]
 fn value_actions_report_missing_selection(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
@@ -1044,7 +1053,7 @@ fn value_actions_report_missing_selection(cx: &mut TestAppContext) {
 /// 列显隐直达网格 delegate：单列开关与「全部显示」都要改到表格状态，而不是只改面板。
 #[gpui_kit::test]
 fn column_visibility_reaches_the_grid_delegate(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     store
         .borrow_mut()
@@ -1146,7 +1155,7 @@ fn a_failed_count_reports_the_reason_in_the_notice() {
 /// 分组回执只写面板「分组」页：主结果与结果标签条都不动（`Placement::Grouping` 的宿主侧合同）
 #[gpui_kit::test]
 fn a_grouping_reply_lands_on_the_group_projection(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let store_in = store.clone();
     let (host, cx) = cx.add_window_view(move |window, cx| {
@@ -1199,7 +1208,7 @@ fn the_value_filter_and_stats_hooks_are_installed_and_landed(cx: &mut TestAppCon
     use gpui_kit::component::Root;
     use result_panel::ports::RightTab;
 
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let store_in = store.clone();
     let slot: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> =

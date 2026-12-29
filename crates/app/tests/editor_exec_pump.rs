@@ -43,6 +43,15 @@ fn panel() -> EditorPanel {
     )
 }
 
+fn init_app(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        if !cx.has_global::<settings::model::Settings>() {
+            cx.set_global(settings::model::Settings::default());
+        }
+    });
+}
+
 // ---------- 驱动件：手动 spawner + 空 waker（不睡眠、不依赖真 runtime） ----------
 
 #[derive(Clone, Default)]
@@ -125,7 +134,7 @@ fn table() -> TableData {
 /// 一次表格执行：事件 → 存储 → 宿主，三个环节都要有可见结果，且宿主只被通知一次。
 #[gpui_kit::test]
 fn a_table_receipt_lands_and_notifies_the_registered_host(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let (runtime, spawner) = channel(FakeBackend::new(
         BackendKind::Connection,
         Outcome::Table(table()),
@@ -159,7 +168,7 @@ fn a_table_receipt_lands_and_notifies_the_registered_host(cx: &mut TestAppContex
 /// 失败回执不占结果集槽：转成消息卡（`captured`），并照常通知宿主刷新消息区。
 #[gpui_kit::test]
 fn a_failure_receipt_becomes_a_message_card_instead_of_a_set(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let (runtime, spawner) = channel(FakeBackend::failing(BackendKind::Connection, "表不存在"));
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let store_in = store.clone();
@@ -196,7 +205,7 @@ fn a_failure_receipt_becomes_a_message_card_instead_of_a_set(cx: &mut TestAppCon
 /// （`report` 返回 0）——装配点漏设不该让执行链路崩掉。
 #[gpui_kit::test]
 fn a_failure_is_reported_back_for_a_global_notification(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let (runtime, spawner) = channel(FakeBackend::failing(BackendKind::Connection, "表不存在"));
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let seen: Rc<RefCell<Vec<Failure>>> = Rc::new(RefCell::new(Vec::new()));
@@ -233,7 +242,7 @@ fn a_failure_is_reported_back_for_a_global_notification(cx: &mut TestAppContext)
 /// 至于显示成什么由宿主投影决定。
 #[gpui_kit::test]
 fn a_receipt_without_a_table_or_failure_lands_nowhere_but_still_notifies(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let (runtime, spawner) = channel(FakeBackend::new(
         BackendKind::Connection,
         Outcome::Message("影响 0 行".into()),
@@ -271,7 +280,7 @@ fn a_receipt_without_a_table_or_failure_lands_nowhere_but_still_notifies(cx: &mu
 /// 没登记宿主：照样落库（换个窗口打开同一文档时结果还在），只是没人可通知。
 #[gpui_kit::test]
 fn a_receipt_lands_even_when_no_host_is_registered(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let (runtime, spawner) = channel(FakeBackend::new(
         BackendKind::Connection,
         Outcome::Table(table()),
@@ -293,7 +302,7 @@ fn a_receipt_lands_even_when_no_host_is_registered(cx: &mut TestAppContext) {
 /// 同一份文档重复登记只保留最后一个：一个文档只有一个结果区，不能两份宿主都被刷。
 #[gpui_kit::test]
 fn registering_the_same_document_twice_keeps_only_the_last_host(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let store_in = store.clone();
     let (host, _cx) = cx.add_window_view(move |window, cx| {
@@ -336,7 +345,7 @@ impl ExecService for NoService {
 
 #[gpui_kit::test]
 fn an_idle_channel_pumps_nothing(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     let pump = Rc::new(RefCell::new(ExecPump::new(
         Arc::new(NoService) as Arc<dyn ExecService>,
@@ -362,7 +371,7 @@ fn two_columns() -> TableData {
 /// `UPDATE` 草稿（含逐条行映射），出口拿到就能直接发、不用回手读宿主（那是 gpui 硬 panic）。
 #[gpui_kit::test]
 fn a_commit_request_reaches_the_sink_with_an_update_draft(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let store = Rc::new(RefCell::new(EditorResultStore::new()));
     {
         let mut landed = store.borrow_mut();
@@ -450,7 +459,7 @@ fn a_commit_request_reaches_the_sink_with_an_update_draft(cx: &mut TestAppContex
 /// 没设口则不交。面板侧 `set_audit` 真的变了才发 `StatusChanged`。
 #[gpui_kit::test]
 fn every_receipt_hands_its_audit_badge_to_the_sink_and_the_view_shows_it(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let (runtime, spawner) = channel(FakeBackend::new(
         BackendKind::Connection,
         Outcome::Table(table()),
@@ -511,7 +520,7 @@ fn every_receipt_hands_its_audit_badge_to_the_sink_and_the_view_shows_it(cx: &mu
 fn every_receipt_asks_the_advance_sink_whether_another_statement_is_queued(
     cx: &mut TestAppContext,
 ) {
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let (runtime, spawner) = channel(FakeBackend::new(
         BackendKind::Connection,
         Outcome::Table(table()),
@@ -553,7 +562,7 @@ fn every_receipt_asks_the_advance_sink_whether_another_statement_is_queued(
 fn cell_events_fill_the_cell_ledger_and_plain_handles_stay_out(cx: &mut TestAppContext) {
     use editor_model::result::{Stream, StreamChunk};
 
-    cx.update(gpui_kit::init);
+    init_app(cx);
     let service = Arc::new(ScriptedService::new(vec![
         ExecEvent::Started {
             document: doc(),
