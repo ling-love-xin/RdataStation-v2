@@ -469,6 +469,7 @@ pub fn request_profile_with_registrar(
             // 报告头也会一直带着（不是一次性 toast——用户回头要能查到样本为什么是这些行）
             let sample_notice = outcome.notice.clone();
             let sample_identity = outcome.sampling.clone();
+            let filtered_source_rows = outcome.sampling.source_rows;
             let _ = weak.update(cx, |panel, cx| {
                 panel.set_sample_notice(sample_notice, cx);
                 panel.set_sample_identity(Some(sample_identity), cx);
@@ -501,10 +502,13 @@ pub fn request_profile_with_registrar(
                     _ => unreachable!(),
                 }
             });
-            let result = profile_task.await;
+            let mut result = profile_task.await;
             if task.is_cancelled() {
                 let _ = weak.update(cx, |panel, cx| panel.mark_profile_cancelled(cx));
                 return;
+            }
+            if let Ok(ProfileOutcome::SourceTable { view, .. }) = &mut result {
+                view.apply_filtered_source_row_count(filtered_source_rows);
             }
             match &result {
                 Ok(_) => task.finish(Some("洞察已就绪".into())),

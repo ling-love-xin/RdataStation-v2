@@ -498,6 +498,52 @@ mod tests {
         });
     }
 
+    /// 阶段 B 只取 2 行样本时，表级总行数仍展示阶段 A 的过滤后精确行数。
+    #[gpui_kit::test]
+    fn source_table_profile_reports_stage_a_filtered_row_count(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        seed_probe_table(
+            "t_insight_jobs_stage_a_count",
+            "id INTEGER, amount DECIMAL(12,2)",
+            "VALUES (1, 1.5), (2, 2.5), (3, 3.5), (4, 4.5), (5, 5.5)",
+        );
+
+        let panel = cx.update(|cx| cx.new(InsightView::new));
+        let source = crate::model::SampleSource::on_duckdb(
+            "SELECT id, amount FROM t_insight_jobs_stage_a_count",
+            "orders",
+        );
+        let config = crate::model::ProbeConfig {
+            amount: crate::model::ProbeAmount::RowCount(2),
+            ..crate::model::ProbeConfig::sample_default()
+        };
+        let request = ProfileRequest::SourceTable {
+            source,
+            table_name: "orders".to_string(),
+            config,
+        };
+
+        cx.update(|cx| {
+            request_profile_with_registrar(&panel, None, request, cx, None);
+        });
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            let view = panel.read(cx);
+            let table = view
+                .data()
+                .table
+                .as_ref()
+                .expect("源表画像应完成并回填");
+            assert_eq!(table.row_count, 5, "表级总行数必须来自阶段 A 过滤关系");
+            assert_eq!(
+                view.sample_identity().and_then(|sample| sample.source_rows),
+                Some(5),
+                "采样身份也应保留阶段 A 总行数"
+            );
+        });
+    }
+
     /// 多源取样在开始前已被取消时，面板应进入可重试取消态，而不是把取消误报成来源失败。
     #[gpui_kit::test]
     fn cancelled_multi_source_profile_returns_cancelled_panel(cx: &mut TestAppContext) {

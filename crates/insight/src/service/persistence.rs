@@ -1008,16 +1008,17 @@ pub async fn profile_source_table(
     table_name: &str,
     config: &crate::model::ProbeConfig,
 ) -> Result<(String, TableProfileView), CoreError> {
-    let temp_table = sample_source_to_analysis_table(source, config).await?;
+    let outcome = sample_source_to_analysis_table_awaiting(source, config, None).await?;
     // 一次令牌 + 一次锁内取齐四段（与 profile_table_view 同一口径）
-    let bundle = insight_engine::get_table_eda_bundle(&temp_table)?;
+    let bundle = insight_engine::get_table_eda_bundle(&outcome.table)?;
     let mut view = TableProfileView::from_profile(&bundle.profile, table_name);
     if let Some(stats) = bundle.column_summary {
         view.fill_column_stats(&stats);
     }
+    view.apply_filtered_source_row_count(outcome.sampling.source_rows);
     view.dup_rows = bundle.dup_rows;
     view.sample = bundle.sample;
-    Ok((temp_table, view))
+    Ok((outcome.table, view))
 }
 
 pub async fn cleanup_old_insight_snapshots(
@@ -1371,6 +1372,24 @@ mod tests {
             single.channel(),
             engine::analysis::channel::AnalysisChannel::Federated { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn source_table_profile_row_count_comes_from_stage_a() {
+        let source = SampleSource::on_duckdb("SELECT * FROM range(20)", "二十行源");
+        let config = config(
+            ProbeAmount::RowCount(3),
+            ProbeColumns::All,
+            None,
+            Some(7),
+        );
+
+        let (_table, view) = profile_source_table(&source, "range", &config)
+            .await
+            .expect("源表画像应成功");
+
+        assert_eq!(view.row_count, 20, "表级行数不能退化成阶段 B 样本行数");
+        assert_eq!(view.columns.len(), 1);
     }
 
     #[test]
