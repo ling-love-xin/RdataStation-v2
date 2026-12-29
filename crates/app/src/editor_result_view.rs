@@ -246,7 +246,6 @@ pub fn sync_input(
         committing: false,
         can_undo,
         can_redo,
-        analysis_items: Vec::new(),
         export_ctx,
     }
 }
@@ -374,12 +373,6 @@ pub struct EditorResultHost {
     /// 读它的地方只有两处：`resync` 灌 `loading_more`（面板据此置灰两钮 + 摆转圈）、
     /// `flush_actions` 之后的即时置位（回执落地前界面上要立刻有反应）。
     pub(crate) fetching: Rc<RefCell<HashSet<DocumentId>>>,
-    /// 【S9】正在跑的那条「分析」（`shared::task` 既有任务层的句柄）。
-    ///
-    /// 一个宿主同时只跑一条：分析回执按原槽位回挂，两条抢同一槽位没有意义；新发起会先取消旧的
-    /// （见 `run_analysis`）。句柄只用于**观测与取消**，不参与执行——执行仍是
-    /// `background_executor` + `cx.spawn`（D11「只换状态层，不动执行机制」）。
-    pub(crate) analysis_task: Option<shared::task::TaskHandle>,
 }
 
 impl EditorResultHost {
@@ -473,7 +466,6 @@ impl EditorResultHost {
             insight_result_set: None,
             open_result_sql: None,
             fetching: Rc::new(RefCell::new(HashSet::new())),
-            analysis_task: None,
         }
     }
 
@@ -677,21 +669,6 @@ impl EditorResultHost {
                             });
                     },
                 ));
-            });
-        }
-
-        // 【结果集二次分析】右键「分析这份结果集…」（M7 台账 §2 `AnalysisCustom` 刀）：
-        // 钩子只入队一条 `AnalysisCustom`，**不开对话框**——开的对话框要 `&mut Window`，
-        // 而钩子签名只有 `&mut App`。真正的确认框在宿主 `dispatch_requests` 里
-        // （那里有 window），确认后回队一条 `Analysis { sql }` 由同一条分派链执行。
-        {
-            let queue_for_analyze = queue.clone();
-            main_grid.update(cx, |state, _cx| {
-                state
-                    .delegate_mut()
-                    .set_analyze_result_set_hook(Rc::new(move |app| {
-                        queue_for_analyze.request(ResultRequest::AnalysisCustom, app);
-                    }));
             });
         }
 
@@ -1612,7 +1589,6 @@ impl EditorResultHost {
         crate::editor_result_page::PageMenuState {
             has_set: set_id.is_some(),
             pinned,
-            can_analyze: delegate.analyze_result_set_available(),
             engine_ready: delegate.enter_engine_available(),
         }
     }

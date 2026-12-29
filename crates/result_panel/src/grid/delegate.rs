@@ -106,12 +106,6 @@ pub type SortResetHook = Rc<dyn Fn(&mut App)>;
 /// 与「按值筛选」同一种分工：**网格只负责说“用户点了谁”**。
 pub type InsightColumnHook = Rc<dyn Fn(&str, &mut App)>;
 
-/// 【结果集二次分析】「分析此结果集」的钩子（宿主接出口时面板才注入）。
-///
-/// 不带参数：整份结果是**面板与宿主的共同真值**（行数据在结果条目里），网格不该
-/// 把 10 万行再拷一遍去传参。宿主自己按当前活动结果物化 → 送洞察。
-pub type AnalyzeResultSetHook = Rc<dyn Fn(&mut App)>;
-
 /// 【遗留 #7】「查看完整值」的钩子（面板注入）：值 / 列名 / 数据列下标 / 视图行。
 /// 弹层是宿主的事（对话框生命周期归宿主），网格只负责发意图。
 pub type PreviewValueHook = Rc<dyn Fn(String, String, usize, usize, &mut App)>;
@@ -325,8 +319,6 @@ pub struct ResultGridDelegate {
     pub(crate) on_sort_reset: Option<SortResetHook>,
     /// 【M8】「洞察此列」的钩子（宿主接端口时面板才注入）
     pub(crate) on_insight_column: Option<InsightColumnHook>,
-    /// 【结果集二次分析】「分析此结果集」的钩子（宿主接端口时面板才注入）
-    pub(crate) on_analyze_result_set: Option<AnalyzeResultSetHook>,
     /// 【进入分析引擎】宿主装好了入口没（窗口那一头归宿主；本档只记一个开关）
     pub(crate) enter_engine_ready: bool,
     /// 【遗留 #7】「查看完整值」的钩子（面板注入）
@@ -1776,29 +1768,11 @@ impl ResultGridDelegate {
         self.on_insight_column.is_some() && self.insight_available
     }
 
-    /// 【结果集二次分析】注入「分析此结果集」钩子（宿主接了出口时面板构造一次）
-    pub fn set_analyze_result_set_hook(&mut self, hook: AnalyzeResultSetHook) {
-        self.on_analyze_result_set = Some(hook);
-    }
-
-    /// 【结果集二次分析】测试用：钩子装上了吗
-    pub fn has_analyze_result_set_hook(&self) -> bool {
-        self.on_analyze_result_set.is_some()
-    }
-
-    /// 【结果集二次分析】入口现在该不该出现：钩子在 + 视图里有行。
-    ///
-    /// 不看 `insight_available`（那要求结果绑定连接）：整份结果物化成一张本地表是
-    /// **本地动作**，与结果来自哪条连接无关——本地拼出来的结果也能再分析。
-    pub fn analyze_result_set_available(&self) -> bool {
-        self.on_analyze_result_set.is_some() && self.view_len() > 0
-    }
-
     /// 【进入分析引擎】宿主装配好了入口（窗口归宿主：临时表 / 持久表两档都在那一头）。
     ///
     /// 为什么不用钩子：开窗要 `&mut Window`，而右键菜单点击只拿得到 `&mut App`。
     /// 所以这一项走**请求队列**（`ResultRequest::EnterEngine`），宿主在 `render` 的
-    /// 排空里带着窗口处理——与「分析」那几项同一条路。
+    /// 排空里带着窗口处理。
     pub fn set_enter_engine_ready(&mut self, ready: bool) {
         self.enter_engine_ready = ready;
     }

@@ -590,15 +590,6 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
             }),
             None => Plan::Refused("这条历史已经不在状态里了".to_string()),
         },
-        // ---------- 分析：**不**由执行通道承担（刀 10）----------
-        //
-        // 宿主已在 `dispatch_requests` 里就地拦下 `AnalysisCustom` / `Analysis`
-        // （进程内 DuckDB 的桥接表执行，见 `editor_result_analysis`）。走到这里说明有
-        // 人绕过了宿主——如实拒绝，比拿源库连接去跑一条引用本地结果集表的语句（源库
-        // 上必然「表不存在」）安全。
-        ResultRequest::Analysis { .. } => Plan::Refused(
-            "分析走本地 DuckDB 桥接（见 editor_result_analysis），不经执行通道".to_string(),
-        ),
         // ---------- 引用行：另起一份结果 ----------
         ResultRequest::OpenReferenceRows { sql } => {
             if sql.trim().is_empty() {

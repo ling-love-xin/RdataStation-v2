@@ -496,7 +496,6 @@ impl ResultPanel {
             result_can_copy: false,
             fetching_more: false,
             export_ctx: None,
-            analysis_items: Vec::new(),
             pending_changes: 0,
             committing: false,
             can_undo: false,
@@ -951,7 +950,6 @@ impl ResultPanel {
         self.result_can_copy = input.can_copy;
         self.result_is_analysis = input.is_analysis;
         self.export_ctx = input.export_ctx;
-        self.analysis_items = input.analysis_items;
         self.pending_changes = input.pending_changes;
         self.committing = input.committing;
         self.can_undo = input.can_undo;

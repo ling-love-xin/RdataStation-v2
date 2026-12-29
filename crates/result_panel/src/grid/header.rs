@@ -507,8 +507,7 @@ pub(crate) fn render_th(
         freeze_prefix_allowed: column != usize::MAX && delegate.can_freeze_through(column),
         hidden_columns: delegate.hidden.len(),
         insight: delegate.insight_available(),
-        // 列头菜单只做列级动作：整表「分析此结果集」不在这一组（见 `column_menu_items`）
-        analyze: false,
+        // 列头菜单只做列级动作：整表入口不在这一组。
         enter_engine: false,
         table: delegate.result_table.clone(),
         column_filter_active: delegate.has_column_filter(column),

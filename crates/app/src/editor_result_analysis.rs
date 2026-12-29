@@ -1,142 +1,12 @@
-﻿// 责任: 结果集二次分析的执行器（M7 台账 §2 `AnalysisCustom` 刀）——把一条 `AnalysisRequest`
-//       变成一份可落进结果区的新表，不做落位、不碰 store、不碰 UI。
-//
-// 口径（与 `result_panel::analysis` 的模型层对齐）：
-// - 数据来源是**当前结果已抓到的行**，不重跑源库：先物化成进程内 DuckDB 里的一张本地表
-//   （`analysis::result_set::materialize_cells`，**Arrow 直灌**、建表即登记）；
-//   `Query` 档**去前缀**命名，身份靠登记表 owner（`process`）——不要按 `tmp_q_` 找表。
-// - `{table}` 是分析 SQL 里唯一占位符，由这里替换成实际表名——模型层给的是带占位符的
-//   模板，替换只发生在引擎侧（不在界面拼字符串）；
-// - 执行跑在进程单例（`analysis::result_set::open_for_result_set`），与源库连接无关；
-// - 失败交给调用方一句可读原因；成功交 `TableData` + 耗时 + 桥接行数。
-//
-// 类型口径（2026-12-22 K10b 起）：桥接按 `CellValue` 的族推 Arrow 列类型（整列 Int → BIGINT、
-// Int/Float 混 → DOUBLE、整列 Bool → BOOLEAN、其余 → VARCHAR），**并把驱动原话类型一起交给
-// 建表**（`AnalysisRequest::column_types` → `materialize_cells` 的 `declared`）：
-// `numeric(38,10)` / `date` / `timestamptz` 这类「Arrow 里只是 Utf8、语义却更窄」的列
-// 会按声明类型建表；值预检不通过（放不下 / 解析不了）就退回 VARCHAR——值原文照存，
-// 不 pretend 成那个类型，也不静默舍入。判据单点在
-// `engine::duckdb::temp_table::types::text_column_decl`。
-// 旧「按显示文本建表」那条（整列 VARCHAR）只服务提示文案的历史口径，已不再使用。
-//
-// 生命周期：`Query` 档**没有 TTL / 上限**，归属表层（数据对象面板）——用户在那儿删；
-// 切项目由 `project_host::clear_result_temp_tables` 整档清场。
-//
-// 任务化（S9，2026-12-22）：执行带 `shared::task::TaskHandle`（既有任务层，D11 那套，
-// 不另起一套）。两个阶段「桥接 / 执行」各写一次 `Running`，收尾写 `Done` / `Cancelled` /
-// `Failed`。取消粒度是**阶段之间**：`materialize` 与 DuckDB `run` 都是不可中断的同步调用，
-// 点取消后最坏等当前这一次建表 / 查询跑完再停，不会悄悄继续下一步。
-// 取消时**不删**已桥接的表：它是 `Query` 档的合法中间结果（表层可删），删掉等于丢用户数据。
+﻿//! 结果集按需物化到 DuckDB 表的应用层执行器。
+//!
+//! 本模块只负责把已确认的结果数据写入分析库，或从源库分段续取后写入；不负责命名弹窗、
+//! 任务调度、结果页落位和 UI 状态。临时表与持久表的命名、注释、登记和重名策略由上层
+//! 对话框及表源登记模块决定。
 
-use editor_model::result::TableData;
 use result_panel::analysis::AnalysisRequest;
 
-/// 一次分析执行的结果（落位与 `analysis` 标记由宿主加，见 `editor_result::placement_of`）
-#[derive(Debug)]
-pub struct AnalysisOutcome {
-    /// 分析出来的表（列 / 行 / 截断位全在 `TableData` 里）
-    pub table: TableData,
-    /// 桥接用的本地结果集表实际名（诊断 / 测试收尾用；界面不展示）
-    pub table_name: String,
-    /// 本次执行耗时（`None` = 没跑成，由调用方按错误处理，这里不带）
-    pub elapsed_ms: u64,
-    /// 桥接了多少行（结果提示文案用；与 `AnalysisRequest::bridged_rows` 同值，但这里按
-    /// **实际参与建表的行数**给，防止将来加了截断后提示还说全量）
-    pub bridged_rows: usize,
-}
-
-/// 跑一条分析请求：物化 → 替换 `{table}` → 在进程单例上执行。
-///
-/// 全程同步阻塞（DuckDB 调用本身是同步的）；调用方负责放到后台线程，别在 UI 线程直接调。
-///
-/// 【S9】`task` 是既有任务层（`shared::task`）的句柄：阶段进度与终态都由这里写，
-/// 调用方只负责把句柄挂到界面（进度文案 / 取消入口）。取消只在阶段之间生效，见文件头。
-pub fn run(
-    request: &AnalysisRequest,
-    task: &shared::task::TaskHandle,
-) -> Result<AnalysisOutcome, String> {
-    let outcome = run_inner(request, task);
-    match &outcome {
-        Ok(_) => {}
-        Err(_) => {
-            // 取消 = 用户自己叫停，不是失败（任务窗口的「已取消」与「失败」要分得清）
-            if task.is_cancelled() {
-                task.set_state(shared::task::TaskState::Cancelled);
-            } else if let Err(reason) = &outcome {
-                task.fail(reason.clone());
-            }
-        }
-    }
-    outcome
-}
-
-/// 真正的执行体：阶段进度就地推进，终态交给 [`run`] 决断（一处判取消 / 失败）。
-fn run_inner(
-    request: &AnalysisRequest,
-    task: &shared::task::TaskHandle,
-) -> Result<AnalysisOutcome, String> {
-    use shared::task::TaskProgress;
-
-    if !result_panel::analysis::is_runnable(&request.sql) {
-        return Err("没有可执行的分析 SQL（输入是空的）".to_string());
-    }
-    if task.is_cancelled() {
-        return Err("已取消".to_string());
-    }
-    let started = std::time::Instant::now();
-    let bridged_rows = request.rows.len();
-    task.set_running(
-        TaskProgress::new("桥接").with_note(format!("正在把 {bridged_rows} 行灌进本地分析库…")),
-    );
-    let table_name = materialize(request)?;
-    if task.is_cancelled() {
-        return Err("已取消".to_string());
-    }
-    let sql = sql_for(&request.sql, &table_name);
-
-    // 单条语句：`total` 留 `None`，界面按不定量渲染，不编假进度
-    task.set_running(TaskProgress::new("执行").with_note("正在本地分析库执行 SQL…".to_string()));
-    let handle = engine::analysis::result_set::open_for_result_set("结果集分析")
-        .map_err(message)?;
-    let result = handle.run(&sql).map_err(message)?;
-    if task.is_cancelled() {
-        // 回执已产出但用户不要了：不落结果集，表留着（`Query` 档，表层可删）
-        return Err("已取消".to_string());
-    }
-    let elapsed_ms = elapsed(started);
-    let rows = result.total_rows();
-    let table = crate::editor_ports::sql::table(result, false).map_err(message)?;
-    task.finish(Some(format!("分析完成：{rows} 行 · {elapsed_ms} ms")));
-    Ok(AnalysisOutcome {
-        table,
-        table_name,
-        elapsed_ms,
-        bridged_rows,
-    })
-}
-
-/// 把请求里的行物化成一张本地结果集表，返回实际表名。
-///
-/// 列类型走驱动声明（`request.column_types`）：这是桥接与源库类型事实对齐的唯一入口，
-/// 别把这里退回只传 `columns`——那样 `numeric` / `date` 又全落 VARCHAR。
-fn materialize(request: &AnalysisRequest) -> Result<String, String> {
-    let rows = typed_rows(request);
-    engine::analysis::result_set::materialize_cells(
-        &request.columns,
-        &request.column_types,
-        &rows,
-        "editor-analysis",
-    )
-    .map_err(message)
-}
-
-/// 【进入分析引擎】临时档的**前置建表**：把这份结果灌成一张系统命名的 `rds_tmp` 表。
-///
-/// 为什么先建一张系统命名的：用户在窗口里确认名字之前，表就已经落好了（Arrow 直灌），
-/// 确认后只需 `ALTER TABLE … RENAME`（见 `engine_table_dialog`），不重搬一次数据。
-///
-/// 表名走引擎的 `Query` 档生成器（无前缀、带时间戳与随机尾）：它是**过渡名**，
-/// 落地即换成用户那个名字，不该出现在面板上，也不该和用户表撞名。
+/// 临时 staging 表名；用户确认命名后由对话框/登记链路完成最终提升或重命名。
 pub fn staging_table_name(label: &str) -> String {
     engine::duckdb::generate_unique_name(
         engine::duckdb::TempTableSource::Query,
@@ -144,7 +14,9 @@ pub fn staging_table_name(label: &str) -> String {
     )
 }
 
-/// 把请求里的行灌进 `rds_tmp.<name>`（用户命名；撞名覆盖）。
+/// 把当前内存结果行写入指定表。
+///
+/// 列类型使用驱动声明类型；无法承载实际值时由引擎按既有规则退回文本，避免静默截断。
 pub fn materialize_named(request: &AnalysisRequest, name: &str) -> Result<(), String> {
     let rows = typed_rows(request);
     engine::analysis::result_set::materialize_cells_named(
@@ -158,7 +30,7 @@ pub fn materialize_named(request: &AnalysisRequest, name: &str) -> Result<(), St
     .map_err(message)
 }
 
-/// 已在结果落表档中的完整数据，用 CTAS 复制成命名 staging，避免整表读回 Rust 堆。
+/// 已在结果落表档中的完整数据，用 CTAS 复制成目标表，避免整表读回 Rust 堆。
 pub fn copy_result_table_named(source_table: &str, target: &str) -> Result<(), String> {
     let instance = engine::duckdb::instance::instance()
         .map_err(|reason| format!("分析实例起不来：{reason}"))?;
@@ -172,10 +44,7 @@ pub fn copy_result_table_named(source_table: &str, target: &str) -> Result<(), S
         session,
         label: "进入分析引擎",
     };
-    let select = format!(
-        "SELECT * FROM {}",
-        engine_quote_ident(source_table)
-    );
+    let select = format!("SELECT * FROM {}", engine_quote_ident(source_table));
     engine::analysis::result_set::create_from_sql_named(&handle, &select, target)
         .map(|_| ())
         .map_err(|reason| format!("复制结果落表失败：{reason}"))
@@ -240,14 +109,10 @@ fn engine_quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// 桥接行 → typed `CellValue`（**Arrow 直灌的输入**，类型保真）。
+/// 桥接行 → typed `CellValue`（Arrow 直灌的输入，类型保真）。
 ///
-/// 只做一件事：把「位图说空」的格换成 `CellValue::Null`。位图缺格（`Unknown` / 形状不齐）时由
-/// `NullBits::is_null` 自己退回**文本判据**（文本 `== "NULL"` 才算空）——那是 `NullBits` 的既有
-/// 口径，与结果面板 `entry.is_null(row, col)` 同一条判断，不另写一套。
-///
-/// 不转字符串：数值 / 布尔按族进 Arrow（`BIGINT` / `DOUBLE` / `BOOLEAN`），二次分析里
-/// `sum()`、比较、排序才是真语义；转文本那条（`materialize_rows`）会让整列落 `VARCHAR`。
+/// 位图说空才是 NULL；位图缺格时由 `NullBits::is_null` 按既有文本判据处理，
+/// 与结果面板显示口径保持一致。
 fn typed_rows(request: &AnalysisRequest) -> Vec<Vec<cell::CellValue>> {
     request
         .rows
@@ -270,36 +135,21 @@ fn typed_rows(request: &AnalysisRequest) -> Vec<Vec<cell::CellValue>> {
         .collect()
 }
 
-/// 分析 SQL 的占位符替换（唯一一处；模型层只给带 `{table}` 的模板）
-fn sql_for(sql: &str, table: &str) -> String {
-    sql.replace("{table}", table)
-}
-
-fn elapsed(started: std::time::Instant) -> u64 {
-    // 替身：`Instant` 在测试里也走同一路径；毫秒下限给 0，不编「未知」
-    started.elapsed().as_millis() as u64
-}
-
 fn message(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
 #[cfg(test)]
 mod tests {
-    // 安全模式：不通配导入
-    use super::{sql_for, typed_rows};
+    use super::typed_rows;
     use cell::CellValue;
-    use shared::NullBits;
-    use shared::StoragePref;
     use result_panel::analysis::AnalysisRequest;
+    use shared::NullBits;
 
     fn request(rows: Vec<Vec<&str>>, nulls: NullBits) -> AnalysisRequest {
         AnalysisRequest {
-            sql: "SELECT count(*) FROM {table}".to_string(),
             columns: vec!["v".to_string()],
-            // 这三条夹具都不带驱动类型（`None` = 没声明），类型保真那条用例自己填
             column_types: vec![None],
-            // `AnalysisRequest::rows` 是 typed 表（`store::Rows`），从 `Vec<Vec<String>>` 转入
             rows: {
                 let cells: Vec<Vec<String>> = rows
                     .into_iter()
@@ -308,45 +158,10 @@ mod tests {
                 cells.into()
             },
             nulls,
-            dropped_rows: 0,
-            fact: None,
-            pref: StoragePref::Auto,
-            source_set: 0,
         }
     }
 
-    /// typed 行的夹具（真库端到端用：数值 / 布尔要按族进 Arrow，就走这里）
-    fn typed_request(rows: Vec<Vec<CellValue>>, columns: Vec<&str>, nulls: NullBits) -> AnalysisRequest {
-        AnalysisRequest {
-            sql: "SELECT count(*) FROM {table}".to_string(),
-            columns: columns.iter().map(|v| v.to_string()).collect(),
-            column_types: columns.iter().map(|_| None).collect(),
-            rows: result_panel::store::Rows::from_matrix(rows),
-            nulls,
-            dropped_rows: 0,
-            fact: None,
-            pref: StoragePref::Auto,
-            source_set: 0,
-        }
-    }
-
-    /// 【S9】任务句柄夹具：不关心进度的纯执行用例也要一个（签名强制）。
-    fn task() -> shared::task::TaskHandle {
-        shared::task::TaskHandle::new()
-    }
-
-    /// 占位符替换：模板里 `{table}` → 实际表名，其余原样
-    #[test]
-    fn the_placeholder_is_replaced_with_the_bridge_table() {
-        let sql = sql_for(
-            "SELECT count(*) AS \"行数\" FROM {table}",
-            "tmp_q_result_1",
-        );
-        assert_eq!(sql, "SELECT count(*) AS \"行数\" FROM tmp_q_result_1");
-    }
-
-    /// 位图说空才是 NULL；字符串 `"NULL"` 在位图说「不空」时必须原样进库
-    /// （否则 DuckDB 里凭空多出 NULL，count / distinct 全错）
+    /// 位图说空才是 NULL；字符串 `"NULL"` 在位图说「不空」时必须原样进库。
     #[test]
     fn the_bridge_takes_the_null_bitmap_not_the_literal_text() {
         let nulls = NullBits::Exact {
@@ -354,18 +169,22 @@ mod tests {
             bits: std::sync::Arc::from(vec![false, true]),
         };
         let rows = typed_rows(&request(vec![vec!["NULL"], vec!["x"]], nulls));
-        assert_eq!(rows[0][0], CellValue::Text("NULL".to_string()), "第 1 行是字符串 'NULL'，不是空值");
+        assert_eq!(
+            rows[0][0],
+            CellValue::Text("NULL".to_string()),
+            "第 1 行是字符串 'NULL'，不是空值"
+        );
         assert_eq!(rows[1][0], CellValue::Null, "第 2 行才是真 NULL");
     }
 
-    /// 位图 `Unknown` 时退回文本判据：文本 `"NULL"` 算空（历史行为，`NullBits` 常量口径）
+    /// 位图 `Unknown` 时退回文本判据：文本 `"NULL"` 算空（历史行为，`NullBits` 常量口径）。
     #[test]
     fn unknown_bits_judge_by_the_text() {
         let rows = typed_rows(&request(vec![vec!["NULL"]], NullBits::Unknown));
         assert_eq!(rows[0][0], CellValue::Null);
     }
 
-    /// 行宽与列宽一致（模型层已校验过；这里只钉「不做意外截断」）
+    /// 行宽与列宽一致；这里只钉「不做意外截断」。
     #[test]
     fn every_row_is_bridged_whole() {
         let rows = typed_rows(&request(
@@ -375,137 +194,4 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert!(rows.iter().all(|row| row.len() == 1));
     }
-
-    /// 真库端到端：**驱动声明的类型要落到桥接表上**（K10b）。
-    ///
-    /// `numeric(10,2)` / `date` 在 Arrow 里都只是 `Utf8`（`CellValue::Text`），不传声明就
-    /// 会建成 VARCHAR——`sum()` 与日期比较的语义跟源库不一致。这条钉：
-    /// 声明进了 DDL（`sum(amount)` 出 `12.84`、`max(day)` 出日期），且值没有失真。
-    #[test]
-    fn the_bridge_keeps_the_declared_types_of_text_columns() {
-        let mut request = typed_request(
-            vec![
-                vec![
-                    CellValue::Text("12.34".to_string()),
-                    CellValue::Text("2026-12-22".to_string()),
-                ],
-                vec![
-                    CellValue::Text("0.50".to_string()),
-                    CellValue::Text("2026-01-01".to_string()),
-                ],
-            ],
-            vec!["amount", "day"],
-            NullBits::Unknown,
-        );
-        request.column_types = vec![
-            Some("numeric(10,2)".to_string()),
-            Some("date".to_string()),
-        ];
-        request.sql =
-            "SELECT sum(amount) AS \"合计\", max(day) AS \"最近\" FROM {table}".to_string();
-
-        let outcome = super::run(&request, &task()).expect("分析真跑通");
-        assert_eq!(outcome.table.rows()[0][0].as_text(), "12.84", "DECIMAL 列的 sum 是真数值");
-        assert_eq!(
-            outcome.table.rows()[0][1].as_text(),
-            "2026-12-22",
-            "DATE 列的比较是真日期"
-        );
-
-        let handle = engine::analysis::result_set::open_for_result_set("test-cleanup")
-            .expect("句柄");
-        handle
-            .run(&format!("DROP TABLE IF EXISTS {}", outcome.table_name))
-            .expect("删桥接表");
-    }
-
-    /// 声明放不下值 → 该列退回 `VARCHAR`：**值原文照存**，不失败也不舍入。
-    ///
-    /// `numeric(3,2)` 的整数位只容得下 1 位（`12.34` 是 2 位）；硬按 DECIMAL 建表会让
-    /// DuckDB 在 append 时舍成 `12.34 → 溢出/舍入`，整份分析入口就不可用。
-    #[test]
-    fn the_bridge_falls_back_to_text_when_the_declaration_cannot_hold_the_values() {
-        let mut request = typed_request(
-            vec![vec![CellValue::Text("12.34".to_string())]],
-            vec!["amount"],
-            NullBits::Unknown,
-        );
-        request.column_types = vec![Some("numeric(3,2)".to_string())];
-        request.sql = "SELECT typeof(amount) AS \"类型\", amount AS \"值\" FROM {table}".to_string();
-
-        let outcome = super::run(&request, &task()).expect("分析真跑通");
-        assert_eq!(outcome.table.rows()[0][0].as_text(), "VARCHAR", "放不下就退文本");
-        assert_eq!(outcome.table.rows()[0][1].as_text(), "12.34", "值一位都不许丢");
-
-        let handle = engine::analysis::result_set::open_for_result_set("test-cleanup")
-            .expect("句柄");
-        handle
-            .run(&format!("DROP TABLE IF EXISTS {}", outcome.table_name))
-            .expect("删桥接表");
-    }
-
-    /// 真库端到端：物化 → 替换占位符 → 在进程单例上执行 → 转 `TableData`。
-    ///
-    /// 这里同时钉**类型保真**：`id` 列是 typed `CellValue::Int`，Arrow 直灌进 `BIGINT`，
-    /// 所以 `sum(id)` 能算；旧「按显示文本建表」（整列 VARCHAR）会在这里报 cast 错。
-    ///
-    /// 【S9】顺带钉任务的终态：跑通 = `Done`（带一句「分析完成：N 行 · X ms」）。
-    ///
-    /// 收尾要 DROP，别把表留给同进程的其它用例。
-    #[test]
-    fn the_count_analysis_runs_on_the_bridge_table() {
-        // 位图（row-major、cols=2）：只有第 2 行的 `tag`（下标 3）是 NULL，`id` 三行都在
-        let nulls = NullBits::Exact {
-            cols: 2,
-            bits: std::sync::Arc::from(vec![false, false, false, true, false, false]),
-        };
-        let mut request = typed_request(
-            vec![
-                vec![CellValue::Int(1), CellValue::Text("a".to_string())],
-                vec![CellValue::Int(2), CellValue::Null],
-                vec![CellValue::Int(3), CellValue::Text("c".to_string())],
-            ],
-            vec!["id", "tag"],
-            nulls,
-        );
-        request.sql = "SELECT count(*) AS \"行数\", sum(id) AS \"合计\" FROM {table}".to_string();
-
-        let task = task();
-        let outcome = super::run(&request, &task).expect("分析真跑通");
-        assert_eq!(outcome.bridged_rows, 3);
-        assert!(
-            matches!(task.state(), shared::task::TaskState::Done(Some(_))),
-            "跑通就落 Done（带一句完成说明）：{:?}",
-            task.state()
-        );
-        assert!(!outcome.table_name.starts_with("tmp_"), "结果集去前缀: {}", outcome.table_name);
-        assert_eq!(outcome.table.row_count(), 1);
-        assert_eq!(outcome.table.rows()[0][0].as_text(), "3");
-        assert_eq!(outcome.table.rows()[0][1].as_text(), "6", "sum(id) 能算 = 数值列没被转成文本");
-
-        // 收尾：进程单例是共享的
-        let handle = engine::analysis::result_set::open_for_result_set("test-cleanup")
-            .expect("句柄");
-        handle
-            .run(&format!("DROP TABLE IF EXISTS {}", outcome.table_name))
-            .expect("删桥接表");
-    }
-
-    /// 【S9】取消先于执行：`run` 一眼就退，任务落 `Cancelled`（不是 `Failed`），
-    /// 而且**不建表**——取消不该在分析库里留垃圾。
-    #[test]
-    fn a_cancelled_task_stops_before_bridging_and_ends_up_cancelled() {
-        let request = typed_request(vec![vec![CellValue::Int(1)]], vec!["id"], NullBits::Unknown);
-        let task = task();
-        task.cancel();
-
-        let outcome = super::run(&request, &task);
-        assert_eq!(outcome.expect_err("取消要先于建表退出"), "已取消");
-        assert!(
-            matches!(task.state(), shared::task::TaskState::Cancelled),
-            "取消是独立终态，不能算失败：{:?}",
-            task.state()
-        );
-    }
-
 }

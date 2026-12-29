@@ -363,7 +363,6 @@ fn demo_input() -> ResultSyncInput {
         committing: false,
         can_undo: false,
         can_redo: false,
-        analysis_items: Vec::new(),
         export_ctx: Some(ExportCtx {
             connection: Some("P·orders".to_string()),
             entry_sql: Some((sql, 0)),

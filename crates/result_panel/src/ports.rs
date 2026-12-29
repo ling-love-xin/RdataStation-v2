@@ -240,14 +240,10 @@ pub enum ResultRequest {
     CommitPending,
     /// 批量撤销待提交变更
     RollbackPending,
-    /// 分析菜单项（对已抓行跑聚合 SQL）
-    Analysis { sql: String },
-    /// 分析菜单「自定义」项（弹输入框，模板预填）
-    AnalysisCustom,
     /// 【进入分析引擎】结果区右键「进入分析引擎…」：宿主开窗——表名 + 注释 + 两档去处
     /// （临时表 `rds_tmp` / 持久表 `analytics.main`）。
     ///
-    /// 为什么要入队：开窗要 `&mut Window`，而菜单点击只拿得到 `&mut App`（同 [`Self::Analysis`]）。
+    /// 为什么要入队：开窗要 `&mut Window`，而菜单点击只拿得到 `&mut App`。
     EnterEngine,
     /// 顶部「洞察」：宿主负责全量取数 / 写入 `rds_tmp` 隐藏来源并打开洞察取数流程。
     RequestInsightResultSet,

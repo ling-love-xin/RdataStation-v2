@@ -201,7 +201,6 @@ impl ColumnBrowserDelegate {
             freeze_prefix_allowed: grid_delegate.can_freeze_through(data_col),
             hidden_columns: grid_delegate.hidden_count(),
             insight: false,
-            analyze: false,
             enter_engine: false,
             table: None,
             column_filter_active: false,

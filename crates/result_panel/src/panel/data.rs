@@ -132,10 +132,6 @@ pub struct GridPayload {
     pub local: Option<crate::rowset::LocalRowSet>,
 }
 
-/// 分析菜单项（宿主算好传入：只含渲染要的文案与动作载荷；类型统一用
-/// [`crate::analysis::AnalysisItem`]——编辑器侧的 `analysis::menu_items` 返回同一类型）
-pub use crate::analysis::AnalysisItem;
-
 /// 导出菜单的静态上下文（**render 期纯读素材**；键列查询由宿主在 sync（事件路径）算好）
 #[derive(Debug, Clone)]
 pub struct ExportCtx {
@@ -219,8 +215,6 @@ pub struct ResultSyncInput {
     pub can_undo: bool,
     /// 【#28-B3】组合重做栈是否非空（与 [`Self::can_undo`] 对称）
     pub can_redo: bool,
-    /// 分析菜单项（空 = 不摆分析按钮）
-    pub analysis_items: Vec<AnalysisItem>,
     /// 导出菜单上下文（`None` = 不摆导出按钮）
     pub export_ctx: Option<ExportCtx>,
 }
@@ -522,8 +516,6 @@ pub struct ResultPanel {
     pub(crate) fetching_more: bool,
     /// 导出菜单静态上下文（sync 写入；render 期只读）
     pub(crate) export_ctx: Option<ExportCtx>,
-    /// 分析菜单项（sync 写入；render 期只读）
-    pub(crate) analysis_items: Vec<AnalysisItem>,
     /// 待提交变更数（sync 写入；> 0 才摆提交 / 撤销对）
     pub(crate) pending_changes: usize,
     /// 提交中（sync 写入；提交按钮置灰）
