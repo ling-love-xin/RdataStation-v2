@@ -1179,6 +1179,20 @@ impl InsightView {
         cx.notify();
     }
 
+    /// 用户主动取消取样后的可恢复终态。
+    ///
+    /// 任务中心的句柄已经是 `Cancelled`；面板不能再把后续 `fail()` 当成普通执行错误，
+    /// 但要退出 Loading 并保留重试入口。加载 tick 会在下次唤醒时自行退订。
+    pub fn mark_profile_cancelled(&mut self, cx: &mut Context<Self>) {
+        self.loading_note = None;
+        self.active_task = None;
+        self.state = InsightPanelState::Error {
+            message: "取样已取消，可重试或调整条件后重新发起".to_string(),
+            retryable: true,
+        };
+        cx.notify();
+    }
+
     /// ⟳ 与「重试」共用：重新加载**当前 Tab 看的东西**（保持 Tab 与折叠偏好）。无目标时不动。
     ///
     /// 按 Tab 而不是按目标种类发：用户在「表」Tab 上点 ⟳，想重算的是表探查，

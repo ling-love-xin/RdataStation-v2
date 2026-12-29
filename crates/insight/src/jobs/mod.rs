@@ -498,6 +498,52 @@ mod tests {
         });
     }
 
+    /// 多源取样在开始前已被取消时，面板应进入可重试取消态，而不是把取消误报成来源失败。
+    #[gpui_kit::test]
+    fn cancelled_multi_source_profile_returns_cancelled_panel(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+
+        let registered = Rc::new(RefCell::new(false));
+        let registrar: super::TaskRegistrar = {
+            let registered = registered.clone();
+            Rc::new(move |_title, task, _cx| {
+                *registered.borrow_mut() = true;
+                task.cancel();
+            })
+        };
+        let panel = cx.update(|cx| cx.new(InsightView::new));
+        let sources = vec![
+            crate::model::SampleSource::new("missing-conn-1", "SELECT 1", "source-1")
+                .with_editor_session("doc-cancel-1", None),
+            crate::model::SampleSource::new("missing-conn-2", "SELECT 2", "source-2")
+                .with_editor_session("doc-cancel-2", None),
+        ];
+        let request = ProfileRequest::SourceTables {
+            sources,
+            active: 0,
+            table_name: "orders".to_string(),
+            config: crate::model::ProbeConfig::sample_default(),
+        };
+
+        cx.update(|cx| {
+            request_profile_with_registrar(&panel, None, request, cx, Some(&registrar));
+        });
+        assert!(*registered.borrow(), "多源任务应先登记到任务中心");
+
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let view = panel.read(cx);
+            assert!(view.active_task().is_none(), "取消后应解绑面板活动任务");
+            match view.state() {
+                InsightPanelState::Error { message, retryable } => {
+                    assert!(*retryable, "取消后应允许重试");
+                    assert!(message.contains("已取消"), "应显示取消文案：{message}");
+                }
+                other => panic!("应为可重试取消错误态，实际 {other:?}"),
+            }
+        });
+    }
+
     /// 取样档迷你统计（Q2 / C7）：对评估全表查询级过滤现算，逐列回填 `mini_stats`
     /// （数值直方图 / 文本 Top3 / 布尔占比），且**不覆盖评估产物**（stats_detail 保留）。
     #[gpui_kit::test]

@@ -257,6 +257,9 @@ pub fn request_profile_with_registrar(
                         batch.push(one);
                     }
                     for (index, one) in batch.into_iter().enumerate() {
+                        if task.is_cancelled() {
+                            break;
+                        }
                         let label = one.label.clone();
                         let one_cfg = config.clone();
                         // 取数超预算要能停下来问用户：把任务句柄交给取数（D4）
@@ -281,12 +284,20 @@ pub fn request_profile_with_registrar(
                                 identities.push(Some(outcome.sampling));
                                 sampled.push(Some(outcome.table));
                             }
+                            Err(_err) if task.is_cancelled() => {
+                                // 取消竞争中驱动刚好返回错误时，按用户取消收尾，不把它汇总成来源失败。
+                                identities.push(None);
+                                sampled.push(None);
+                            }
                             Err(err) => {
                                 failures
                                     .push((label, InsightService::describe_error(&err).message));
                                 identities.push(None);
                                 sampled.push(None);
                             }
+                        }
+                        if task.is_cancelled() {
+                            break;
                         }
                         let done = index + 1;
                         task.advance(|progress| {
@@ -329,6 +340,17 @@ pub fn request_profile_with_registrar(
                             });
                         }
                     }
+                    if task.is_cancelled() {
+                        if let Some(table) = active_table {
+                            let _ = weak.update(cx, |panel, cx| {
+                                panel.set_source_sample_at(active, table, cx)
+                            });
+                        }
+                        let _ = weak.update(cx, |panel, cx| {
+                            panel.mark_profile_cancelled(cx)
+                        });
+                        return;
+                    }
                     if !failures.is_empty() {
                         let text = failures
                             .iter()
@@ -353,6 +375,12 @@ pub fn request_profile_with_registrar(
                             .map(|view| ProfileOutcome::SourceTable { temp_table: table, view })
                     });
                     let result = profile_task.await;
+                    if task.is_cancelled() {
+                        let _ = weak.update(cx, |panel, cx| {
+                            panel.mark_profile_cancelled(cx)
+                        });
+                        return;
+                    }
                     match &result {
                         Ok(_) => task.finish(Some("洞察已就绪".into())),
                         Err(err) => task.fail(err.to_string()),
@@ -418,6 +446,12 @@ pub fn request_profile_with_registrar(
             let outcome = match sample_task.await {
                 Ok(outcome) => outcome,
                 Err(err) => {
+                    if task.is_cancelled() {
+                        let _ = weak.update(cx, |panel, cx| {
+                            panel.mark_profile_cancelled(cx)
+                        });
+                        return;
+                    }
                     let info = InsightService::describe_error(&err);
                     task.fail(info.message.clone());
                     let _ = weak.update(cx, |panel, cx| {
@@ -427,6 +461,10 @@ pub fn request_profile_with_registrar(
                     return;
                 }
             };
+            if task.is_cancelled() {
+                let _ = weak.update(cx, |panel, cx| panel.mark_profile_cancelled(cx));
+                return;
+            }
             // 本次采样口径的说明（D6）：自动档判定 / 百分比下限兜底，先在取数进度里挂住，
             // 报告头也会一直带着（不是一次性 toast——用户回头要能查到样本为什么是这些行）
             let sample_notice = outcome.notice.clone();
@@ -464,6 +502,10 @@ pub fn request_profile_with_registrar(
                 }
             });
             let result = profile_task.await;
+            if task.is_cancelled() {
+                let _ = weak.update(cx, |panel, cx| panel.mark_profile_cancelled(cx));
+                return;
+            }
             match &result {
                 Ok(_) => task.finish(Some("洞察已就绪".into())),
                 Err(err) => task.fail(err.to_string()),

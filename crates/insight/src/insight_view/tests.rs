@@ -334,6 +334,35 @@ fn error_state_carries_retryability(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn cancelled_profile_returns_to_retryable_error(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let view = cx.new(InsightView::new);
+    let task = shared::task::TaskHandle::new();
+    task.cancel();
+
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.set_target(column_target(), cx);
+            view.set_loading_note(Some("正在取样…".into()), cx);
+            view.set_active_task(Some(task), cx);
+            view.mark_profile_cancelled(cx);
+        });
+    });
+
+    view.update(cx, |view, _| {
+        assert!(view.active_task().is_none(), "取消后必须解绑活动任务");
+        assert!(view.loading_note().is_none(), "取消后不得残留加载说明");
+        match view.state() {
+            InsightPanelState::Error { message, retryable } => {
+                assert!(*retryable, "取消后应保留重试入口");
+                assert!(message.contains("已取消"), "文案应说明是用户取消：{message}");
+            }
+            other => panic!("应为可重试错误态，实际 {other:?}"),
+        }
+    });
+}
+
+#[gpui_kit::test]
 fn set_tab_ignores_out_of_range_index(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let view = cx.new(InsightView::new);
