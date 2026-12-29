@@ -2,7 +2,7 @@
 //!
 //! 自 `view.rs` 拆分（行为不变）。
 
-use shared::i18n::tr;
+use shared::i18n::{tr, tr_fmt};
 use shared::task::TaskState;
 
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
@@ -209,7 +209,7 @@ pub(super) fn task_center_item(
 ) -> AnyElement {
     let active = center.active_count();
     let label = if active > 0 {
-        format!("任务 {active}")
+        tr_fmt("任务 {}", &[&active])
     } else {
         tr("任务").to_string()
     };
