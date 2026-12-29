@@ -14,7 +14,7 @@
 *取数立本，分析明道；数不虚取，析不妄断。*
 
 [![Rust](https://img.shields.io/badge/Rust-edition%202024-000000?logo=rust&logoColor=white)](https://www.rust-lang.org)
-[![GPUI-kit](https://img.shields.io/badge/GPUI--kit-0.13.0-4B8BBE)](https://gpui-kit.com)
+[![GPUI-kit](https://img.shields.io/badge/GPUI--kit-1.1.0-4B8BBE)](https://gpui-kit.com)
 [![DuckDB](https://img.shields.io/badge/DuckDB-2.0.1-FFF000)](https://duckdb.org)
 [![SQLite](https://img.shields.io/badge/SQLite-rusqlite-003B57?logo=sqlite&logoColor=white)](https://sqlite.org)
 [![Crates](https://img.shields.io/badge/workspace-35%20crates-6E4AFF)](#架构)
@@ -420,7 +420,7 @@ RdataStation-v2/
 
 | 里程碑 | 状态 | 说明 |
 | --- | --- | --- |
-| **beta 0.2.22**（`RDS-beta-0.2.22`） | ⏳ 待发布 | 2026-12-27，工作区版本 `0.2.22`，相对 0.2.21 **101 个提交**；三条主线：**每个项目一把自己的凭据钥匙**（换机 / 换数据根 / 只拷项目目录也能解密，失败进持久通知中心并给「重新输入密码」「从旧数据根导入钥匙」两个出口）· **渲染内核升到 gpui-kit 1.1.0（整仓 path vendor）** · **结果集 10 万行 × 8 列滚动 p95 291.7 → 20.1 ms**。另有编辑器行号区 / 折叠箭头对齐 VS Code、插件安装闸门 H1 / H2 / H3 / H6、`appearance.locale` 跟随系统、编码探测补 `chardetng`、全仓 rustfmt 归零 + CI `fmt` 门禁、主查询失败不占结果标签并改在正文画错误卡。全量验证：`cargo fmt --all -- --check` exit 0，六个红灯逐条单跑全绿；`cargo clippy --workspace --all-targets -D warnings` 与全量测试**待复验**（本机 D 盘写满，`LNK1180` 中断链接，清出空间后补跑） |
+| **beta 0.2.22**（`RDS-beta-0.2.22`） | ⏳ 待发布 | 2026-12-30，工作区版本 `0.2.22`，相对 0.2.21 **199 个提交（195 非 merge）**；三条主线：**每个项目一把自己的凭据钥匙**（换机 / 换数据根 / 只拷项目目录也能解密，失败进持久通知中心并给「重新输入密码」「从旧数据根导入钥匙」两个出口）· **渲染内核升到 gpui-kit 1.1.0（整仓 path vendor）** · **结果集 10 万行 × 8 列滚动 p95 291.7 → 20.1 ms**。另有编辑器行号区 / 折叠箭头对齐 VS Code、插件安装闸门 H1 / H2 / H3 / H6、`appearance.locale` 跟随系统、编码探测补 `chardetng`、全仓 rustfmt 归零 + CI `fmt` 门禁、主查询失败不占结果标签并改在正文画错误卡、洞察取样两阶段取数并接进状态栏任务中心。全量验证：`cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -D warnings` **0 error / 0 warning**（清掉 12 个存量告警）；`cargo test --workspace --no-fail-fast` **333 个 test result 块 / 6818 passed / 0 failed / 43 ignored**；`main` 上 `ui-guard` 的 `workspace_tr_literals_are_registered` 红灯随本版补齐任务中心词表转绿 |
 | **beta 0.2.21**（`RDS-beta-0.2.21`） | ✅ 已发布 | 2026-12-23，工作区版本 `0.2.21`，相对 0.2.20 **284 个提交（257 非 merge）**；三条主线：**「加源」收成「一行 = 一条 ATTACH 原文、一份凭据 = 一条临时 secret」**（登记表 / 凭据两页签取代六步向导，行内改别名 / 接入类型 / AS 前原文 / AS 后选项 / 归属凭据，挂载卸载停用删除都在行上；凭据 13 类密钥一张表、口令只有一处密文、云凭据按 `SCOPE` 命中且不计数；ATTACH 权重定死 AS 后 > AS 前 > SECRET > 默认；`analysis_sources` 与 `mount_kind` 物理退役）· **数据对象面板换成登记表驱动的四层源树**（源段逐行展开「库 → schema → 表 / 视图」，展开收口到 DuckDB 元数据快照 + 指纹泵两拍确认；表层收窄到 `rds_tmp` 且改记录驱动、迁移 057 落表源登记与 CRUD；配方依赖在改名 / 删除前给影响面）· **Mock 造数按「工作集 / 场景 / 表」三层重写并落设计态持久化**（迁移 055 / 056 落 6 表 + 运行日志 + 注释，右栏三段分组容器，落库 schema 化）。另有 **K8a–K8d 参数绑定 / 事务内取消 / 方言引用**、**K11 事务域按编辑器会话隔离**、**K10d 分析通道窗口续取且产物不落表**、取数预算与分段续取（超阈值三出口）、结果集 20 份上限 + 惰性切档 + Arrow 直灌、能力扩展独立窗口。全量验证：`cargo clippy --workspace --all-targets -D warnings` **0 error / 0 warning**，`cargo test --workspace --no-fail-fast` **331 个 test result 块 / 6744 passed / 0 failed / 42 ignored** |
 | **beta 0.2.20**（`RDS-beta-0.2.20`） | ✅ 已发布 | 2026-12-17，工作区版本 `0.2.20`，相对 0.2.19 **141 个提交**；**渲染内核升到 gpui-kit 0.13.0**（vendor 换官方源码 + 27 个私有补丁三方合并后缩到 23 个，`App::open_window` 异步化实测 13 个文件，高亮内核换成上游重写版且 `SyntaxHighlighter` 9 个方法零 breaking；传递升级 gpui-fast 0.1.22 / gpui-pre 0.3.16 / taffy 0.16.1）· **分析引擎以项目为根、全局分析库退役**（根库 `<项目>/.RSmeta/analytics.duckdb` + `ATTACH ':memory:' AS memory`，四条事实钉成探针；全局管理器只剩 SQLite 池，全局写守卫删除）· **表资产改 Parquet + 内容寻址**（`storage` 列区分 `table`/`parquet`，CAS 去重 + mark-sweep 回收，`cas:` 前缀登记）· **扩展体系三层收口**（能力层 / 项目策略层 / 源层；建连加载改真比对指纹，补「界面说拦、代码不拦」的洞；挂源被拦弹「启用并继续」；安装 / 重装入口 + 状态栏 chip）· `.duckdb` 与 SQLite 文件源进联邦并可当主源 · 工具栏「画法」三态 + 含弹层入口的组不许选下拉 · 三处 Sheet 改模态 Dialog · 草稿箱批量替换两阶段 / 跨目录复制保留原名 / 剪贴板 `CF_HDROP` 双向 · 修 Linux CI 长期红灯（6 处跨平台断言）· `cargo clippy --workspace --all-targets -D warnings` **0 error / 0 warning**，全量测试 **324 个 test result 块 / 6532 passed / 0 failed / 44 ignored** |
 | **beta 0.2.19**（`RDS-beta-0.2.19`） | ✅ 已发布 | 2026-12-09，工作区版本 `0.2.19`，相对 0.2.18 **136 个提交**；**连接对话框换成「左树 + 就地校验」**（编辑态四页三子节点：网络通道 / 驱动属性 / 会话初始化，保存前直接跳到缺字段那页并在树上标出，编辑态 UNCHANGED 指纹不落盘，保存后询问是否重连，全量 i18n）· **项目目录与元数据收敛到 `ProjectPaths` 单一事实源**（`project.json` schema 2、目录布局 dry-run 自检、目录字面量进 `ui_guard` 守门；旧布局迁移链整体删除，0.2.18 之前的项目目录不兼容）· **执行通道失败路径全部给真因**（联邦挂源两阶段并在源上写明哪些参数没生效、执行期报错点明是哪个源没挂上、写源库被拒翻译成「只读挂载」）· 导航 catalog 映射对齐 DBeaver（一文件一库，ATTACH 库作同级 catalog）+ 连接行右键「SQL 编辑器 ▸」· 工具栏除模式控件外 24 项 / 9 段全部进自定义目录，两处抽屉改浮层 · `cargo clippy --workspace --all-targets -- -D warnings` **12 处清零、0 error / 0 warning**，全量测试 **336 个 test result 块 / 6455 passed / 43 ignored** |
@@ -536,7 +536,7 @@ RdataStation-v2/
 | 领域 | 选型 | 用途 |
 | --- | --- | --- |
 | 语言 | Rust · edition 2024 | 全栈（前端也是 Rust，无 JS 运行时） |
-| UI | **GPUI-kit 0.13.0**（`gpui-fast` 0.1.22 / `gpui-pre` 0.3.16） | 视图层；与 `gpui-base` / `gpui-component` 版本强绑定，整体升降 |
+| UI | **GPUI-kit 1.1.0**（整仓 path vendor `vendor/gpui-kit-1.1.0`；内核 `gpui-fast` 0.1.24，`gpui-pre` 已关闭） | 视图层；与 `gpui-base` / `gpui-component` 版本强绑定，整体升降 |
 | 分析引擎 | **DuckDB 2.0.1**（动态链接，crate `1.20001.0`） | 二次分析 / 联邦 / 画像 / 造数 / 快照 |
 | 元数据库 | **rusqlite 0.40**（bundled） | 事务元数据 + 三层缓存的 L2 |
 | 驱动 | `mysql_async` 0.37 · `tokio-postgres` 0.7 · rusqlite · duckdb-rs | 内核 4 条官方驱动；sqlx 版（MySQL / PostgreSQL 的第二实现）已剥离成 sidecar 插件（`tools/plugin-drivers/sqlx-rust`，版本与 lock 由插件自钉） |

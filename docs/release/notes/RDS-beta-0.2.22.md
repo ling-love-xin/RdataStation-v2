@@ -1,6 +1,6 @@
 # RDS beta 0.2.22
 
-> 相对 `RDS-beta-0.2.21` 的 101 个提交。
+> 相对 `RDS-beta-0.2.21` 的 **199 个提交（195 非 merge）**。
 > 三条主线：**每个项目一把自己的凭据钥匙（换机、换数据根、只拷项目目录也能解密）**、**渲染内核升到 gpui-kit 1.1.0（整仓 path vendor）**、**结果集交互补齐并把 10 万行滚动帧耗从 291.7 ms 拉回 20.1 ms**。
 > 另有编辑器行号区与折叠箭头对齐 VS Code、插件安装闸门（H1/H2/H3/H6）、界面语言跟随系统、全仓 rustfmt 归零 + CI 格式门禁。
 
@@ -59,11 +59,19 @@
 - 主查询失败**不占结果标签**（对齐 DBeaver）：失败写进 `outputs/Latest::Card`，由结果区正文画错误卡（`EditorResultHost::resync` 新增 `failure_card` 投影），之后有新的成功结果落槽即自动让位。
 - 分析库内框架表隔离，避免与用户表撞名。
 
+## 洞察取样：两阶段取数与任务中心
+
+- 洞察（表画像）取样拆成两阶段：**阶段 A** 按「过滤 + 列投影」物化基础表（同一代次内复用，指纹只含源身份 / 会话与 schema / 扫描 SQL；只改采样量、采样方式、种子不重建），**阶段 B** 从该表取样并算列分布；表级行数一律取阶段 A 的过滤后精确数，列级统计仍是样本口径。
+- 取样任务接进状态栏**任务中心**：进度、说明、取消统一收口，「清理已结束」一次清空；取消后状态闭合，不留悬挂任务（任务中心文案本版一并补齐中英词表）。
+- 洞察取样表是分析库内部产物，**不进「表」段**。
+- 旧「源库全量分析询问链」「自定义 SQL 分析入口」「分析结果标记层」整链删除，洞察只剩一条取样通路。
+
 ## 本版验证
 
-- `cargo fmt --all -- --check` exit 0（vendor 的私有 patch 也在同一口径里）；`bash tools/hygiene-check.sh` 四段全「✓ 干净」。
-- 六个红灯逐条单跑复验（全绿）：`rds-app::editor_result_view`、`rds-project --lib menu_render_is_wide_enough`、`rds-ui-guard::i18n_tr_coverage`（2 passed）、`rds-workbench::connection_render_matrix outline_section_collapses`、`rds-workbench::data_source_lifecycle network_profile_secrets`、`rds-workbench::ui_contract quick_open_files_stay_within_size_budget`。
-- **未完成**：`cargo clippy --workspace --all-targets -D warnings` 与 `cargo test --workspace --no-fail-fast` 的全量复跑。本机 D 盘写满（0.05 GB 可用），链接阶段 `LNK1180: 没有足够的磁盘空间完成链接` 中断；清出空间后必须补跑，结果填此处再打标签。
+- **工程门禁全绿（本机 `-j 2` 实跑）**：`cargo fmt --all -- --check` exit 0；`cargo clippy --workspace --all-targets -j 2 -- -D warnings` **0 error / 0 warning**（exit 0，本次清掉存量 12 个 `clippy::*` 告警，涉及 12 个文件）；`cargo test --workspace -j 2 --no-fail-fast` **333 个 test result 块 / 6818 passed / 0 failed / 43 ignored**（exit 0）。
+- **修掉 `main` 上的 CI 红灯**：`ui-guard` 的 `workspace_tr_literals_are_registered` 报任务中心 5 处 `tr(…)` 未登记（「任务」「后台任务」「任务中心」「清理已结束」「暂无后台任务」）。已补进 `crates/shared/locales/zh.json` / `en.json`（各 +6 条，含「任务 {}」模板），「任务 N」改用 `tr_fmt("任务 {}", …)` 走占位符翻译；词表 2004 条、中英键集一致。该用例本轮全量里已转绿（`workspace_tr_literals_are_registered ... ok`）。
+- 六个历史上单独红的用例本轮全量里一并通过：`menu_render_is_wide_enough_and_separators_are_not_items`、`outline_section_collapses_from_its_whole_title_row`、`network_profile_secrets_are_encrypted_and_masked_in_list`、`quick_open_files_stay_within_size_budget`、`workspace_tr_literals_are_registered`、`editor_result_view::tests::*`。
+- `bash tools/hygiene-check.sh`：根目录两段与 `tools/` 两段「✓ 干净」；`.rds` 顶层报 3 条偏离（`local` / `projects` / `third_party`），都是本机运行时数据目录（`RDS_HOME=.rds`，`local` 里是用户自己的 `real-hosts.md` / `test-env.ps1`），不入库、本轮未动。
 
 ## 下载与校验
 
