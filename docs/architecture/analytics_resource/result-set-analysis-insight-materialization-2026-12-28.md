@@ -2,7 +2,7 @@
 
 > 状态：**分析主链路已完成第一版后台化；洞察源查询可直通探查窗，编辑器会话源已具备进程内阶段 A 过滤基础表复用，源取样/多源取样任务已接入工作台全局任务中心；显式关闭清理、本地完整结果分支统一和其余洞察评估作业接入仍待实施**。本文从 `docs/architecture/editor/result-set-discussion-minutes-2026-12-27.md` §14 摘出，便于单独跟踪。
 >
-> 若本文与早期讨论纪要中的「分析前先获取全部」「分析先同步物化再弹命名窗」等实现记录冲突，以本文为准；历史纪要保留时间线，不回改。#90 移除了未抓完源结果进入洞察探查窗前的同步物化拦截；#91 先闭合编辑器会话源的阶段 A/B 分离与采样参数复用，不代表所有洞察来源、面板关闭即时清理或本地完整结果分支都已统一。
+> 若本文与早期讨论纪要中的「分析前先获取全部」「分析先同步物化再弹命名窗」「传输预算到点先询问是否继续」等实现记录冲突，以本文为准；历史纪要保留时间线，不回改。#90 移除了未抓完源结果进入洞察探查窗前的同步物化拦截；#91 先闭合编辑器会话源的阶段 A/B 分离与采样参数复用，不代表所有洞察来源、面板关闭即时清理或本地完整结果分支都已统一。2026-12-29 的 `5813e55e` 进一步删除 app 层旧「源库全量分析范围询问 + 传输预算暂停 + `run_source_full_analysis`」路径，分析命名确认后的续取与写入统一走 `engine_materialize_job()` / `materialize_source_blocking()`。
 >
 > **2026-12-29 补充拍板**：① 第一版全量取数不设行数或传输量上限；② 结果集分析/洞察只面向可安全重跑的 `SELECT` 结果，其他结果不提供这两个入口；③ 洞察明确分成「全量取数落隐藏表」和「按洞察参数决定画像数据量」两步；④ 取数/写入进度第一版放任务中心。
 >
@@ -117,7 +117,7 @@
 - 阶段 A 指纹只包含同一次洞察打开的 `materialization_key`、连接/会话/schema 身份以及“WHERE + 列投影”后的扫描 SQL；采样量、采样方式和种子不进入指纹。指纹命中且物理基础表仍存在时，只重新生成阶段 B 样本，不回源续取。字段或 WHERE 改变会写入新指纹，并尽力删除同一打开代次的旧基础表。
 - 该复用缓存目前是洞察服务进程内的 `HashMap`，不是持久化目录；DuckDB TTL/容量清理或手动删表后会通过 `information_schema` 存在性检查失效并重建。面板关闭、目标切换和项目关闭尚未接显式 drop 事件，因此不能声称“关闭洞察立即删除基础表”。
 - 单源与多源取样创建的 `TaskHandle` 已通过 `insight::jobs::TaskRegistrar` 回调交给工作台 `TaskCenter`，状态栏任务中心可显示进度并请求取消；洞察面板内原任务绑定和加载文案继续保留。编辑器会话全量续取和旧连接分段取数会在段边界检查取消令牌。#93 已闭合取消后的 UI 提交资格：任务句柄进入 `Cancelled` 终态后，洞察作业不再调用会被终态忽略的 `task.fail()`，而是通过 `InsightView::mark_profile_cancelled()` 退出 Loading、解绑活动任务并显示可重试取消提示；多源作业在来源循环边界停止后续来源，取消竞争前已成功返回的当前来源样本仍写入对应槽位，画像阶段返回的迟到成功或失败不能覆盖取消面板。第一版不做每个来源页签独立的成功/取消状态；正在源库执行的当前数据库段仍需等待驱动或服务端响应，取消令牌不承诺 kill 服务端查询，本地画像计算也不能在 CPU 执行中途被强杀，只能在完成后拒绝提交结果。当前接入的是“取样 + 画像”源任务，不包含无 `TaskHandle` 的本地轻量评估/统计作业。
-- 普通导航树等无编辑器会话的源入口仍走 `fetch_source_segments()` 旧路径和 `fetch_budget_mb` 暂停机制；本次没有把所有洞察来源统一改成无上限 sink，也没有给 DuckDB/本地完整结果分支增加独立持久基础表缓存。
+- 未接编辑器文档会话直通的洞察旧共享来源仍走 `fetch_source_segments()` 路径和 `fetch_budget_mb` 暂停机制；本次没有把所有洞察来源统一改成无上限 sink，也没有给 DuckDB/本地完整结果分支增加独立持久基础表缓存。普通结果浏览自身的分段/预算保护不属于已删除的 app 分析询问链。
 - `app/src/editor_result_actions.rs::open_enter_engine()` 已改为先打开命名窗，确认后通过 `engine_materialize_job()` 后台续取/复制/写入；`open_result_insight()` 对未抓完的 `Source` 结果传递 `SourceQuery` 种子并打开探查窗，但已完整位于本地的结果仍调用 `materialize_current_for_engine()` 形成 `ReadyTable`。
 
 因此，#91、#92、#93 已依次闭合“编辑器源阶段 A 复用”“取样任务接入全局任务中心”“单源/多源取消后的停止与面板终态”；后续仍需把面板/项目生命周期清理、本地完整结果与导航树来源口径、其余评估作业任务化分成可测试的小步。
@@ -148,11 +148,9 @@
 
 仓内已有可复用的任务状态原语，不应再发明一套进度状态机：
 
-- `crates/shared/src/task.rs` 提供 `TaskHandle`、`TaskState`（`Queued/Running/AwaitingInput/Done/Cancelled/Failed`）、`TaskProgress`、`CancelToken`、`ContinueDecision` 和一次性答案消费。
-- `crates/engine/src/analysis/source_fetch.rs` 的 `fetch_source_segments()` 已支持：
-  - 传入 `session_id`，结果集分析可绑定当前编辑器会话；
-  - 分段续取、预算参数、`AwaitingInput` 暂停问答、取消检查和截断标记。
-- 但该函数当前通过 `QueryResult::absorb()` 累计并返回完整 `QueryResult`，且默认带预算/行数保护。**第一版无产品上限的全量分析不能直接把它当成流式落表实现**；实施时应增加批次 sink/流式写入变体，或在每段返回后立即写入目标表并丢弃累计载荷，避免「为了灌 DuckDB 先在 Rust/Arrow 内存攒一份全量结果」。普通浏览路径的预算保护保持不变。
+- `crates/shared/src/task.rs` 仍提供通用 `TaskHandle`、`TaskState`（含 `AwaitingInput`）、`TaskProgress`、`CancelToken`、`ContinueDecision` 和一次性答案消费；这些是共享状态原语，不代表分析主流程仍使用预算暂停问答。
+- `crates/engine/src/analysis/source_fetch.rs` 的 `fetch_source_segments()` 仍支持 `session_id`、分段续取、预算参数、`AwaitingInput` 暂停问答、取消检查和截断标记；当前主要服务未改为编辑器会话 sink 的洞察旧共享来源。
+- #86/#87 的编辑器结果分析主路径已改为批次 sink：`materialize_source_blocking()` / `materialize_source_query()` 逐段读取并写入 DuckDB，不在 Rust/Arrow 侧累计完整 `QueryResult`，也不接产品传输预算暂停。普通结果浏览路径的预算保护保持不变。
 - DuckDB 写入侧优先复用以下模块中已有的 Arrow Appender、CTAS、rename、promote 能力；发现重复实现时先收敛，不新增第二套临时表管理器：
   - `crates/engine/src/analysis/result_set.rs`
   - `crates/engine/src/services/duckdb_service.rs`
@@ -172,7 +170,7 @@
 
 ## 5. 建议实施切片
 
-> **2026-12-29 开工核对后的顺序修正：** 不能把“删除 `has_more` 拦截”作为独立第一刀后直接把 `entry.sql` 塞给现有 `EngineTableSeed::Select`。当前 `engine_table_dialog.rs::land_select()` 在本地分析 DuckDB 实例执行 SQL，不持有源库连接/编辑器会话；`editor_result_analysis.rs::run_source_full_inner()` 也仍是 `fetch_source_segments()` 累计 `QueryResult` → `bridge_result()` 一次性灌表，且 `source_fetch.rs` 保留 `FetchAllBudget::DEFAULT.rows` 硬上限。因此实际顺序应为：
+> **2026-12-29 开工核对后的顺序修正：** 不能把“删除 `has_more` 拦截”作为独立第一刀后直接把 `entry.sql` 塞给现有 `EngineTableSeed::Select`。当前 `engine_table_dialog.rs::land_select()` 在本地分析 DuckDB 实例执行 SQL，不持有源库连接/编辑器会话；旧 app 层 `run_source_full_inner()` 累计 `QueryResult` → `bridge_result()` 一次性灌表的实现已在 `5813e55e` 删除，`source_fetch.rs` 的预算能力仅保留给尚未迁移的旧洞察共享来源。因此实际顺序应为：
 >
 > 1. 【已完成 #86】先补“分段读取 → 批次写入 DuckDB staging”的无产品上限 sink 内核，并保留取消/错误/清理边界；
 > 2. 【已完成 #85/#87】状态栏最小任务中心已落地；分析命名弹窗确认后提交后台作业，成功后再接 rename/注释/登记或持久 promote，分析入口不再提前同步物化或被 `has_more` 拦截；
@@ -205,7 +203,9 @@
    - 补「同一数据重复打开不重复扫描」「追加/重查后失效」「纯列宽列序变化不失效」测试。
 
 6. **文档与注释清理**
-   - 实现落地后同步修正 `editor_result_actions.rs`、`ports.rs`、`result-panel.md` 中「先获取全部再进入引擎」「分析同步物化」「传输预算暂停是分析主路径」等过期描述。
+   - 【2026-12-29 已完成第一刀】删除 `editor_result_actions.rs`、`editor_result_analysis.rs`、`editor_result_view.rs` 中旧源库全量分析询问、传输预算暂停弹窗和不可达状态；本文同步标明 #86/#87 批次 sink 与任务中心才是分析主路径。
+   - 【待产品口径确认】结果网格右键中更早的“只用当前已抓行运行自定义分析 SQL”链路（`ResultRequest::Analysis/AnalysisCustom`、`run_analysis()`、`analysis_task` 及对应菜单/测试）尚未删除；它与 #87 的“命名后全量后台落表”不是同一条路径，是否整体下线需明确后再做跨 `result_panel`/`app` 删除。
+   - `ports.rs`、`result-panel.md` 中若仍把上述本地自定义 SQL 或普通浏览预算写成新物化主路径，继续按确认后的口径修正；历史 CHANGELOG、release notes 和时间线交接文档不回改。
 
 ---
 
