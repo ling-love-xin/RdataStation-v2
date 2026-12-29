@@ -16,10 +16,8 @@ pub mod slot;
 
 pub use dock::WorkspaceDock;
 pub use output_log::{
-    DEFAULT_OUTPUT_CAPACITY, LogSource, OutputEntry, OutputLevel, OutputLog,
-    StructuredReceipt,
+    DEFAULT_OUTPUT_CAPACITY, LogSource, OutputEntry, OutputLevel, OutputLog, StructuredReceipt,
 };
 pub use slot::{
-    AuxKind, FailureRoute, MAX_RESULT_SLOTS, SlotError, SlotId, SlotKind, SlotState,
-    WorkspaceSlots,
+    AuxKind, FailureRoute, MAX_RESULT_SLOTS, SlotError, SlotId, SlotKind, SlotState, WorkspaceSlots,
 };

@@ -125,9 +125,7 @@ impl TaskCenter {
     /// 移除一条已结束任务；运行中的任务不能从列表直接丢弃。
     pub fn dismiss(&self, id: u64) {
         let mut tasks = self.tasks.borrow_mut();
-        tasks.retain(|item| {
-            item.handle.id().get() != id || !item.handle.state().is_terminal()
-        });
+        tasks.retain(|item| item.handle.id().get() != id || !item.handle.state().is_terminal());
     }
 
     /// 清理全部终态任务，保留仍在运行或等待回答的任务。
@@ -172,9 +170,7 @@ fn snapshot_from_record(record: TaskRecord) -> TaskSnapshot {
             let indeterminate = ratio.is_none();
             (ratio, indeterminate, Some(progress_detail(progress)))
         }
-        TaskState::AwaitingInput(ask) => {
-            (None, false, Some(ask.question.clone()))
-        }
+        TaskState::AwaitingInput(ask) => (None, false, Some(ask.question.clone())),
         TaskState::Done(note) => (
             Some(100.0),
             false,

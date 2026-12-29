@@ -42,7 +42,9 @@ impl ProfileRequest {
         match self {
             ProfileRequest::SourceColumn { source, .. }
             | ProfileRequest::SourceTable { source, .. } => Some(source),
-            ProfileRequest::SourceTables { sources, active, .. } => sources.get(*active),
+            ProfileRequest::SourceTables {
+                sources, active, ..
+            } => sources.get(*active),
             _ => None,
         }
     }
@@ -210,41 +212,38 @@ pub fn request_profile_with_registrar(
             table_name,
             config,
         } = &request
-            && sources.len() > 1 {
-                let sources = sources.clone();
-                let active = *active;
-                let table_name = table_name.clone();
-                let config = config.clone();
-                let total = sources.len();
-                let root_owned = project_root.clone();
-                // 任务句柄：多源取样天然有「第几份 / 共几份」，用 `total` 表达真进度
-                // （文案仍走 loading_note，二者同一拍更新）。
-                let task = shared::task::TaskHandle::new();
-                task.set_running(shared::task::TaskProgress {
-                    phase: "取样".into(),
-                    done: 0,
-                    total: Some(total as u64),
-                    bytes: None,
-                    note: Some(format!(
-                        "正在取样 {total} 个来源（{}/{total}）…",
-                        active + 1
-                    )),
-                });
-                if let Some(register) = task_registrar {
-                    register(&task_title, task.clone(), cx);
-                }
-                let _ = weak.update(cx, |panel, cx| {
-                    panel.set_loading_note(
-                        Some(format!(
-                            "正在取样 {total} 个来源（{}/{total}）…",
-                            active + 1
-                        )
-                        .into()),
-                        cx,
-                    );
-                    panel.set_active_task(Some(task.clone()), cx);
-                });
-                cx.spawn(async move |cx| {
+            && sources.len() > 1
+        {
+            let sources = sources.clone();
+            let active = *active;
+            let table_name = table_name.clone();
+            let config = config.clone();
+            let total = sources.len();
+            let root_owned = project_root.clone();
+            // 任务句柄：多源取样天然有「第几份 / 共几份」，用 `total` 表达真进度
+            // （文案仍走 loading_note，二者同一拍更新）。
+            let task = shared::task::TaskHandle::new();
+            task.set_running(shared::task::TaskProgress {
+                phase: "取样".into(),
+                done: 0,
+                total: Some(total as u64),
+                bytes: None,
+                note: Some(format!(
+                    "正在取样 {total} 个来源（{}/{total}）…",
+                    active + 1
+                )),
+            });
+            if let Some(register) = task_registrar {
+                register(&task_title, task.clone(), cx);
+            }
+            let _ = weak.update(cx, |panel, cx| {
+                panel.set_loading_note(
+                    Some(format!("正在取样 {total} 个来源（{}/{total}）…", active + 1).into()),
+                    cx,
+                );
+                panel.set_active_task(Some(task.clone()), cx);
+            });
+            cx.spawn(async move |cx| {
                     // 逐个取样：单个来源失败不拖死整组，失败的那页记文案，其余照常回填
                     let mut sampled: Vec<Option<String>> = Vec::with_capacity(total);
                     let mut failures: Vec<(String, String)> = Vec::new();
@@ -401,8 +400,8 @@ pub fn request_profile_with_registrar(
                     });
                 })
                 .detach();
-                return;
-            }
+            return;
+        }
 
         let source = source.clone();
         // 多源：样本表要落到「按来源下标对齐」的槽位（切标签页不串表）
@@ -447,9 +446,7 @@ pub fn request_profile_with_registrar(
                 Ok(outcome) => outcome,
                 Err(err) => {
                     if task.is_cancelled() {
-                        let _ = weak.update(cx, |panel, cx| {
-                            panel.mark_profile_cancelled(cx)
-                        });
+                        let _ = weak.update(cx, |panel, cx| panel.mark_profile_cancelled(cx));
                         return;
                     }
                     let info = InsightService::describe_error(&err);

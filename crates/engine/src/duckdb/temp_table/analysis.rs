@@ -255,10 +255,7 @@ pub fn rename_query_spill_to_insight_base(
     // 先同步旧名 -> 新名（含实例登记），再用 Insight owner 覆盖全局登记；
     // `register_temp_table` 会 upsert 实例册，避免留下旧名展示项。
     DuckDBManager::rename_temp_table(old_table, &new_table);
-    DuckDBManager::register_temp_table(
-        &new_table,
-        TempTableSource::Insight.default_owner(),
-    );
+    DuckDBManager::register_temp_table(&new_table, TempTableSource::Insight.default_owner());
     warn_if_near_capacity();
     Ok(new_table)
 }
@@ -551,8 +548,7 @@ mod tests {
     #[test]
     fn query_spill_can_promote_to_insight_base() {
         let conn = Connection::open_in_memory().expect("内存连接");
-        crate::duckdb::temp_table::temp_schema::ensure_shared_schema(&conn)
-            .expect("共享 schema");
+        crate::duckdb::temp_table::temp_schema::ensure_shared_schema(&conn).expect("共享 schema");
 
         let old_table = "tmp_q_promote_source";
         conn.execute_batch(&format!(
@@ -560,14 +556,10 @@ mod tests {
             crate::duckdb::temp_table::temp_schema::qualified(old_table)
         ))
         .expect("创建 Query sink");
-        DuckDBManager::register_temp_table(
-            old_table,
-            TempTableSource::Query.default_owner(),
-        );
+        DuckDBManager::register_temp_table(old_table, TempTableSource::Query.default_owner());
 
-        let new_table =
-            rename_query_spill_to_insight_base(&conn, old_table, "insight_base")
-                .expect("提升为洞察基础表");
+        let new_table = rename_query_spill_to_insight_base(&conn, old_table, "insight_base")
+            .expect("提升为洞察基础表");
 
         assert!(new_table.starts_with(ANALYSIS_TABLE_PREFIX));
         assert!(!table_exists(&conn, old_table), "旧名应已消失");

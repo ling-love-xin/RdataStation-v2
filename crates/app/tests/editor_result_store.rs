@@ -75,7 +75,11 @@ fn a_table_receipt_lands_in_the_document_slot() {
         Some("NULL"),
         "NULL 落字面，与真空串区分"
     );
-    assert_eq!(entry.grid_text_at(1, 2).as_deref(), Some(""), "真空串保持空串");
+    assert_eq!(
+        entry.grid_text_at(1, 2).as_deref(),
+        Some(""),
+        "真空串保持空串"
+    );
     assert_eq!(entry.connection.as_deref(), Some("conn-a"));
     assert_eq!(entry.channel, ExecChannel::Accelerated);
     assert!(!entry.truncated);
@@ -93,10 +97,7 @@ fn a_failure_receipt_becomes_a_message_card_without_a_new_slot() {
         table(vec![row(1, "a", None)], false),
     )
     .with_meta(meta("select ok", Placement::Replace));
-    assert_eq!(
-        host.record(ok).0,
-        Recorded::Table { sets: 1, active: 0 }
-    );
+    assert_eq!(host.record(ok).0, Recorded::Table { sets: 1, active: 0 });
 
     let envelope = Envelope::new(
         "doc-1",
@@ -169,8 +170,13 @@ fn non_table_outcomes_become_cards_without_taking_a_slot() {
 #[test]
 fn documents_are_isolated_and_close_only_drops_its_own_results() {
     let mut host = EditorResultStore::new();
-    let first = Envelope::new("doc-1", "h", Some(254), table(vec![row(1, "a", None)], false))
-        .with_meta(meta("select 1", Placement::Replace));
+    let first = Envelope::new(
+        "doc-1",
+        "h",
+        Some(254),
+        table(vec![row(1, "a", None)], false),
+    )
+    .with_meta(meta("select 1", Placement::Replace));
     let second = Envelope::new(
         "doc-1",
         "h",
@@ -178,8 +184,13 @@ fn documents_are_isolated_and_close_only_drops_its_own_results() {
         table(vec![row(2, "b", None), row(3, "c", None)], false),
     )
     .with_meta(meta("select 2", Placement::Replace));
-    let other = Envelope::new("doc-2", "h", Some(10), table(vec![row(9, "z", None)], false))
-        .with_meta(meta("select 9", Placement::Replace));
+    let other = Envelope::new(
+        "doc-2",
+        "h",
+        Some(10),
+        table(vec![row(9, "z", None)], false),
+    )
+    .with_meta(meta("select 9", Placement::Replace));
 
     host.record(first);
     host.record(second);
@@ -202,10 +213,18 @@ fn documents_are_isolated_and_close_only_drops_its_own_results() {
 #[test]
 fn a_failed_append_keeps_the_rows_already_captured() {
     let mut host = EditorResultStore::new();
-    let first = Envelope::new("doc-1", "h", Some(12), table(vec![row(1, "a", None)], false))
-        .with_meta(meta("select * from big", Placement::Replace));
+    let first = Envelope::new(
+        "doc-1",
+        "h",
+        Some(12),
+        table(vec![row(1, "a", None)], false),
+    )
+    .with_meta(meta("select * from big", Placement::Replace));
     host.record(first);
-    assert_eq!(host.active(&document("doc-1")).expect("有结果").row_count(), 1);
+    assert_eq!(
+        host.active(&document("doc-1")).expect("有结果").row_count(),
+        1
+    );
 
     let failed_segment = Envelope::new(
         "doc-1",
@@ -236,8 +255,16 @@ fn a_grouping_receipt_never_touches_the_result_slots() {
         .with_meta(meta("select id, name, note from t", Placement::Replace));
     host.record(main);
 
-    let grouped = Envelope::new("doc-1", "h", Some(21), table(vec![row(2, "a", None)], false))
-        .with_meta(meta("select name, count(*) from (...)", Placement::Grouping));
+    let grouped = Envelope::new(
+        "doc-1",
+        "h",
+        Some(21),
+        table(vec![row(2, "a", None)], false),
+    )
+    .with_meta(meta(
+        "select name, count(*) from (...)",
+        Placement::Grouping,
+    ));
     assert_eq!(
         host.record(grouped).0,
         Recorded::Grouped { ok: true },
@@ -256,7 +283,10 @@ fn a_grouping_receipt_never_touches_the_result_slots() {
         Some(4),
         Outcome::Error("分组重查超时".to_string()),
     )
-    .with_meta(meta("select name, count(*) from (...)", Placement::Grouping));
+    .with_meta(meta(
+        "select name, count(*) from (...)",
+        Placement::Grouping,
+    ));
     assert_eq!(
         host.record(failed).0,
         Recorded::Grouped { ok: false },
@@ -275,14 +305,20 @@ fn a_new_set_lands_as_a_second_tab_and_gets_selected() {
         .with_meta(meta("select 2", Placement::NewSet));
 
     host.record(first);
-    assert_eq!(host.record(second).0, Recorded::Table { sets: 2, active: 1 });
+    assert_eq!(
+        host.record(second).0,
+        Recorded::Table { sets: 2, active: 1 }
+    );
     assert_eq!(host.set_count(&document("doc-1")), 2);
     assert_eq!(
         host.store().active_index(&document("doc-1")),
         Some(1),
         "新结果被选中"
     );
-    assert_eq!(host.active(&document("doc-1")).expect("有结果").sql, "select 2");
+    assert_eq!(
+        host.active(&document("doc-1")).expect("有结果").sql,
+        "select 2"
+    );
 }
 
 // ---------- 刀 4a：累积输出日志（方案甲，取代旧覆盖卡的累积事实） ----------
@@ -309,7 +345,9 @@ fn failure_appends_an_error_log_entry_without_dropping_old_grid() {
     .with_meta(meta("select * from nope", Placement::Replace));
     host.record(failed);
 
-    let log = host.output_log(&document("doc-1")).expect("失败要建输出日志");
+    let log = host
+        .output_log(&document("doc-1"))
+        .expect("失败要建输出日志");
     // 刀4c 单一真相：成功表格先留一条 `kind = Table` 摘要，失败再追加一条 Error；
     // 追加而非覆盖，故共 2 条，末条仍是错误（旧断言只数失败一条，未含成功摘要）。
     assert_eq!(log.len(), 2, "成功摘要 + 失败错误各一条，失败追加不覆盖");
@@ -320,11 +358,12 @@ fn failure_appends_an_error_log_entry_without_dropping_old_grid() {
         "首条是成功表格摘要"
     );
     let entry = log.iter().last().expect("必有一条");
-    assert_eq!(
-        entry.level,
-        rds_app::editor_workspace::OutputLevel::Error
+    assert_eq!(entry.level, rds_app::editor_workspace::OutputLevel::Error);
+    assert!(
+        entry.text.contains("表不存在"),
+        "日志保留错误原文：{}",
+        entry.text
     );
-    assert!(entry.text.contains("表不存在"), "日志保留错误原文：{}", entry.text);
     assert_eq!(
         entry.source,
         rds_app::editor_workspace::LogSource::ExecReceipt
@@ -385,8 +424,13 @@ fn non_table_receipts_accumulate_per_document() {
 #[test]
 fn failed_append_records_a_warning_log() {
     let mut host = EditorResultStore::new();
-    let first = Envelope::new("doc-1", "h", Some(12), table(vec![row(1, "a", None)], false))
-        .with_meta(meta("select * from big", Placement::Replace));
+    let first = Envelope::new(
+        "doc-1",
+        "h",
+        Some(12),
+        table(vec![row(1, "a", None)], false),
+    )
+    .with_meta(meta("select * from big", Placement::Replace));
     host.record(first);
 
     let failed_segment = Envelope::new(
@@ -401,14 +445,21 @@ fn failed_append_records_a_warning_log() {
     });
     assert_eq!(host.record(failed_segment).0, Recorded::Skipped);
 
-    let log = host.output_log(&document("doc-1")).expect("续取失败也写日志");
+    let log = host
+        .output_log(&document("doc-1"))
+        .expect("续取失败也写日志");
     // 成功表格摘要 + 续取失败 Warn 各一条；末条为 Warn（续取错误不抢错误焦点）。
     assert_eq!(log.len(), 2, "表格摘要与续取警告都保留");
     assert_eq!(
         log.iter().last().expect("一条").level,
         rds_app::editor_workspace::OutputLevel::Warn
     );
-    assert_eq!(host.active(&document("doc-1")).expect("旧网格在").row_count(), 1);
+    assert_eq!(
+        host.active(&document("doc-1"))
+            .expect("旧网格在")
+            .row_count(),
+        1
+    );
 }
 
 /// 关闭文档连带清空输出日志；其他文档的日志不受影响。
@@ -422,8 +473,14 @@ fn output_log_is_cleared_with_document() {
     }
     assert!(host.output_log(&document("doc-1")).is_some());
     host.clear(&document("doc-1"));
-    assert!(host.output_log(&document("doc-1")).is_none(), "关文档清日志");
-    assert!(host.output_log(&document("doc-2")).is_some(), "其他文档保留");
+    assert!(
+        host.output_log(&document("doc-1")).is_none(),
+        "关文档清日志"
+    );
+    assert!(
+        host.output_log(&document("doc-2")).is_some(),
+        "其他文档保留"
+    );
 }
 
 /// 写回类回执（`NoSet`，不产结果网格）也累积日志：成功记 Success + 影响行数，失败记 Error 原文。
@@ -440,13 +497,12 @@ fn write_receipts_append_success_or_error_logs() {
     );
     host.record(ok);
 
-    let log = host.output_log(&document("doc-w")).expect("写回成功也写日志");
+    let log = host
+        .output_log(&document("doc-w"))
+        .expect("写回成功也写日志");
     assert_eq!(log.len(), 1);
     let entry = log.iter().last().expect("一条");
-    assert_eq!(
-        entry.level,
-        rds_app::editor_workspace::OutputLevel::Success
-    );
+    assert_eq!(entry.level, rds_app::editor_workspace::OutputLevel::Success);
     assert_eq!(
         entry.source,
         rds_app::editor_workspace::LogSource::ExecReceipt
@@ -464,11 +520,14 @@ fn write_receipts_append_success_or_error_logs() {
         ..meta("delete from t", Placement::NoSet)
     });
     host.record(failed);
-    let log = host.output_log(&document("doc-e")).expect("写回失败也写日志");
+    let log = host
+        .output_log(&document("doc-e"))
+        .expect("写回失败也写日志");
     let entry = log.iter().last().expect("一条");
-    assert_eq!(
-        entry.level,
-        rds_app::editor_workspace::OutputLevel::Error
+    assert_eq!(entry.level, rds_app::editor_workspace::OutputLevel::Error);
+    assert!(
+        entry.text.contains("约束冲突"),
+        "保留失败原文：{}",
+        entry.text
     );
-    assert!(entry.text.contains("约束冲突"), "保留失败原文：{}", entry.text);
 }

@@ -3265,7 +3265,10 @@ fn count_rows_action_is_gated_by_data() {
     use crate::panel::events::{count_rows_available, count_rows_tooltip};
 
     assert!(count_rows_available(true), "有数据 → 可点");
-    assert!(!count_rows_available(false), "没有数据 → 置灰（DBeaver hasData）");
+    assert!(
+        !count_rows_available(false),
+        "没有数据 → 置灰（DBeaver hasData）"
+    );
 
     assert_eq!(
         count_rows_tooltip(true),

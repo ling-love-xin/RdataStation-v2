@@ -450,9 +450,7 @@ pub(crate) fn render_th(
                 });
             })
             // 【#39-b】hover 整个角格给来源全称，解释单字徽标「源 / 析」。
-            .tooltip(move |window, cx| {
-                Tooltip::new(origin_tip.clone()).build(window, cx)
-            })
+            .tooltip(move |window, cx| Tooltip::new(origin_tip.clone()).build(window, cx))
             .into_any_element();
     }
 

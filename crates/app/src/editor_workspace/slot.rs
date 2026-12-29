@@ -235,7 +235,8 @@ impl WorkspaceSlots {
 
     /// 当前活动页的种类（无页签时 `None`）；宿主据此做失败是否抢切日志的纯策略判定。
     pub fn active_kind(&self) -> Option<SlotKind> {
-        self.active.and_then(|id| self.slots.get(&id).map(|s| s.kind))
+        self.active
+            .and_then(|id| self.slots.get(&id).map(|s| s.kind))
     }
 
     /// 失败回执的切页策略：活动页是**有内容的**结果网格时只告警、不抢切；其余情况

@@ -16,11 +16,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gpui_kit::Styled as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dock::{BasePanel, Panel as DockPanel, PanelEvent};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
-use gpui_kit::Styled as _;
 use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, SharedString,
     WeakEntity, Window,
@@ -223,9 +223,8 @@ impl DockPanel for ResultPagePanel {
                 });
             });
         if unread {
-            button = button.icon(
-                Icon::new(IconName::TriangleAlert).text_color(cx.theme().colors.danger),
-            );
+            button = button
+                .icon(Icon::new(IconName::TriangleAlert).text_color(cx.theme().colors.danger));
         }
         Some(vec![button])
     }
@@ -262,13 +261,11 @@ impl DockPanel for ResultPagePanel {
             let host = host.clone();
             let action = entry.action;
             let label = entry.label;
-            menu = menu.item(
-                PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                    let _ = host.update(cx, |host, cx| {
-                        host.run_page_menu_action(slot, action, window, cx);
-                    });
-                }),
-            );
+            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                let _ = host.update(cx, |host, cx| {
+                    host.run_page_menu_action(slot, action, window, cx);
+                });
+            }));
         }
         menu
     }

@@ -18,9 +18,9 @@
 //! （默认 `TabVariant::Tab` 自带整条 1px 底边；✕ 常驻占位、hover 才显，宽度不抖），
 //! 这里不手搓任何标签 / 分隔元素。
 
+use gpui_kit::App;
 use gpui_kit::component::dock::DockSkin;
 use gpui_kit::component::tab::TabVariant;
-use gpui_kit::App;
 
 /// 把外观设置里的 `appearance.tab_bar_variant` 字符串映射为 kit 变体。
 ///

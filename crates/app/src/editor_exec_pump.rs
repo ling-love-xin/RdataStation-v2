@@ -222,7 +222,10 @@ impl ExecPump {
 
     /// 已登记的文档（测试与诊断用；顺序 = 登记顺序）
     pub fn documents(&self) -> Vec<DocumentId> {
-        self.hosts.iter().map(|(document, _)| document.clone()).collect()
+        self.hosts
+            .iter()
+            .map(|(document, _)| document.clone())
+            .collect()
     }
 
     /// 结果存储（与宿主共享的那一份）
@@ -248,7 +251,10 @@ impl ExecPump {
     /// 这里不编一个 `true` 出来。
     pub fn cancel(&self, document: &DocumentId, handle: &str) -> bool {
         self.service
-            .cancel(&editor_model::contract::exec::ExecHandle::new(document.clone(), handle))
+            .cancel(&editor_model::contract::exec::ExecHandle::new(
+                document.clone(),
+                handle,
+            ))
     }
 
     /// 取一轮事件：终态落库，再通知对应宿主；返回本轮计数
@@ -399,9 +405,7 @@ impl ExecPump {
                         if let Some(host) = weak.upgrade()
                             && let Some(envelope) = grouped.take()
                         {
-                            host.update(cx, |host, cx| {
-                                host.apply_group_reply(envelope, cx)
-                            });
+                            host.update(cx, |host, cx| host.apply_group_reply(envelope, cx));
                         }
                     }
                     if succeeded && !pumped.succeeded.contains(&document) {
@@ -411,12 +415,7 @@ impl ExecPump {
                     // 下一条交出去。成功与失败都推进——批的口径是"逐条独立、失败不中断"。
                     // 逐格「全部运行」共用这个口：它按句柄里的格号认领自己那一格。
                     if let Some(sink) = &self.advance_sink {
-                        sink(
-                            &document,
-                            &advance_handle,
-                            advance_kind,
-                            &advance_reason,
-                        );
+                        sink(&document, &advance_handle, advance_kind, &advance_reason);
                     }
                     if !touched_documents.contains(&document) {
                         touched_documents.push(document);

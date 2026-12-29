@@ -1,4 +1,4 @@
-﻿//! 结果集按需物化到 DuckDB 表的应用层执行器。
+//! 结果集按需物化到 DuckDB 表的应用层执行器。
 //!
 //! 本模块只负责把已确认的结果数据写入分析库，或从源库分段续取后写入；不负责命名弹窗、
 //! 任务调度、结果页落位和 UI 状态。临时表与持久表的命名、注释、登记和重名策略由上层
@@ -10,7 +10,11 @@ use result_panel::analysis::AnalysisRequest;
 pub fn staging_table_name(label: &str) -> String {
     engine::duckdb::generate_unique_name(
         engine::duckdb::TempTableSource::Query,
-        if label.trim().is_empty() { "结果集" } else { label },
+        if label.trim().is_empty() {
+            "结果集"
+        } else {
+            label
+        },
     )
 }
 

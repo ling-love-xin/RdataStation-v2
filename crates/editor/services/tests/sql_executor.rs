@@ -657,10 +657,7 @@ fn a_user_cancellation_is_a_cancelled_outcome_not_an_error() {
     .expect("取消也是一张信封，不是执行器 Err");
     assert_eq!(envelope.outcome(), &Outcome::Cancelled);
     assert!(!envelope.is_failure(), "取消不算失败，不弹红条");
-    assert_eq!(
-        envelope.kind(),
-        editor_model::result::ResultKind::Cancelled
-    );
+    assert_eq!(envelope.kind(), editor_model::result::ResultKind::Cancelled);
 }
 
 #[test]

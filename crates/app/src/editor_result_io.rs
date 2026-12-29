@@ -23,9 +23,9 @@ use editor_model::contract::exec::FetchDirective;
 // 单点在引擎（K10b 起导出侧不再留私有副本，避免两处各自演化）。
 use engine::duckdb::temp_table::types::{is_iso_date, is_iso_time, is_iso_timestamp};
 use result_panel::export::{self, ExportFormat, RowKey};
-use std::io::Write;
-use result_panel::references::{keys_from_constraints, ReferencesState};
+use result_panel::references::{ReferencesState, keys_from_constraints};
 use result_panel::store::{ColumnKind, ColumnType, ResultEntry, Rows};
+use std::io::Write;
 
 use crate::editor_result_view::EditorResultHost;
 
@@ -120,10 +120,7 @@ pub(crate) fn duckdb_export_plan(
     } else {
         order
     };
-    let columns: Vec<String> = order
-        .iter()
-        .map(|&column| names[column].clone())
-        .collect();
+    let columns: Vec<String> = order.iter().map(|&column| names[column].clone()).collect();
     let shapes = column_shapes(rows, &order, allow_binary);
     let types: Vec<String> = order
         .iter()
@@ -151,9 +148,7 @@ pub(crate) fn duckdb_export_plan(
             .map(|((_column, name), target)| {
                 let quoted = quote_ident(name);
                 match target {
-                    Some(target) => format!(
-                        "CAST({quoted} AS {target}) AS {quoted}"
-                    ),
+                    Some(target) => format!("CAST({quoted} AS {target}) AS {quoted}"),
                     None => quoted,
                 }
             })
@@ -190,9 +185,7 @@ fn cast_target(
     let name = ty.name.to_ascii_lowercase();
     match ty.kind {
         ColumnKind::Decimal => decimal_cast(rows, column, &name),
-        ColumnKind::Date => {
-            values_are_text(rows, column, is_iso_date).then(|| "DATE".to_string())
-        }
+        ColumnKind::Date => values_are_text(rows, column, is_iso_date).then(|| "DATE".to_string()),
         ColumnKind::Time => {
             let target = if name.contains("timetz") || name.contains("with time zone") {
                 "TIMETZ"
@@ -212,8 +205,7 @@ fn cast_target(
         // JSON 只在 Parquet 档给逻辑类型：XLSX 没有 JSON 语义，仍是文本。
         // 每个非 NULL 值都必须能被 serde_json 解析，否则整列不 CAST。
         ColumnKind::Json => {
-            (allow_json && values_are_text(rows, column, is_json_text))
-                .then(|| "JSON".to_string())
+            (allow_json && values_are_text(rows, column, is_json_text)).then(|| "JSON".to_string())
         }
         _ => None,
     }
@@ -342,11 +334,7 @@ fn quote_ident(name: &str) -> String {
 }
 
 /// 一列的 DuckDB 声明类型（形态已定：混族一律 Text → VARCHAR）
-fn column_type(
-    rows: &result_panel::store::Rows,
-    column: usize,
-    shape: DuckShape,
-) -> String {
+fn column_type(rows: &result_panel::store::Rows, column: usize, shape: DuckShape) -> String {
     use cell::CellValue;
     match shape {
         DuckShape::Bool => "BOOLEAN".to_string(),
@@ -413,9 +401,7 @@ fn column_shapes(
                             CellValue::Int(_) => DuckShape::Number,
                             CellValue::Float(float) if float.is_finite() => DuckShape::Number,
                             CellValue::Bool(_) => DuckShape::Bool,
-                            CellValue::Bytes(blob)
-                                if allow_binary && blob.inline().is_some() =>
-                            {
+                            CellValue::Bytes(blob) if allow_binary && blob.inline().is_some() => {
                                 DuckShape::Binary
                             }
                             _ => DuckShape::Text,
@@ -444,8 +430,8 @@ fn json_cell(
     use cell::CellValue;
     let text = rows.text_at(row, column).unwrap_or_default();
     let cell = rows.cell(row, column);
-    let is_null = cell.map(|value| value.is_null()).unwrap_or(true)
-        || nulls.is_null(row, column, &text);
+    let is_null =
+        cell.map(|value| value.is_null()).unwrap_or(true) || nulls.is_null(row, column, &text);
     if is_null {
         return serde_json::Value::Null;
     }
@@ -536,11 +522,7 @@ pub(crate) fn export_body(
 }
 
 /// 「在树中定位」用的对象引用：目录层本仓暂不解析（与取外键同口径传空串）。
-fn table_object(
-    connection: &str,
-    schema: &str,
-    table: &str,
-) -> engine::ObjectRef {
+fn table_object(connection: &str, schema: &str, table: &str) -> engine::ObjectRef {
     engine::ObjectRef::table(connection, "" /* catalog */, schema, table)
 }
 
@@ -565,7 +547,10 @@ pub(crate) fn external_file_name(default_name: &str) -> String {
         .chars()
         .map(|character| {
             if character.is_control()
-                || matches!(character, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+                || matches!(
+                    character,
+                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+                )
             {
                 '_'
             } else {
@@ -655,24 +640,21 @@ fn refetch_full(fetch: FullFetch) -> Result<ResultEntry, String> {
         )
         .map_err(|error| error.message().to_string())?;
     let (columns, rows, truncated, _fetch) = outcome.table.into_parts();
-    let names: Vec<String> = columns.iter().map(|column| column.name().to_string()).collect();
+    let names: Vec<String> = columns
+        .iter()
+        .map(|column| column.name().to_string())
+        .collect();
     let types: Vec<String> = columns
         .iter()
         .map(|column| column.type_name().to_string())
         .collect();
     let buffer = Rows::from_matrix(rows);
     let nulls = buffer.null_bits();
-    let mut entry = ResultEntry::success_cells(
-        fetch.document,
-        fetch.sql,
-        0,
-        truncated,
-        names,
-        buffer,
-    )
-    .with_nulls(nulls)
-    .with_column_types(&types)
-    .with_connection(Some(fetch.connection));
+    let mut entry =
+        ResultEntry::success_cells(fetch.document, fetch.sql, 0, truncated, names, buffer)
+            .with_nulls(nulls)
+            .with_column_types(&types)
+            .with_connection(Some(fetch.connection));
     // 取数时已落表：载荷是空的，结果集直接指向那张表（列序一致，见 `adopt_spill` 契约）
     if let Some(spill) = outcome.spill {
         entry.adopt_spill(spill.table, spill.rows);
@@ -730,12 +712,8 @@ fn write_full_export(
 ) -> Result<usize, String> {
     if format.is_duckdb_backed() {
         let duckdb_format = match format {
-            ExportFormat::Csv => {
-                engine::services::execution_service::DuckDbExportFormat::Csv
-            }
-            ExportFormat::Json => {
-                engine::services::execution_service::DuckDbExportFormat::Json
-            }
+            ExportFormat::Csv => engine::services::execution_service::DuckDbExportFormat::Csv,
+            ExportFormat::Json => engine::services::execution_service::DuckDbExportFormat::Json,
             ExportFormat::Parquet => {
                 engine::services::execution_service::DuckDbExportFormat::Parquet
             }
@@ -743,30 +721,29 @@ fn write_full_export(
             _ => return Err(format!("{} 不走 DuckDB 导出", format.label())),
         };
         let extra = options.copy_fragment();
-        let extra = if extra.is_empty() { None } else { Some(extra.as_slice()) };
+        let extra = if extra.is_empty() {
+            None
+        } else {
+            Some(extra.as_slice())
+        };
         // 【K5-②】结果已在本地表里（取数时超阈值落的）：直接 COPY 现成表，**零搬运**——
         // 不把表读回 Rust 堆再灌一遍临时表（那是同一份数据在大结果上搬两趟）
         if let Some(table) = entry.source().spill_table() {
-            let stats =
-                engine::services::execution_service::export_existing_table_via_duckdb_with(
-                    table,
-                    entry.row_count(),
-                    path,
-                    duckdb_format,
-                    extra,
-                )
-                .map_err(|error| error.to_string())?;
+            let stats = engine::services::execution_service::export_existing_table_via_duckdb_with(
+                table,
+                entry.row_count(),
+                path,
+                duckdb_format,
+                extra,
+            )
+            .map_err(|error| error.to_string())?;
             return Ok(stats.rows as usize);
         }
         // 【D1a-2c】边界物化：内存档页共享 clone（不搬字节）
-        let rows = entry.materialized_rows().map_err(|error| error.to_string())?;
-        let plan = duckdb_export_plan(
-            &rows,
-            &entry.columns,
-            &[],
-            &entry.column_types,
-            format,
-        );
+        let rows = entry
+            .materialized_rows()
+            .map_err(|error| error.to_string())?;
+        let plan = duckdb_export_plan(&rows, &entry.columns, &[], &entry.column_types, format);
         let stats = engine::services::execution_service::export_rows_via_duckdb_batched_with(
             &plan.columns,
             &plan.types,
@@ -842,7 +819,8 @@ impl EditorResultHost {
         let (stem, extension, has_more, entry) = match prepared {
             Ok(value) => value,
             Err(reason) => {
-                self.panel().update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
+                self.panel()
+                    .update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
                 return;
             }
         };
@@ -873,10 +851,7 @@ impl EditorResultHost {
                 let shown = path.display().to_string();
                 tracing::debug!(path = %shown, rows = %rows, format = format.label(), "editor: 结果集已导出");
                 self.panel().update(cx, |panel, cx| {
-                    panel.set_notice(
-                        Some(format!("已导出 {} 行 → {shown}", rows)),
-                        cx,
-                    );
+                    panel.set_notice(Some(format!("已导出 {} 行 → {shown}", rows)), cx);
                 });
             }
             Err(error) => {
@@ -1044,16 +1019,8 @@ impl EditorResultHost {
                 _ => None,
             }
         };
-        let Some((
-            source,
-            nulls,
-            columns,
-            column_types,
-            has_more,
-            stem,
-            row_count,
-            spill_table,
-        )) = prepared
+        let Some((source, nulls, columns, column_types, has_more, stem, row_count, spill_table)) =
+            prepared
         else {
             self.panel().update(cx, |panel, cx| {
                 panel.set_notice(
@@ -1089,7 +1056,9 @@ impl EditorResultHost {
         let duckdb_format = match format {
             ExportFormat::Csv => engine::services::execution_service::DuckDbExportFormat::Csv,
             ExportFormat::Json => engine::services::execution_service::DuckDbExportFormat::Json,
-            ExportFormat::Parquet => engine::services::execution_service::DuckDbExportFormat::Parquet,
+            ExportFormat::Parquet => {
+                engine::services::execution_service::DuckDbExportFormat::Parquet
+            }
             ExportFormat::Xlsx => engine::services::execution_service::DuckDbExportFormat::Xlsx,
             // 调用方只在 `is_duckdb_backed` 为真时进来；其余档是编码 bug，不是数据问题
             _ => {
@@ -1388,8 +1357,8 @@ mod tests {
             std::process::id(),
             std::line!()
         ));
-        let rows = write_text_export(&entry, ExportFormat::Csv, 1, &path)
-            .expect("流式写盘应当成功");
+        let rows =
+            write_text_export(&entry, ExportFormat::Csv, 1, &path).expect("流式写盘应当成功");
         let written = std::fs::read_to_string(&path).expect("读回刚写的文件");
         std::fs::remove_file(&path).ok();
         assert_eq!(rows, body.rows, "行数口径一致");
@@ -1443,9 +1412,19 @@ mod tests {
             &[],
             ExportFormat::Csv,
         );
-        let rows = duckdb_rows_chunk(&entry.memory_rows().cloned().expect("内存档"), &entry.nulls, &plan, 0, entry.row_count());
+        let rows = duckdb_rows_chunk(
+            &entry.memory_rows().cloned().expect("内存档"),
+            &entry.nulls,
+            &plan,
+            0,
+            entry.row_count(),
+        );
         assert_eq!(plan.columns, vec!["note", "id", "name"], "列名按显示序");
-        assert_eq!(plan.types, vec!["VARCHAR", "VARCHAR", "VARCHAR"], "全文本列不给假类型");
+        assert_eq!(
+            plan.types,
+            vec!["VARCHAR", "VARCHAR", "VARCHAR"],
+            "全文本列不给假类型"
+        );
         assert_eq!(rows[0][0], serde_json::Value::Null, "真 NULL → JSON null");
         assert_eq!(rows[0][1], serde_json::Value::String("1".to_string()));
         assert_eq!(rows[1][0], serde_json::Value::String("note".to_string()));
@@ -1463,8 +1442,20 @@ mod tests {
                 vec![CellValue::Int(9), CellValue::Null],
             ]),
         );
-        let plan = duckdb_export_plan(&typed.memory_rows().cloned().expect("内存档"), &typed.columns, &[], &[], ExportFormat::Csv);
-        let rows = duckdb_rows_chunk(&typed.memory_rows().cloned().expect("内存档"), &typed.nulls, &plan, 0, typed.row_count());
+        let plan = duckdb_export_plan(
+            &typed.memory_rows().cloned().expect("内存档"),
+            &typed.columns,
+            &[],
+            &[],
+            ExportFormat::Csv,
+        );
+        let rows = duckdb_rows_chunk(
+            &typed.memory_rows().cloned().expect("内存档"),
+            &typed.nulls,
+            &plan,
+            0,
+            typed.row_count(),
+        );
         assert_eq!(plan.types, vec!["BIGINT", "VARCHAR"], "Int 列真类型");
         assert_eq!(rows[0][0], serde_json::json!(10), "Int 落 JSON number");
         assert_eq!(rows[1][1], serde_json::Value::Null, "typed NULL 也是 null");
@@ -1510,7 +1501,13 @@ mod tests {
             "time".to_string(),
             "timestamptz".to_string(),
         ]);
-        let plan = duckdb_export_plan(&typed.memory_rows().cloned().expect("内存档"), &typed.columns, &[], &typed.column_types, ExportFormat::Parquet);
+        let plan = duckdb_export_plan(
+            &typed.memory_rows().cloned().expect("内存档"),
+            &typed.columns,
+            &[],
+            &typed.column_types,
+            ExportFormat::Parquet,
+        );
         let select = plan.select.as_deref().expect("四列都能无损 CAST");
         assert!(select.contains("CAST(\"amount\" AS DECIMAL(10,2)) AS \"amount\""));
         assert!(select.contains("CAST(\"d\" AS DATE) AS \"d\""));
@@ -1532,7 +1529,13 @@ mod tests {
             Rows::from_matrix(vec![vec![CellValue::Text("1,234.00".to_string())]]),
         )
         .with_column_types(&["numeric(10,2)".to_string()]);
-        let plan = duckdb_export_plan(&dirty.memory_rows().cloned().expect("内存档"), &dirty.columns, &[], &dirty.column_types, ExportFormat::Parquet);
+        let plan = duckdb_export_plan(
+            &dirty.memory_rows().cloned().expect("内存档"),
+            &dirty.columns,
+            &[],
+            &dirty.column_types,
+            ExportFormat::Parquet,
+        );
         assert!(plan.select.is_none(), "值放不进 DECIMAL 就保留 VARCHAR");
 
         // 整数位超过声明精度也不能 CAST（否则 123456789.00 会在 DECIMAL(10,2) 静默舍入）
@@ -1545,7 +1548,13 @@ mod tests {
             Rows::from_matrix(vec![vec![CellValue::Text("123456789.00".to_string())]]),
         )
         .with_column_types(&["numeric(10,2)".to_string()]);
-        let plan = duckdb_export_plan(&overflow.memory_rows().cloned().expect("内存档"), &overflow.columns, &[], &overflow.column_types, ExportFormat::Parquet);
+        let plan = duckdb_export_plan(
+            &overflow.memory_rows().cloned().expect("内存档"),
+            &overflow.columns,
+            &[],
+            &overflow.column_types,
+            ExportFormat::Parquet,
+        );
         assert!(plan.select.is_none(), "放不下就不 CAST");
     }
 
@@ -1576,10 +1585,11 @@ mod tests {
             &entry.column_types,
             ExportFormat::Parquet,
         );
-        assert!(plan
-            .select
-            .as_deref()
-            .is_some_and(|select| select.contains("CAST(\"doc\" AS JSON) AS \"doc\"")));
+        assert!(
+            plan.select
+                .as_deref()
+                .is_some_and(|select| select.contains("CAST(\"doc\" AS JSON) AS \"doc\""))
+        );
 
         let xlsx = duckdb_export_plan(
             &entry.memory_rows().cloned().expect("内存档"),
@@ -1630,11 +1640,23 @@ mod tests {
                 vec![CellValue::Null],
             ]),
         );
-        let binary = duckdb_export_plan(&entry.memory_rows().cloned().expect("内存档"), &entry.columns, &[], &[], ExportFormat::Parquet);
+        let binary = duckdb_export_plan(
+            &entry.memory_rows().cloned().expect("内存档"),
+            &entry.columns,
+            &[],
+            &[],
+            ExportFormat::Parquet,
+        );
         assert_eq!(binary.types, vec!["BLOB"]);
         assert!(binary.binary, "含 BLOB 的计划要降批量");
         assert_eq!(binary.batch_rows(), 64);
-        let rows = duckdb_rows_chunk(&entry.memory_rows().cloned().expect("内存档"), &entry.nulls, &binary, 0, entry.row_count());
+        let rows = duckdb_rows_chunk(
+            &entry.memory_rows().cloned().expect("内存档"),
+            &entry.nulls,
+            &binary,
+            0,
+            entry.row_count(),
+        );
         assert_eq!(
             rows[0][0],
             serde_json::json!({ "$rds_blob_hex": "0x010203" }),
@@ -1643,7 +1665,13 @@ mod tests {
         assert_eq!(rows[1][0], serde_json::Value::Null);
 
         // XLSX 档不允许 BLOB：同一份值声明 VARCHAR，走文本口径
-        let text = duckdb_export_plan(&entry.memory_rows().cloned().expect("内存档"), &entry.columns, &[], &[], ExportFormat::Xlsx);
+        let text = duckdb_export_plan(
+            &entry.memory_rows().cloned().expect("内存档"),
+            &entry.columns,
+            &[],
+            &[],
+            ExportFormat::Xlsx,
+        );
         assert_eq!(text.types, vec!["VARCHAR"]);
         assert!(!text.binary);
         assert_eq!(text.batch_rows(), 10_000);
@@ -1660,11 +1688,16 @@ mod tests {
                 vec![CellValue::Text("x".to_string())],
             ]),
         );
-        let plan = duckdb_export_plan(&mixed.memory_rows().cloned().expect("内存档"), &mixed.columns, &[], &[], ExportFormat::Parquet);
+        let plan = duckdb_export_plan(
+            &mixed.memory_rows().cloned().expect("内存档"),
+            &mixed.columns,
+            &[],
+            &[],
+            ExportFormat::Parquet,
+        );
         assert_eq!(plan.types, vec!["VARCHAR"], "混族不硬塞 BLOB");
         assert!(!plan.binary);
     }
-
 
     /// INSERT 用源表名（猜不出时回退 `result_N`），不产出空文件
     #[test]
@@ -1682,9 +1715,12 @@ mod tests {
     /// SQL Updates 没有键列 → 回绝（不猜 WHERE 列），有键列才出 UPDATE
     #[test]
     fn sql_updates_requires_key_columns() {
-        let mut entry = entry("SELECT * FROM orders", &["id", "name"], vec![vec!["1", "a"]]);
-        let refused = export_body(&entry, ExportFormat::SqlUpdates, 1)
-            .expect_err("缺键必须回绝");
+        let mut entry = entry(
+            "SELECT * FROM orders",
+            &["id", "name"],
+            vec![vec!["1", "a"]],
+        );
+        let refused = export_body(&entry, ExportFormat::SqlUpdates, 1).expect_err("缺键必须回绝");
         assert!(refused.contains("键列"), "回绝理由要说清缺什么：{refused}");
         entry.key_columns = Some(vec!["id".to_string()]);
         let body = export_body(&entry, ExportFormat::SqlUpdates, 1).expect("有键就能出");

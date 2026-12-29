@@ -59,7 +59,10 @@ impl EditorResultHost {
         let page = self.panel().read(cx).segment_rows();
         let (total, top) = {
             let state = self.main_grid().read(cx);
-            (state.delegate().view_total(), state.delegate().visible_top())
+            (
+                state.delegate().view_total(),
+                state.delegate().visible_top(),
+            )
         };
         let Some(row) = page_target_row(target, total, top, page) else {
             // 空结果集：按钮本就不该出现，这里防御一次（不报错、不留噪）

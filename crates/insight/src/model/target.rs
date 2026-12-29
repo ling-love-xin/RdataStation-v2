@@ -430,8 +430,8 @@ mod tests {
             "重新打开洞察必须使用新物化代次，不能只按 SQL 文本复用"
         );
 
-        let local_source = SampleSource::on_duckdb("SELECT 1", "local")
-            .with_editor_session("doc-1", None);
+        let local_source =
+            SampleSource::on_duckdb("SELECT 1", "local").with_editor_session("doc-1", None);
         assert!(!local_source.uses_full_materialize_sink());
         assert_eq!(local_source.materialization_key(), None);
     }

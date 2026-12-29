@@ -269,8 +269,12 @@ fn launch_materialize_job(
                 }
 
                 worker_task.set_running(
-                    TaskProgress::new(if persistent { "提升到项目分析库" } else { "登记表源" })
-                        .with_note(format!("正在完成表 {worker_name} 的最后写入…")),
+                    TaskProgress::new(if persistent {
+                        "提升到项目分析库"
+                    } else {
+                        "登记表源"
+                    })
+                    .with_note(format!("正在完成表 {worker_name} 的最后写入…")),
                 );
 
                 if persistent {
@@ -393,9 +397,8 @@ fn register_temporary(
         .filter(|schema| !engine::persistence::analysis_file_sources::is_builtin_schema(schema))
         .collect();
     row.requires_json = requires_for_sql(formula, &temps, &files);
-    analysis_table_sources::upsert(&conn, &row).map_err(|error| {
-        format!("表 {name} 已创建，但写入表源登记失败：{error}")
-    })
+    analysis_table_sources::upsert(&conn, &row)
+        .map_err(|error| format!("表 {name} 已创建，但写入表源登记失败：{error}"))
 }
 
 /// 配方依赖清单（`requires_json`）：这句话用到哪个**挂着的源**、哪个**文件源**、哪张**别的表源**。
@@ -534,7 +537,10 @@ mod tests {
     #[test]
     fn materialize_job_is_consumed_only_once() {
         let job = EngineMaterializeJob::new(|_task| {
-            Ok(MaterializedTable { table: "staging".into(), rows: Some(3) })
+            Ok(MaterializedTable {
+                table: "staging".into(),
+                rows: Some(3),
+            })
         });
         let task = TaskHandle::new();
 
@@ -543,6 +549,9 @@ mod tests {
 
         assert_eq!(materialized.table, "staging");
         assert_eq!(materialized.rows, Some(3));
-        assert!(job.take().is_none(), "a confirmed dialog cannot run the same job twice");
+        assert!(
+            job.take().is_none(),
+            "a confirmed dialog cannot run the same job twice"
+        );
     }
 }

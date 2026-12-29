@@ -530,11 +530,7 @@ mod tests {
 
         cx.update(|cx| {
             let view = panel.read(cx);
-            let table = view
-                .data()
-                .table
-                .as_ref()
-                .expect("源表画像应完成并回填");
+            let table = view.data().table.as_ref().expect("源表画像应完成并回填");
             assert_eq!(table.row_count, 5, "表级总行数必须来自阶段 A 过滤关系");
             assert_eq!(
                 view.sample_identity().and_then(|sample| sample.source_rows),

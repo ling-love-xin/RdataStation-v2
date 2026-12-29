@@ -42,8 +42,8 @@ fn seed_table(store: &Rc<RefCell<EditorResultStore>>) {
         false,
     )
     .expect("行宽一致");
-    let envelope = Envelope::new("doc-1", "run-1", Some(120), Outcome::Table(data)).with_meta(
-        ExecMeta {
+    let envelope =
+        Envelope::new("doc-1", "run-1", Some(120), Outcome::Table(data)).with_meta(ExecMeta {
             sql: "select id, name from t".to_string(),
             connection: Some("本地 DuckDB".to_string()),
             channel: ExecChannel::Source,
@@ -52,8 +52,7 @@ fn seed_table(store: &Rc<RefCell<EditorResultStore>>) {
             has_more: false,
             audit: None,
             spill: None,
-        },
-    );
+        });
     store.borrow_mut().record(envelope);
 }
 
@@ -89,9 +88,7 @@ fn a_settings_change_reaches_an_open_result_panel(cx: &mut TestAppContext) {
     });
     cx.update(|_window, cx| host.update(cx, |host, cx| host.reapply_result_style(cx)));
 
-    let after = cx.update(|_window, cx| {
-        host.read(cx).panel().read(cx).column_header_extra()
-    });
+    let after = cx.update(|_window, cx| host.read(cx).panel().read(cx).column_header_extra());
     assert_eq!(
         after,
         ColumnHeaderExtra::Description,

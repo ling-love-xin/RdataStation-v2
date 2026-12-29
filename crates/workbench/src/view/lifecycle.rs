@@ -46,7 +46,11 @@ impl WorkbenchView {
         let startup_error = startup.failure().map(str::to_string);
         // 恢复失败**不能假装打开**：会话退回空态，错误留给欢迎页的选择器。
         // 否则标题栏显示项目名、实际既没锁也没 store，写操作要到别处才报错。
-        let project = if startup_error.is_some() { None } else { project };
+        let project = if startup_error.is_some() {
+            None
+        } else {
+            project
+        };
         let project_root = project.as_ref().map(|p| p.root.clone());
         let (connections, notice) =
             crate::services::workspace_loader::load_connections_for_scope(project_root.as_deref());
@@ -225,7 +229,7 @@ impl WorkbenchView {
                     }
                 }));
         }
-        
+
         Self {
             shared,
             area: None,
@@ -392,7 +396,9 @@ impl WorkbenchView {
         // 行列换算与滚动在内核（`EditorView::reveal`），接缝只带 line / column。
         if let Some(target) = reveal {
             let column = target.span.map(|(start, _)| start).unwrap_or(0);
-            if let Err(reason) = gateway.reveal(&opened.key, target.line as usize, column, window, cx) {
+            if let Err(reason) =
+                gateway.reveal(&opened.key, target.line as usize, column, window, cx)
+            {
                 tracing::warn!("跳行失败：{reason}");
             }
         }
@@ -457,9 +463,7 @@ impl WorkbenchView {
         let sql = request.sql.trim();
         match gateway.open_query(sql, request.run, request.conn_id.as_deref(), window, cx) {
             Ok(key) => self.show_document(key, window, cx),
-            Err(reason) => self
-                .shared
-                .say_error(format!("打开查询失败：{reason}"), cx),
+            Err(reason) => self.shared.say_error(format!("打开查询失败：{reason}"), cx),
         }
     }
 
@@ -507,15 +511,15 @@ impl WorkbenchView {
             .into_iter()
             .map(|face| face.key)
             .collect();
-        self.editor_hosts.retain(|key| live.iter().any(|mounted| mounted == key));
+        self.editor_hosts
+            .retain(|key| live.iter().any(|mounted| mounted == key));
 
         let Some(area) = self.area.clone() else {
             return;
         };
         // `mount` 是幂等 + 置前：没有就挂、有就切前台，工作台不需要自己判"挂过没有"
         if let Err(reason) = gateway.mount(&document, &area, window, cx) {
-            self.shared
-                .say_error(format!("打开文档失败：{reason}"), cx);
+            self.shared.say_error(format!("打开文档失败：{reason}"), cx);
             return;
         }
         // 会话登记（K1c / K11a）：每次 show 都按文档**当前绑定**幂等同步一个编辑器独占会话。
@@ -523,7 +527,10 @@ impl WorkbenchView {
         // 之后后绑 / 换绑再 show（切回 tab、绑定回调重显）若被提前返回跳过，就再也不会补登记，
         // 首次执行会在引擎侧报 `CONN_NO_ACTIVE`；执行桥（`editor_ports::sql`）提交前另有兜底。
         // `open_session` 同键幂等，换连接时把会话归属迁移到新连接（见 `SessionStore::open`）。
-        if let Some(face) = gateway.documents().into_iter().find(|face| face.key == document)
+        if let Some(face) = gateway
+            .documents()
+            .into_iter()
+            .find(|face| face.key == document)
             && let Some(conn) = face.connection.as_deref()
         {
             engine::connection_manager::get_connection_manager()
@@ -551,10 +558,8 @@ impl WorkbenchView {
                             // 直接出现在右边；用户关掉之后不再抢回来。
                             if !this.federated_entry_expanded {
                                 this.federated_entry_expanded = true;
-                                this.shared.open_right_panel(
-                                    crate::view::RightPanel::DataObjects,
-                                    cx,
-                                );
+                                this.shared
+                                    .open_right_panel(crate::view::RightPanel::DataObjects, cx);
                             }
                             cx.notify();
                         }
@@ -712,8 +717,8 @@ impl WorkbenchView {
             return;
         }
         // 控制台档（`open_console`）：寿命就是这一次打开——关了内容就没有，问"要不要保存"
-// 等于给一个注定要丢的缓存弹保存框。直接摘，但事务闸门仍要过（连接上的未提交
-// 事务是引擎里的事实，跟 tab 死活无关）。
+        // 等于给一个注定要丢的缓存弹保存框。直接摘，但事务闸门仍要过（连接上的未提交
+        // 事务是引擎里的事实，跟 tab 死活无关）。
         if face.transient {
             self.discard_document(&key, window, cx);
             return;
@@ -748,7 +753,11 @@ impl WorkbenchView {
             );
         }
         // 重新取最新快照：取消后执行态 / 脏态可能变化；跳过执行中闸门，直接进后续编排。
-        let Some(face) = gateway.documents().into_iter().find(|face| &face.key == key) else {
+        let Some(face) = gateway
+            .documents()
+            .into_iter()
+            .find(|face| &face.key == key)
+        else {
             return;
         };
         self.close_after_execution_gate(key.clone(), face, window, cx);
@@ -778,8 +787,7 @@ impl WorkbenchView {
             tracing::warn!("释放会话失败（文档 {doc}）：{reason}");
         }
         if let Err(reason) = gateway.discard(key, window, cx) {
-            self.shared
-                .say_error(format!("关闭文档失败：{reason}"), cx);
+            self.shared.say_error(format!("关闭文档失败：{reason}"), cx);
         }
         self.editor_hosts.retain(|mounted| mounted != key);
     }
@@ -790,11 +798,7 @@ impl WorkbenchView {
     /// ② 那条连接上确实有活动事务。会话与事务都在引擎里，这里只做一次同步桥查询。
     ///
     /// 查询失败一律当"没有事务"：锁不准可以接受，把人卡在关不掉的窗口里不可接受。
-    fn is_last_owner_with_transaction(
-        &self,
-        conn: &str,
-        key: &crate::editor_seam::DocKey,
-    ) -> bool {
+    fn is_last_owner_with_transaction(&self, conn: &str, key: &crate::editor_seam::DocKey) -> bool {
         let manager = engine::connection_manager::get_connection_manager().clone();
         let sessions = manager.sessions_on(conn);
         let last = sessions.len() == 1 && sessions[0] == key.as_str();
@@ -838,8 +842,7 @@ impl WorkbenchView {
             let doc_for_forget = session_id.clone();
             async move {
                 // K11c：这个 tab 的事务记在 `s:<文档 id>` 名下（不是连接 id）
-                let owner =
-                    engine::connection_manager::tx_owner_key(&conn, Some(&doc_for_forget));
+                let owner = engine::connection_manager::tx_owner_key(&conn, Some(&doc_for_forget));
                 let outcome = if commit {
                     manager.commit_transaction(&owner).await.map(|_| ())
                 } else {
@@ -879,7 +882,11 @@ impl WorkbenchView {
         let Some(gateway) = self.shared.editor_gateway() else {
             return;
         };
-        let Some(face) = gateway.documents().into_iter().find(|face| face.key == *key) else {
+        let Some(face) = gateway
+            .documents()
+            .into_iter()
+            .find(|face| face.key == *key)
+        else {
             return;
         };
         if face.untitled {
@@ -978,7 +985,11 @@ impl WorkbenchView {
                 .say_error("保存未执行：编辑器尚未就绪，请稍后重试", cx);
             return;
         };
-        let Some(face) = gateway.documents().into_iter().find(|face| face.key == *key) else {
+        let Some(face) = gateway
+            .documents()
+            .into_iter()
+            .find(|face| face.key == *key)
+        else {
             tracing::warn!(key = key.as_str(), "保存未执行：目标文档不在打开列表");
             self.shared
                 .say_error("保存未执行：目标文档已关闭，请重新打开后再保存", cx);
@@ -1017,8 +1028,7 @@ impl WorkbenchView {
             // 焦点在编辑器里但一份文档都没开：以前这里静默 return，
             // 用户按 `Ctrl+S` 得不到任何回应，误以为"保存功能没接线"。
             tracing::warn!("保存未执行：当前没有活动文档");
-            self.shared
-                .say_error("保存未执行：当前没有打开的文档", cx);
+            self.shared.say_error("保存未执行：当前没有打开的文档", cx);
             return;
         };
         self.save_document(&key, window, cx);
@@ -1063,16 +1073,17 @@ impl WorkbenchView {
                 .say_error("另存为未执行：编辑器尚未就绪，请稍后重试", cx);
             return false;
         };
-        let Some(face) = gateway.documents().into_iter().find(|face| face.key == *key) else {
+        let Some(face) = gateway
+            .documents()
+            .into_iter()
+            .find(|face| face.key == *key)
+        else {
             tracing::warn!(key = key.as_str(), "另存为未执行：目标文档不在打开列表");
             self.shared
                 .say_error("另存为未执行：目标文档已关闭，请重新打开后再保存", cx);
             return false;
         };
-        let current = face
-            .path
-            .as_deref()
-            .map(std::path::PathBuf::from);
+        let current = face.path.as_deref().map(std::path::PathBuf::from);
         let default_name = face.preset.default_file_name();
         let title = face.title.clone();
         let shared = self.shared.clone();
@@ -1082,9 +1093,11 @@ impl WorkbenchView {
                 .map(|root| root.join(scratchpad::MODULE_DIR_NAME))
                 .filter(|dir| dir.is_dir())
         };
-        let Some(path) =
-            crate::services::editor_file_dialogs::pick_save_path(current.as_deref(), default_name, &default_dir)
-        else {
+        let Some(path) = crate::services::editor_file_dialogs::pick_save_path(
+            current.as_deref(),
+            default_name,
+            &default_dir,
+        ) else {
             // `rfd` 只回 `None`，分不清"用户点了取消"与"对话框没弹出来"。以前这里静默
             // 返回，两种情况的共同表现都是"按了 Ctrl+S 毫无反应"。给一条回执后至少能
             // 判档：状态栏有"已取消另存为"= 对话框确实弹过；连这条都没有 = 请求更早就丢了。
@@ -1136,9 +1149,7 @@ impl WorkbenchView {
             .flatten();
         match gateway.open_untitled(preset, conn.as_deref(), window, cx) {
             Ok(key) => self.show_document(key, window, cx),
-            Err(reason) => self
-                .shared
-                .say_error(format!("新建文档失败：{reason}"), cx),
+            Err(reason) => self.shared.say_error(format!("新建文档失败：{reason}"), cx),
         }
     }
 
@@ -1219,11 +1230,7 @@ impl WorkbenchView {
             }
         }
         if !failed.is_empty() {
-            let summary = format!(
-                "{} 个文件未能打开 — {}",
-                failed.len(),
-                failed.join("；")
-            );
+            let summary = format!("{} 个文件未能打开 — {}", failed.len(), failed.join("；"));
             self.shared.say_error(summary, cx);
         }
     }
@@ -1282,9 +1289,9 @@ fn open_many_confirm(
     window: &mut Window,
     cx: &mut Context<WorkbenchView>,
 ) {
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
     use gpui_kit::component::dialog::DialogFooter;
-    use gpui_kit::component::WindowExt as _;
 
     let count = paths.len();
     window.open_dialog(cx, move |dialog, _window, cx| {
@@ -1323,7 +1330,9 @@ fn open_many_confirm(
 
         dialog
             .title("打开多个文件")
-            .child(crate::components::dialog_helpers::standard_dialog_body(body))
+            .child(crate::components::dialog_helpers::standard_dialog_body(
+                body,
+            ))
             .footer(DialogFooter::new().child(cancel).child(confirm))
     });
 }
@@ -1341,9 +1350,9 @@ fn open_save_failure(
     window: &mut Window,
     cx: &mut Context<WorkbenchView>,
 ) {
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
     use gpui_kit::component::dialog::DialogFooter;
-    use gpui_kit::component::WindowExt as _;
 
     window.open_dialog(cx, move |dialog, _window, cx| {
         let danger = cx.theme().colors.danger;
@@ -1401,8 +1410,15 @@ fn open_save_failure(
         dialog
             .title("保存失败")
             .w(px(ui::DIALOG_SAVE_FAILURE_WIDTH * ui::BASE_FONT_SIZE))
-            .child(crate::components::dialog_helpers::standard_dialog_body(body))
-            .footer(DialogFooter::new().child(cancel).child(save_as).child(retry))
+            .child(crate::components::dialog_helpers::standard_dialog_body(
+                body,
+            ))
+            .footer(
+                DialogFooter::new()
+                    .child(cancel)
+                    .child(save_as)
+                    .child(retry),
+            )
     });
 }
 
@@ -1418,9 +1434,9 @@ fn open_close_confirm(
     window: &mut Window,
     cx: &mut Context<WorkbenchView>,
 ) {
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
     use gpui_kit::component::dialog::DialogFooter;
-    use gpui_kit::component::WindowExt as _;
 
     let summary = format!("「{title}」有未保存的修改。");
 
@@ -1429,20 +1445,18 @@ fn open_close_confirm(
             .label("取消")
             .on_click(|_, window, cx| window.close_dialog(cx));
 
-        let discard = Button::new("close-doc-discard")
-            .label("不保存")
-            .on_click({
-                let key = key.clone();
-                let weak = weak.clone();
-                move |_, window, cx| {
-                    // 先关确认框，再摘面板，避免在对话框按钮栈内同步 remove_panel。
-                    window.close_dialog(cx);
-                    if let Some(view) = weak.upgrade() {
-                        let key = key.clone();
-                        view.update(cx, |this, cx| this.discard_document(&key, window, cx));
-                    }
+        let discard = Button::new("close-doc-discard").label("不保存").on_click({
+            let key = key.clone();
+            let weak = weak.clone();
+            move |_, window, cx| {
+                // 先关确认框，再摘面板，避免在对话框按钮栈内同步 remove_panel。
+                window.close_dialog(cx);
+                if let Some(view) = weak.upgrade() {
+                    let key = key.clone();
+                    view.update(cx, |this, cx| this.discard_document(&key, window, cx));
                 }
-            });
+            }
+        });
 
         let save = Button::new("close-doc-save")
             .label("保存")
@@ -1464,11 +1478,7 @@ fn open_close_confirm(
             .title("关闭文档")
             .w(px(ui::DIALOG_CLOSE_DOC_WIDTH * ui::BASE_FONT_SIZE))
             .child(crate::components::dialog_helpers::standard_dialog_body(
-                div()
-                    .v_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(summary.clone()),
+                div().v_flex().w_full().gap_2().child(summary.clone()),
             ))
             .footer(DialogFooter::new().child(cancel).child(discard).child(save))
     });
@@ -1485,9 +1495,9 @@ fn open_executing_confirm(
     window: &mut Window,
     cx: &mut Context<WorkbenchView>,
 ) {
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
     use gpui_kit::component::dialog::DialogFooter;
-    use gpui_kit::component::WindowExt as _;
 
     let summary = format!(
         "「{title}」还有 SQL 或单元正在执行。关闭标签页会请求取消该执行并继续关闭；\
@@ -1542,34 +1552,34 @@ fn open_tx_confirm(
     window: &mut Window,
     cx: &mut Context<WorkbenchView>,
 ) {
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
     use gpui_kit::component::dialog::DialogFooter;
-    use gpui_kit::component::WindowExt as _;
 
-    let summary = format!("「{title}」所在的连接上还有未提交的事务，关闭后它会被留给下一个使用这条连接的编辑器。");
+    let summary = format!(
+        "「{title}」所在的连接上还有未提交的事务，关闭后它会被留给下一个使用这条连接的编辑器。"
+    );
 
     window.open_dialog(cx, move |dialog, _window, _cx| {
         let cancel = Button::new("close-tx-cancel")
             .label("取消")
             .on_click(|_, window, cx| window.close_dialog(cx));
 
-        let rollback = Button::new("close-tx-rollback")
-            .label("回滚")
-            .on_click({
-                let key = key.clone();
-                let conn = conn.clone();
-                let weak = weak.clone();
-                move |_, window, cx| {
-                    // 先关事务框；settle 后续可能再弹脏文档 / 执行中框，避免 close 误关新框。
-                    window.close_dialog(cx);
-                    if let Some(view) = weak.upgrade() {
-                        let (key, conn) = (key.clone(), conn.clone());
-                        view.update(cx, |this, cx| {
-                            this.settle_close_transaction(&key, &conn, false, window, cx)
-                        });
-                    }
+        let rollback = Button::new("close-tx-rollback").label("回滚").on_click({
+            let key = key.clone();
+            let conn = conn.clone();
+            let weak = weak.clone();
+            move |_, window, cx| {
+                // 先关事务框；settle 后续可能再弹脏文档 / 执行中框，避免 close 误关新框。
+                window.close_dialog(cx);
+                if let Some(view) = weak.upgrade() {
+                    let (key, conn) = (key.clone(), conn.clone());
+                    view.update(cx, |this, cx| {
+                        this.settle_close_transaction(&key, &conn, false, window, cx)
+                    });
                 }
-            });
+            }
+        });
 
         let commit = Button::new("close-tx-commit")
             .label("提交")
@@ -1596,7 +1606,12 @@ fn open_tx_confirm(
             .child(crate::components::dialog_helpers::standard_dialog_body(
                 div().v_flex().w_full().gap_2().child(summary.clone()),
             ))
-            .footer(DialogFooter::new().child(cancel).child(rollback).child(commit))
+            .footer(
+                DialogFooter::new()
+                    .child(cancel)
+                    .child(rollback)
+                    .child(commit),
+            )
     });
 }
 

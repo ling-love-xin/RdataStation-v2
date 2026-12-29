@@ -933,7 +933,10 @@ mod tests {
         use std::sync::Arc;
 
         let columns: Vec<String> = ["id", "name"].iter().map(|s| s.to_string()).collect();
-        let types: Vec<String> = ["BIGINT", "VARCHAR"].iter().map(|s| s.to_string()).collect();
+        let types: Vec<String> = ["BIGINT", "VARCHAR"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let spill = ResultSpill::create(&columns, &types, "source-arrow", "test").expect("建落表");
 
         let schema = Arc::new(Schema::new(vec![

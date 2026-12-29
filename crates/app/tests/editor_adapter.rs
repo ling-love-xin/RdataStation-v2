@@ -8,14 +8,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use editor_model::contract::exec::{
-    ExecEvent, ExecHandle, ExecPlan, ExecRequest, ExecService,
-};
+use editor_model::contract::ContractError;
+use editor_model::contract::exec::{ExecEvent, ExecHandle, ExecPlan, ExecRequest, ExecService};
 use editor_model::contract::svc::{
     ColumnInfo, ConnectionInfo, ConnectionPort, EnvInfo, EnvPort, FilePort, HistoryEntry,
     HistoryPort, KernelInfo, KernelPort, LoadedText, MetadataPort, ProjectPort, TableInfo,
 };
-use editor_model::contract::ContractError;
 use editor_model::doc::FileFormat;
 use editor_model::ids::{ConnRef, DocumentId, KernelRef, LangId};
 use editor_model::lang::registry::{MARKDOWN, SQL};
@@ -26,7 +24,7 @@ use editor_model::spec::preset::{ANALYSIS, GENERAL, SQL as SQL_PRESET};
 use editor_model::store::DocumentStore;
 
 use rds_app::editor_adapter::{
-    append_sql, DocumentText, EditorAdapter, How, OpenError, OpenRequest, RunError, SaveError,
+    DocumentText, EditorAdapter, How, OpenError, OpenRequest, RunError, SaveError, append_sql,
 };
 use rds_app::editor_ports::exec::assemble_exec;
 use rds_app::editor_ports::sql::WorkbenchSqlGateway;
@@ -256,7 +254,8 @@ impl DocumentText for MemText {
     }
 
     fn set_text(&mut self, id: &DocumentId, text: &str) {
-        self.bodies.insert(id.as_str().to_string(), text.to_string());
+        self.bodies
+            .insert(id.as_str().to_string(), text.to_string());
     }
 }
 
@@ -396,7 +395,7 @@ fn run_commit_marks_the_request_atomic_and_run_on_does_not() {
     assert!(
         !submitted[0].atomic(),
         "普通执行不额外开事务（事务会把用户的显式事务撞掉）"
-        );
+    );
     assert!(submitted[1].atomic(), "写回提交必须整段一个事务");
 }
 
@@ -406,10 +405,16 @@ fn run_commit_marks_the_request_atomic_and_run_on_does_not() {
 fn empty_query_reuses_the_same_untitled_document() {
     let (mut adapter, _, mut text, _) = setup(false);
     let first = adapter
-        .open_document(OpenRequest::query("", false).with_connection(Some(conn("pg"))), &mut text)
+        .open_document(
+            OpenRequest::query("", false).with_connection(Some(conn("pg"))),
+            &mut text,
+        )
         .expect("第一次打开");
     let second = adapter
-        .open_document(OpenRequest::query("   ", false).with_connection(Some(conn("pg"))), &mut text)
+        .open_document(
+            OpenRequest::query("   ", false).with_connection(Some(conn("pg"))),
+            &mut text,
+        )
         .expect("第二次打开");
 
     assert_eq!(first.id, second.id);
@@ -447,7 +452,10 @@ fn query_with_sql_always_opens_a_new_document() {
 fn different_connection_does_not_reuse() {
     let (mut adapter, _, mut text, _) = setup(false);
     let pg = adapter
-        .open_document(OpenRequest::query("", false).with_connection(Some(conn("pg"))), &mut text)
+        .open_document(
+            OpenRequest::query("", false).with_connection(Some(conn("pg"))),
+            &mut text,
+        )
         .expect("pg");
     let duck = adapter
         .open_document(
@@ -475,10 +483,7 @@ fn view_data_runs_immediately_through_the_exec_service() {
     assert_eq!(requests[0].document(), &opened.id);
     assert_eq!(requests[0].code(), "SELECT * FROM t");
     assert_eq!(requests[0].lang(), SQL);
-    assert_eq!(
-        requests[0].target(),
-        &ExecTarget::Connection(conn("pg"))
-    );
+    assert_eq!(requests[0].target(), &ExecTarget::Connection(conn("pg")));
     assert_eq!(run.handle.document(), &opened.id);
     assert_eq!(run.plan.queued_ahead(), 0);
     assert_eq!(adapter.store().active_id(), Some(&opened.id));
@@ -495,7 +500,10 @@ fn appending_to_an_existing_draft_keeps_the_text() {
         .expect("打开");
     // 复用条件要求内容为空：这份已有内容，所以新开一份（老草稿不被动）
     let second = adapter
-        .open_document(OpenRequest::query("SELECT 2", false).with_connection(Some(conn("pg"))), &mut text)
+        .open_document(
+            OpenRequest::query("SELECT 2", false).with_connection(Some(conn("pg"))),
+            &mut text,
+        )
         .expect("再打开");
     assert_ne!(first.id, second.id);
     assert_eq!(text.text(&first.id).as_deref(), Some("SELECT 1"));
@@ -552,7 +560,11 @@ fn file_open_with_a_connection_binds_it_and_puts_results_in_the_dock() {
         "连接必须落到会话绑定上：{:?}",
         bind.exec()
     );
-    assert_eq!(bind.presentation(), Presentation::Dock, "SQL 文件结果进底部 dock");
+    assert_eq!(
+        bind.presentation(),
+        Presentation::Dock,
+        "SQL 文件结果进底部 dock"
+    );
     assert!(bind.is_runnable(), "绑了连接就不再是只读文档");
 }
 
@@ -609,7 +621,10 @@ fn run_all_refuses_a_document_without_executor() {
 fn run_all_refuses_empty_text_and_unknown_documents() {
     let (mut adapter, exec, mut text, _) = setup(false);
     let opened = adapter
-        .open_document(OpenRequest::query("", false).with_connection(Some(conn("pg"))), &mut text)
+        .open_document(
+            OpenRequest::query("", false).with_connection(Some(conn("pg"))),
+            &mut text,
+        )
         .expect("打开");
     assert_eq!(adapter.run_all(&opened.id, &text), Err(RunError::Empty));
 
@@ -787,7 +802,11 @@ fn save_as_writes_the_current_text_and_renames_the_tab() {
     let target = PathBuf::from(r"C:\tmp\notes.md");
 
     adapter
-        .save_as(&opened.id, target.clone(), &text.text(&opened.id).unwrap_or_default())
+        .save_as(
+            &opened.id,
+            target.clone(),
+            &text.text(&opened.id).unwrap_or_default(),
+        )
         .expect("另存为");
 
     // 写出来的就是编辑器里的当前文本（不是打开时的旧内容）
@@ -798,10 +817,16 @@ fn save_as_writes_the_current_text_and_renames_the_tab() {
     // 标题 / 路径跟着换，身份不变
     assert_eq!(adapter.title(&opened.id).as_deref(), Some("notes.md"));
     let doc = adapter.store().get(&opened.id).expect("文档还在");
-    assert_eq!(doc.path().map(|path| path.as_path()), Some(target.as_path()));
+    assert_eq!(
+        doc.path().map(|path| path.as_path()),
+        Some(target.as_path())
+    );
     assert!(!doc.is_dirty(), "存过就不该再是脏的");
     // 扩展名变了，高亮规格跟着换（.md → markdown）
-    assert_eq!(adapter.spec(&opened.id).map(|spec| spec.lang()), Some(MARKDOWN));
+    assert_eq!(
+        adapter.spec(&opened.id).map(|spec| spec.lang()),
+        Some(MARKDOWN)
+    );
 }
 
 #[test]
@@ -812,7 +837,10 @@ fn save_as_refuses_a_read_only_document_and_writes_nothing() {
     let mut adapter = EditorAdapter::new(ports(false, Arc::clone(&file)), exec_port);
     let mut text = MemText::default();
     let opened = adapter
-        .open_document(OpenRequest::file("D:/proj/archive.sql").read_only(true), &mut text)
+        .open_document(
+            OpenRequest::file("D:/proj/archive.sql").read_only(true),
+            &mut text,
+        )
         .expect("只读打开");
 
     let target = PathBuf::from(r"C:\tmp\copy.sql");
@@ -820,7 +848,10 @@ fn save_as_refuses_a_read_only_document_and_writes_nothing() {
         Err(SaveError::ReadOnly) => {}
         other => panic!("只读文档另存为必须被拒: {other:?}"),
     }
-    assert!(file.written(&target.display().to_string()).is_none(), "被拒就不许落盘");
+    assert!(
+        file.written(&target.display().to_string()).is_none(),
+        "被拒就不许落盘"
+    );
     assert_eq!(adapter.title(&opened.id).as_deref(), Some("archive.sql"));
 }
 
@@ -885,7 +916,8 @@ fn analysis_setup(read_only: bool) -> (EditorAdapter, Arc<FakeExec>, MemText, Do
     let file = Arc::new(FakeFile::new(&[]));
     let exec = Arc::new(FakeExec::default());
     let exec_port: Arc<dyn ExecService> = exec.clone();
-    let mut adapter = EditorAdapter::new(ports_with_kernel(read_only, Arc::clone(&file)), exec_port);
+    let mut adapter =
+        EditorAdapter::new(ports_with_kernel(read_only, Arc::clone(&file)), exec_port);
     let mut text = MemText::default();
     let opened = adapter
         .open_document(OpenRequest::untitled(ANALYSIS), &mut text)
@@ -912,9 +944,17 @@ fn run_cell_submits_the_cell_under_the_cursor_with_a_cell_handle() {
     let submitted = exec.submitted();
     assert_eq!(submitted.len(), 1);
     let request = &submitted[0];
-    assert_eq!(request.code(), "print(2)\n", "提交的是格体，不含 `# %%` 分隔行");
+    assert_eq!(
+        request.code(),
+        "print(2)\n",
+        "提交的是格体，不含 `# %%` 分隔行"
+    );
     assert_eq!(request.lang().as_str(), "python");
-    assert_eq!(request.target().label(), "内核 ks:python", "内核由端口解析，适配器不认识注册表");
+    assert_eq!(
+        request.target().label(),
+        "内核 ks:python",
+        "内核由端口解析，适配器不认识注册表"
+    );
     assert_eq!(
         request.placement(),
         Placement::NewSet,
@@ -1063,4 +1103,3 @@ fn a_document_bound_to_a_real_duckdb_connection_gets_a_real_table_back() {
         "单元格应是 1：{table:?}"
     );
 }
-

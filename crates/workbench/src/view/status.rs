@@ -192,18 +192,12 @@ pub(super) fn render_lsp_manager(cx: &mut App) -> AnyElement {
             .child(div().text_sm().child(tr("语言服务（LSP）"))),
     );
     body = body.child(div().text_sm().child(label));
-    body = body.child(
-        div()
-            .text_xs()
-            .text_color(muted)
-            .child(tr("Python 语言服务（jedi-language-server）尚未接入本版编辑器面板。")),
-    );
-    body = body.child(
-        div()
-            .text_xs()
-            .text_color(muted)
-            .child(tr("SQL 模式不使用外部语言服务：诊断由本地目录判据承担，打字期实时。")),
-    );
+    body = body.child(div().text_xs().text_color(muted).child(tr(
+        "Python 语言服务（jedi-language-server）尚未接入本版编辑器面板。",
+    )));
+    body = body.child(div().text_xs().text_color(muted).child(tr(
+        "SQL 模式不使用外部语言服务：诊断由本地目录判据承担，打字期实时。",
+    )));
     body.into_any_element()
 }
 
@@ -242,9 +236,7 @@ pub(super) fn task_center_item(
                 .label(label)
                 .tooltip(tr("后台任务")),
         )
-        .content(move |_state, _window, cx| {
-            render_task_center(&content_center, &content_host, cx)
-        })
+        .content(move |_state, _window, cx| render_task_center(&content_center, &content_host, cx))
         .into_any_element()
 }
 
@@ -254,9 +246,7 @@ fn render_task_center(
     cx: &mut App,
 ) -> AnyElement {
     let snapshots = center.snapshots();
-    let has_terminal = snapshots
-        .iter()
-        .any(|item| item.state.is_terminal());
+    let has_terminal = snapshots.iter().any(|item| item.state.is_terminal());
     let muted = cx.theme().colors.muted_foreground;
 
     let header = div()
@@ -282,12 +272,7 @@ fn render_task_center(
             )
         });
 
-    let mut body = div()
-        .v_flex()
-        .gap_2()
-        .p_3()
-        .w(rems(23.0))
-        .child(header);
+    let mut body = div().v_flex().gap_2().p_3().w(rems(23.0)).child(header);
 
     if snapshots.is_empty() {
         body = body.child(
@@ -338,32 +323,27 @@ fn task_row(
         muted
     };
 
-    let mut text = div()
-        .v_flex()
-        .flex_1()
-        .min_w_0()
-        .gap_1()
-        .child(
-            div()
-                .h_flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_sm()
-                        .text_ellipsis()
-                        .child(snapshot.title.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(status_color)
-                        .child(snapshot.state.label()),
-                ),
-        );
+    let mut text = div().v_flex().flex_1().min_w_0().gap_1().child(
+        div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .text_ellipsis()
+                    .child(snapshot.title.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(status_color)
+                    .child(snapshot.state.label()),
+            ),
+    );
 
     if let Some(detail) = snapshot.detail.as_ref() {
         text = text.child(

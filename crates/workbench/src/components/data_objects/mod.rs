@@ -2332,9 +2332,7 @@ mod tests {
         let rows = objects(&collected);
 
         assert!(
-            !rows
-                .iter()
-                .any(|row| row.name == "tmp_i_hidden_sample"),
+            !rows.iter().any(|row| row.name == "tmp_i_hidden_sample"),
             "未登记的洞察物理表不能成为数据对象行"
         );
         assert!(

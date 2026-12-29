@@ -636,10 +636,7 @@ pub fn engine_table(slot: &EngineTableSlot) -> Option<EngineTablePort> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InsightResultSetSeed {
     /// 已存在的本地 DuckDB 表（裸表名）与展示名。
-    ReadyTable {
-        table: String,
-        label: String,
-    },
+    ReadyTable { table: String, label: String },
     /// 需要复用编辑器会话执行的源查询。
     SourceQuery {
         conn_id: String,
@@ -654,8 +651,7 @@ pub enum InsightResultSetSeed {
 ///
 /// 与 [`EngineTablePort`] 分开：洞察不弹用户表命名 / 持久化对话框，也不应在数据对象面板中
 /// 注册成普通用户表；工作台只负责构造洞察取样来源并打开洞察面板。
-pub type InsightResultSetPort =
-    Rc<dyn Fn(InsightResultSetSeed, &mut Window, &mut App)>;
+pub type InsightResultSetPort = Rc<dyn Fn(InsightResultSetSeed, &mut Window, &mut App)>;
 
 /// 整表洞察口插座。
 pub type InsightResultSetSlot = Rc<RefCell<Option<InsightResultSetPort>>>;

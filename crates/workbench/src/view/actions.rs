@@ -29,9 +29,7 @@ impl WorkbenchView {
         let (variant, max_width) = {
             let appearance = &settings::SettingsService::get(cx).appearance;
             (
-                workbench_shell::dock_chrome::tab_variant_from_setting(
-                    &appearance.tab_bar_variant,
-                ),
+                workbench_shell::dock_chrome::tab_variant_from_setting(&appearance.tab_bar_variant),
                 appearance.tab_bar_max_width,
             )
         };
@@ -490,11 +488,7 @@ impl WorkbenchView {
         let theme = cx.theme().clone();
         let entity = cx.entity();
         let shared = self.shared.clone();
-        let task_center = task_center_item(
-            shared.task_center.clone(),
-            entity.downgrade(),
-            cx,
-        );
+        let task_center = task_center_item(shared.task_center.clone(), entity.downgrade(), cx);
         // 底栏不再显示「数据连接」（编辑器状态栏已有连接信息）；这个位置改成
         // 「分析引擎」入口：点击从底部弹出健康度 Sheet（设计见
         // docs/architecture/ui/status-bar-analysis-engine.md）。

@@ -23,9 +23,7 @@ use editor_model::result::{Envelope, Outcome, Placement, ResultKind};
 use result_panel::store::{CountState, ResultEntry, ResultStore};
 
 use crate::editor_result::{entry_of, placement_of};
-use crate::editor_workspace::{
-    LogSource, OutputLevel, OutputLog, SlotId, StructuredReceipt,
-};
+use crate::editor_workspace::{LogSource, OutputLevel, OutputLog, SlotId, StructuredReceipt};
 
 /// 一次回执的落库结果（调用方据此决定刷新哪块界面，不靠"没报错就算成功"）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +133,10 @@ impl EditorResultStore {
             let (document, elapsed_ms, outcome, _) = envelope.into_parts();
             let (level, text) = Self::log_entry_for_outcome(&outcome);
             let kind = outcome.kind();
-            let receipt = StructuredReceipt { outcome, elapsed_ms };
+            let receipt = StructuredReceipt {
+                outcome,
+                elapsed_ms,
+            };
             self.push_log_receipt(
                 &document,
                 level,
@@ -200,7 +201,10 @@ impl EditorResultStore {
             let (document, elapsed_ms, outcome, _) = envelope.into_parts();
             let (level, text) = Self::log_entry_for_outcome(&outcome);
             let kind = outcome.kind();
-            let receipt = StructuredReceipt { outcome, elapsed_ms };
+            let receipt = StructuredReceipt {
+                outcome,
+                elapsed_ms,
+            };
             self.push_log_receipt(
                 &document,
                 level,
@@ -332,7 +336,10 @@ impl EditorResultStore {
             });
         // 变更集不在（结果被替换 / 关闭）时标记落不下：如实报 `marked = false`
         if marked {
-            marked = self.store.change_set(&document, in_flight.set_index).is_some();
+            marked = self
+                .store
+                .change_set(&document, in_flight.set_index)
+                .is_some();
         }
         // 新增行（M7-2）：写进库了就从叠加层摘掉——留在叠加层会在**下次提交时再插一遍**，
         // 而库里那一行要等重查才会以数据行回来（摘掉后短暂"少一行"，比重复插入安全）。
@@ -384,9 +391,7 @@ impl EditorResultStore {
 
     /// 某文档最新一条结构化回执（「单元输出」页卡片数据源；没有则 `None`）。
     pub fn latest_receipt(&self, document: &DocumentId) -> Option<&StructuredReceipt> {
-        self.logs
-            .get(document)
-            .and_then(|log| log.latest_receipt())
+        self.logs.get(document).and_then(|log| log.latest_receipt())
     }
 
     /// 追加一条输出日志（懒建该文档的环形缓冲），返回单调序号。
@@ -414,10 +419,13 @@ impl EditorResultStore {
         source_slot: Option<SlotId>,
         receipt: StructuredReceipt,
     ) -> u64 {
-        self.logs
-            .entry(document.clone())
-            .or_default()
-            .push_receipt(level, source, text, source_slot, receipt)
+        self.logs.entry(document.clone()).or_default().push_receipt(
+            level,
+            source,
+            text,
+            source_slot,
+            receipt,
+        )
     }
 
     /// 追加一条带回执形态的摘要日志（如表格成功的“N 行 × M 列”），不携带完整回执对象。
@@ -430,10 +438,13 @@ impl EditorResultStore {
         source_slot: Option<SlotId>,
         kind: ResultKind,
     ) -> u64 {
-        self.logs
-            .entry(document.clone())
-            .or_default()
-            .push_kind(level, source, text, source_slot, kind)
+        self.logs.entry(document.clone()).or_default().push_kind(
+            level,
+            source,
+            text,
+            source_slot,
+            kind,
+        )
     }
 
     /// 写回类语句（`Placement::NoSet`：网格编辑提交 / 写语句）的日志：

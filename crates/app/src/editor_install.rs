@@ -170,15 +170,16 @@ pub fn install(shared: &Shared, process_timeout_ms: u64) -> Result<(), String> {
     // 两条路径互斥（见 `AppEditorGateway::report_pump_failure`），不会同一次失败双红条。
     {
         let weak_gateway = Rc::downgrade(&gateway);
-        pump.borrow_mut().set_failure_sink(Rc::new(move |failures, cx| {
-            for failure in failures {
-                tracing::warn!("执行失败：{}", failure.reason);
-            }
-            let Some(gateway) = weak_gateway.upgrade() else {
-                return;
-            };
-            gateway.report_pump_failure(failures, cx);
-        }));
+        pump.borrow_mut()
+            .set_failure_sink(Rc::new(move |failures, cx| {
+                for failure in failures {
+                    tracing::warn!("执行失败：{}", failure.reason);
+                }
+                let Some(gateway) = weak_gateway.upgrade() else {
+                    return;
+                };
+                gateway.report_pump_failure(failures, cx);
+            }));
     }
     // 成功回流（刀 B-2f）：草稿元数据回写的原料。泵每帧把"跑成功的文档"交过来，
     // 网关只记 `DocKey`（工作台每秒 `take_exec_receipts` 取走）。用弱引用捕获：

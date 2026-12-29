@@ -15,10 +15,10 @@ use std::rc::Rc;
 use editor_model::ids::DocumentId;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{BasePanel, Panel as DockPanel, PanelEvent};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use crate::editor_result_store::EditorResultStore;
@@ -101,11 +101,7 @@ impl OutputLogPanel {
 
     /// 清空当前文档日志（仅内存态，不影响结果集与历史持久化）。
     fn clear_log(&mut self, cx: &mut Context<Self>) {
-        if let Some(log) = self
-            .store
-            .borrow_mut()
-            .output_log_mut(&self.document)
-        {
+        if let Some(log) = self.store.borrow_mut().output_log_mut(&self.document) {
             log.clear();
         }
         // 清空后没有错误；已读位置复位，后续新错误按新序号重新提示。
@@ -175,11 +171,7 @@ impl DockPanel for OutputLogPanel {
     }
 
     /// 日志页签左端的未读错误红点（切走后又有新失败时，由 Host 通知重绘）。
-    fn tab_prefix(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn tab_prefix(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.has_unread_error() {
             return None;
         }

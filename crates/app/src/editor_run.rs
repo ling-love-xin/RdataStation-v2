@@ -72,10 +72,7 @@ impl RunCommand {
             Self::ExecuteNewSet | Self::Explain | Self::ExecuteBatch | Self::Script => {
                 Placement::NewSet
             }
-            Self::Execute
-            | Self::ExecuteCurrent
-            | Self::ExecuteSelection
-            | Self::ExecuteAll => {
+            Self::Execute | Self::ExecuteCurrent | Self::ExecuteSelection | Self::ExecuteAll => {
                 if active_pinned {
                     Placement::NewSet
                 } else {

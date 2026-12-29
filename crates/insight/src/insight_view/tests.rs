@@ -355,7 +355,10 @@ fn cancelled_profile_returns_to_retryable_error(cx: &mut TestAppContext) {
         match view.state() {
             InsightPanelState::Error { message, retryable } => {
                 assert!(*retryable, "取消后应保留重试入口");
-                assert!(message.contains("已取消"), "文案应说明是用户取消：{message}");
+                assert!(
+                    message.contains("已取消"),
+                    "文案应说明是用户取消：{message}"
+                );
             }
             other => panic!("应为可重试错误态，实际 {other:?}"),
         }

@@ -288,9 +288,7 @@ impl WorkbenchView {
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |_this, cx| {
             loop {
-                executor
-                    .timer(std::time::Duration::from_millis(200))
-                    .await;
+                executor.timer(std::time::Duration::from_millis(200)).await;
 
                 let alive = weak
                     .update(cx, |this, cx| {
@@ -715,15 +713,13 @@ impl WorkbenchView {
                 );
             }));
             let shared_for_insight = shared.clone();
-            shared.install_insight_result_set(Rc::new(
-                move |seed, _window, cx| {
-                    crate::components::result_set_actions::open_insight_result_seed(
-                        &shared_for_insight,
-                        seed,
-                        cx,
-                    );
-                },
-            ));
+            shared.install_insight_result_set(Rc::new(move |seed, _window, cx| {
+                crate::components::result_set_actions::open_insight_result_seed(
+                    &shared_for_insight,
+                    seed,
+                    cx,
+                );
+            }));
         }
         // 草稿箱命令端口（编辑区「全部替换」需要草稿箱轮询在跑）。
         crate::panels::install_scratchpad_bridge(&shared, sidebar.clone());

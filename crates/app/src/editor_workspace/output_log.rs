@@ -275,12 +275,7 @@ mod tests {
     fn ring_buffer_evicts_oldest() {
         let mut log = OutputLog::with_capacity(3);
         for i in 1..=5 {
-            log.push(
-                OutputLevel::Info,
-                LogSource::System,
-                format!("m{i}"),
-                None,
-            );
+            log.push(OutputLevel::Info, LogSource::System, format!("m{i}"), None);
         }
         assert_eq!(log.len(), 3);
         let texts: Vec<&str> = log.iter().map(|e| e.text.as_str()).collect();
@@ -361,7 +356,10 @@ mod tests {
         );
         let entry = log.latest_entry_with_kind().expect("表格摘要");
         assert_eq!(entry.kind, Some(ResultKind::Table));
-        assert!(entry.receipt.is_none(), "表格数据在 ResultStore，不重复存回执");
+        assert!(
+            entry.receipt.is_none(),
+            "表格数据在 ResultStore，不重复存回执"
+        );
         assert!(log.latest_receipt().is_none());
     }
 }
