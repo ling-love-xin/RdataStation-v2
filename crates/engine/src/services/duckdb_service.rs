@@ -221,7 +221,7 @@ impl DuckDbService {
     ///
     /// 与逐行 INSERT 那条路真正的差别不只是快，而是**类型保真**：列类型来自 Arrow schema
     /// （DECIMAL(38,10) 还是 DECIMAL(38,10)，带时区的时间还是带时区的时间），不是从值里猜出来的。
-    /// 二次分析（洞察 / 自定义分析）就卡在这里：结果集本来就是 Arrow，绕成字符串再猜回去，
+    /// 结果集物化与洞察取样就卡在这里：结果集本来就是 Arrow，绕成字符串再猜回去，
     /// 精度与时间语义全丢在半路上。
     ///
     /// 三条口径（都是「不得静默退化」）：
@@ -370,6 +370,42 @@ impl DuckDbService {
             crate::duckdb::TempTableSource::Query.default_owner(),
         );
         Ok(table_name)
+    }
+
+    /// 向已存在的 `rds_tmp` 表追加若干 Arrow 批。
+    ///
+    /// 这是源库全量续取的写入侧：每一段从驱动返回后立即落表并释放，不把所有段
+    /// `absorb` 成一份内存结果。表结构由首次建表负责；这里只做 Arrow 写入前的
+    /// Decimal256 / Dictionary 归一化和 Appender flush。
+    pub fn append_arrow_batches(
+        conn: &mut duckdb::Connection,
+        table: &str,
+        batches: &[ArrowBatch],
+    ) -> Result<u64, CoreError> {
+        if batches.is_empty() {
+            return Ok(0);
+        }
+
+        let mut written = 0u64;
+        let mut appender = conn
+            .appender_to_db(table, crate::duckdb::temp_table::SHARED_TEMP_SCHEMA)
+            .map_err(|e| general_error(format!("打开追加 Appender 失败: {e}")))?;
+
+        for batch in batches {
+            let batch = prepare_batch_for_append(batch)?;
+            if batch.num_rows() == 0 {
+                continue;
+            }
+            written += batch.num_rows() as u64;
+            appender
+                .append_record_batch(batch)
+                .map_err(|e| general_error(format!("Arrow 分段追加失败: {e}")))?;
+        }
+
+        appender
+            .flush()
+            .map_err(|e| general_error(format!("Arrow 分段 flush 失败: {e}")))?;
+        Ok(written)
     }
 
     pub fn query_duckdb(
@@ -830,6 +866,40 @@ fn cast_decimal256_columns(
     }
     RecordBatch::try_new(target.clone(), columns)
         .map_err(|e| general_error(format!("Decimal256 降级后重建批失败: {e}")))
+}
+
+/// 追加写入前归一化单个 Arrow 批：Decimal256 降为 DOUBLE，Dictionary 解成值类型。
+fn prepare_batch_for_append(batch: &ArrowBatch) -> Result<ArrowBatch, CoreError> {
+    let needs_decimal_cast = batch
+        .schema()
+        .fields()
+        .iter()
+        .any(|field| matches!(field.data_type(), DataType::Decimal256(..)));
+
+    let decimal_schema = if needs_decimal_cast {
+        Some(Arc::new(Schema::new(
+            batch
+                .schema()
+                .fields()
+                .iter()
+                .map(|field| {
+                    if matches!(field.data_type(), DataType::Decimal256(..)) {
+                        Field::new(field.name().clone(), DataType::Float64, field.is_nullable())
+                    } else {
+                        (**field).clone()
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )))
+    } else {
+        None
+    };
+
+    let casted = match decimal_schema.as_ref() {
+        Some(schema) => cast_decimal256_columns(batch, schema)?,
+        None => batch.clone(),
+    };
+    decode_dictionary_columns(&casted)
 }
 
 /// 把 Arrow 类型映射成 DuckDB 列类型；`Some` = 这一列是有损承接（降级说明），`None` = 无损。

@@ -73,5 +73,7 @@ pub use analytics_resource::jobs as resource_jobs;
 pub mod scratchpad_meta;
 pub use connection_dialog::services::secret_integration;
 pub mod source_errors;
+/// 工作台最小后台任务注册表（状态栏任务中心）。
+pub mod task_center;
 
 pub use connection_dialog::services::workspace_loader;

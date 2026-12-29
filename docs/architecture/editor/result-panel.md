@@ -358,6 +358,8 @@ workbench 层薄壳面板 `workbench → editor → result_panel`（结果动作
 
 ### 8.3 迁移清单（host.rs → result_panel）
 
+> **2026-12-29 更新**：下表是迁移期历史记录。其中 `result_is_analysis`、`run_analysis`、旧 `ResultRequest::Analysis/AnalysisCustom` 已分别由 `903b53e6`、`4b2cc418` 删除；当前“分析”是用户确认表名、注释和落表位置后的后台物化链路，以 [`../analytics_resource/result-set-analysis-insight-materialization-2026-12-28.md`](../analytics_resource/result-set-analysis-insight-materialization-2026-12-28.md) 为准。
+
 | host.rs 现状 | 去向 |
 | --- | --- |
 | 结果区字段 ~25 个（`result_toolbar` / `result_status` / `result_tabs` / `result_active` / `compare_mode` / `compare_grid` / `transposed` / `transpose_row` / `result_sql` / `result_is_analysis` / `result_can_copy` / `result_error_card` / `script_card` / `result_notice` / `fetching_more` / `error_site` / `error_site_key` 等） | `panel::ResultPanel` 字段 |
@@ -5411,6 +5413,8 @@ DBeaver 自己靠 `DBDAttributeBinding` 从结果集元数据推断），属于*
 `cargo test -p rds-ui-guard` = 4 passed。
 
 ### 9.02 「计算行数」对分析结果的拦截（2026-11-19）
+
+> **2026-12-29 废止标注**：本节描述的 `Placement::Analysis`、`ResultEntry.analysis`、`ResultSyncInput.is_analysis`、`count_rows_available(has_data, is_analysis)` 和宿主侧 `entry.analysis` 拒绝分支已由 `903b53e6` 删除；更早的自定义 SQL 分析入口由 `4b2cc418` 删除。以下正文保留为历史设计记录，当前计数可用性只依据数据/任务状态判断。
 
 **为什么必须拦**：本地分析结果（`ExecuteTarget::Analysis` / `ResultEntry.analysis = true`）
 是**当时那份已抓行**在 DuckDB 里算出来的，临时表在结果标签被替换后就不存在了；它的

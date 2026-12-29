@@ -229,9 +229,7 @@ pub fn sync_input(
         sql,
         origin_sql,
         can_copy: has_grid,
-        is_analysis: entry.map(|item| item.analysis).unwrap_or(false),
-        // 【#39-b】`#` 表头来源徽标的权威取值：执行通道二值（源库 / 分析），
-        // 与上面的 is_analysis（是否用户显式分析落表）不是同一语义。
+        // 【#39-b】`#` 表头来源徽标的权威取值：执行通道二值（源库 / 分析）。
         channel: entry.map(|item| item.channel).unwrap_or_default(),
         // 结果格编辑（面板自带编辑域 + 本宿主给判据、记变更集；写库另算 M6a-3-6-4）。
         editable,
@@ -246,7 +244,6 @@ pub fn sync_input(
         committing: false,
         can_undo,
         can_redo,
-        analysis_items: Vec::new(),
         export_ctx,
     }
 }
@@ -365,7 +362,7 @@ pub struct EditorResultHost {
     /// 「进入分析引擎」口（结果集右键）：工作台开窗收表名 / 注释，两档去处（临时 / 持久）。
     /// `None` = 未装配 → 菜单项不出现，宿主如实报「未接进入口」。
     pub(crate) engine_table: Option<workbench::editor_seam::EngineTablePort>,
-    /// 结果集整表洞察口；`None` 时按钮给出未装配反馈。
+    /// 结果集洞察口：接收本地表或可续取源查询种子；`None` 时按钮给出未装配反馈。
     pub(crate) insight_result_set:
         Option<workbench::editor_seam::InsightResultSetPort>,
     /// 把来源 SQL 送到新 SQL 编辑器 Tab 的出口；`None` = 当前宿主未装配编辑器网关。
@@ -382,19 +379,6 @@ pub struct EditorResultHost {
     /// 读它的地方只有两处：`resync` 灌 `loading_more`（面板据此置灰两钮 + 摆转圈）、
     /// `flush_actions` 之后的即时置位（回执落地前界面上要立刻有反应）。
     pub(crate) fetching: Rc<RefCell<HashSet<DocumentId>>>,
-    /// 【S9】正在跑的那条「分析」（`shared::task` 既有任务层的句柄）。
-    ///
-    /// 一个宿主同时只跑一条：分析回执按原槽位回挂，两条抢同一槽位没有意义；新发起会先取消旧的
-    /// （见 `run_analysis`）。句柄只用于**观测与取消**，不参与执行——执行仍是
-    /// `background_executor` + `cx.spawn`（D11「只换状态层，不动执行机制」）。
-    pub(crate) analysis_task: Option<shared::task::TaskHandle>,
-    /// 【S9c-2b】取数暂停卡的内容：任务停在 `AwaitingInput`（撞传输预算问「要不要继续」）
-    /// 时非空，由 `render` 取走并弹卡；答完 / 任务终态后清空。
-    pub(crate) analysis_pause: Option<shared::task::AwaitInput>,
-    /// 已经为哪个任务弹过暂停卡：同一个问句不反复弹（任务可能被重绘很多帧）。
-    pub(crate) pause_shown: Option<shared::task::TaskId>,
-    /// 本帧是否已排过「弹暂停卡」的 defer：`render` 每帧都会跑，不能每帧都排。
-    pub(crate) pause_defer_queued: bool,
 }
 
 impl EditorResultHost {
@@ -489,10 +473,6 @@ impl EditorResultHost {
             open_result_sql: None,
             close_request: None,
             fetching: Rc::new(RefCell::new(HashSet::new())),
-            analysis_task: None,
-            analysis_pause: None,
-            pause_shown: None,
-            pause_defer_queued: false,
         }
     }
 
@@ -705,21 +685,6 @@ impl EditorResultHost {
                             });
                     },
                 ));
-            });
-        }
-
-        // 【结果集二次分析】右键「分析这份结果集…」（M7 台账 §2 `AnalysisCustom` 刀）：
-        // 钩子只入队一条 `AnalysisCustom`，**不开对话框**——开的对话框要 `&mut Window`，
-        // 而钩子签名只有 `&mut App`。真正的确认框在宿主 `dispatch_requests` 里
-        // （那里有 window），确认后回队一条 `Analysis { sql }` 由同一条分派链执行。
-        {
-            let queue_for_analyze = queue.clone();
-            main_grid.update(cx, |state, _cx| {
-                state
-                    .delegate_mut()
-                    .set_analyze_result_set_hook(Rc::new(move |app| {
-                        queue_for_analyze.request(ResultRequest::AnalysisCustom, app);
-                    }));
             });
         }
 
@@ -1640,7 +1605,6 @@ impl EditorResultHost {
         crate::editor_result_page::PageMenuState {
             has_set: set_id.is_some(),
             pinned,
-            can_analyze: delegate.analyze_result_set_available(),
             engine_ready: delegate.enter_engine_available(),
         }
     }
@@ -2103,18 +2067,6 @@ impl Render for EditorResultHost {
                 count = leftover.len(),
                 "结果面板动作无处可交（宿主未装执行出口）"
             );
-        }
-
-        // 【S9c-2b】取数暂停卡：任务停在 `AwaitingInput`（撞传输预算）时不能在 render 里
-        // 直接 `open_dialog`（渲染期间动对话框栈），defer 到本帧渲染之后再弹。
-        if self.analysis_pause.is_some() && !self.pause_defer_queued {
-            self.pause_defer_queued = true;
-            cx.defer_in(window, |host, window, cx| {
-                host.pause_defer_queued = false;
-                if let Some(ask) = host.analysis_pause.take() {
-                    host.open_pause_dialog(ask, window, cx);
-                }
-            });
         }
 
         let split = if self.result_area_visible(cx) {

@@ -349,7 +349,6 @@ fn demo_input() -> ResultSyncInput {
         sql: Some(sql.clone()),
         origin_sql: Some(sql.clone()),
         can_copy: true,
-        is_analysis: false,
         channel: Default::default(),
         editable: false,
         dirty: Vec::new(),
@@ -363,7 +362,6 @@ fn demo_input() -> ResultSyncInput {
         committing: false,
         can_undo: false,
         can_redo: false,
-        analysis_items: Vec::new(),
         export_ctx: Some(ExportCtx {
             connection: Some("P·orders".to_string()),
             entry_sql: Some((sql, 0)),

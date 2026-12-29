@@ -606,7 +606,8 @@ pub fn export_dir(slot: &ExportDirSlot) -> Option<ExportDirPort> {
     slot.borrow().clone()
 }
 
-/// 结果区「进入分析引擎」口：把一份结果（已在 `rds_tmp` 的表名 + 配方）交给工作台开窗。
+/// 结果区「进入分析引擎」口：把结果配方和同步表种子，或命名确认后执行的后台物化作业，
+/// 交给工作台开窗。
 ///
 /// 为什么窗口在工作台：两档去处里「临时表」要写 `analysis_table_sources` 记录、
 /// 落地后还要刷数据对象面板——这些事实都长在面板那一侧；结果区只剩「把料递上去」。
@@ -627,11 +628,34 @@ pub fn engine_table(slot: &EngineTableSlot) -> Option<EngineTablePort> {
     slot.borrow().clone()
 }
 
-/// 结果区「整表洞察」口：宿主已把完整结果写入临时表后，把表名和展示名交给工作台。
+/// 结果集洞察交给工作台的来源种子。
 ///
-/// 与 [`EngineTablePort`] 分开：洞察不弹命名 / 持久化对话框，也不应在数据对象面板中
-/// 注册成普通用户表；工作台只负责以该临时表为取样来源打开洞察面板。
-pub type InsightResultSetPort = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
+/// - [`InsightResultSetSeed::ReadyTable`]：结果已经在本地 DuckDB 表中（内存 / spill 完整结果）；
+/// - [`InsightResultSetSeed::SourceQuery`]：源库结果尚未抓完，携带文档会话回到源库续取，
+///   不在打开洞察探查窗前同步拉全量数据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InsightResultSetSeed {
+    /// 已存在的本地 DuckDB 表（裸表名）与展示名。
+    ReadyTable {
+        table: String,
+        label: String,
+    },
+    /// 需要复用编辑器会话执行的源查询。
+    SourceQuery {
+        conn_id: String,
+        sql: String,
+        label: String,
+        session_id: String,
+        schema: Option<String>,
+    },
+}
+
+/// 结果区「整表洞察」口：把本地表或可续取源查询交给工作台打开洞察探查链。
+///
+/// 与 [`EngineTablePort`] 分开：洞察不弹用户表命名 / 持久化对话框，也不应在数据对象面板中
+/// 注册成普通用户表；工作台只负责构造洞察取样来源并打开洞察面板。
+pub type InsightResultSetPort =
+    Rc<dyn Fn(InsightResultSetSeed, &mut Window, &mut App)>;
 
 /// 整表洞察口插座。
 pub type InsightResultSetSlot = Rc<RefCell<Option<InsightResultSetPort>>>;

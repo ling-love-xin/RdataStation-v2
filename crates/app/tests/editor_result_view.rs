@@ -195,25 +195,6 @@ fn a_table_entry_fills_tabs_toolbar_grid_and_export() {
     assert!(!input.insight_available, "洞察端口 3-4b-2 才接");
 }
 
-/// 【刀 10】二次分析的回执：落成新的一份、条目带 `analysis` 标记。
-///
-/// 旧标签条的「分析」徽标已随刀3c 删除（页签由内层 Dock 承载）；权威事实是条目上的
-/// `analysis` 标记——分析结果 `channel` 仍是 `Source`（进程内 DuckDB 没有独立通道档），
-/// 刷新 / 取段等动作据 `analysis` 拒绝，不能只看通道。
-#[test]
-fn an_analysis_receipt_lands_a_new_set_badged_analysis() {
-    let store = landed(&[table_envelope(
-        "SELECT count(*) AS \"行数\" FROM tmp_q_demo",
-        Placement::Analysis,
-    )]);
-    let input = sync_input(&doc(), store.store(), &EditInputs::default());
-    assert!(input.grid.is_some(), "分析结果仍投影成网格");
-
-    let entry = store.store().active(&doc()).expect("落了一份");
-    assert!(entry.analysis, "条目必须带标记：刷新 / 取段要拒");
-    assert_eq!(entry.channel, ExecChannel::Source, "落位不变，通道仍为源库");
-}
-
 /// 失败回执（刀 4 新合同）：不进结果槽、不投影网格 / 结果内错误卡，原文追加到按文档日志。
 ///
 /// 旧的 `toolbar.failed` + `error_card` 投影只服务“`ResultStore` 内存在 failed 条目”的链路；
@@ -590,74 +571,6 @@ fn ask_fetch_all_is_intercepted_by_the_host_not_the_executor(cx: &mut TestAppCon
             notice.is_some_and(|text| text.contains("取完")),
             "要在状态行回一句「已经取完了」，得到 {notice:?}"
         );
-    });
-}
-
-/// 【刀 10】右键「分析这份结果集…」的出口确实在宿主里：网格钩子装上了，
-/// `AnalysisCustom` 进队列后被宿主就地开框（不交回执行层）；没有可分析的行时回一句提示。
-#[gpui_kit::test]
-fn the_analyze_result_set_hook_is_installed_and_intercepted_by_the_host(
-    cx: &mut TestAppContext,
-) {
-    use gpui_kit::component::Root;
-
-    init_test_app(cx);
-    let store = Rc::new(RefCell::new(EditorResultStore::new()));
-    let store_in = store.clone();
-    let slot: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> = Rc::new(RefCell::new(None));
-    let slot_in = slot.clone();
-    let (_root, cx) = cx.add_window_view(move |window, cx| {
-        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
-        let host = cx.new(|cx| EditorResultHost::new(editor, store_in, window, cx));
-        *slot_in.borrow_mut() = Some(host.clone());
-        Root::new(host, window, cx)
-    });
-    let host = slot.borrow().clone().expect("宿主已创建");
-    store
-        .borrow_mut()
-        .record(table_envelope("select id, name from t", Placement::Replace));
-
-    cx.update(|window, cx| {
-        // 先 refresh 让已落库结果 materialize 成活动页，`grids()` / `queue()` 才有实体。
-        host.update(cx, |host, cx| host.refresh(window, cx));
-        let installed = host
-            .read(cx)
-            .grids()
-            .0
-            .read(cx)
-            .delegate()
-            .has_analyze_result_set_hook();
-        assert!(
-            installed,
-            "网格要装「分析此结果集」钩子——没装的话右键菜单项根本不出现"
-        );
-
-        host.update(cx, |host, _| host.queue().push(ResultRequest::AnalysisCustom));
-        let rest = host.update(cx, |host, cx| host.drain_actions(window, cx));
-        assert!(rest.is_empty(), "AnalysisCustom 在宿主就地开框，不交回执行层");
-        let notice = host.read(cx).panel().read(cx).notice();
-        assert!(notice.is_none(), "有可分析的行时不回提示，得到 {notice:?}");
-    });
-
-    // 新模型：完全没有结果集时不建页，网格右键分析入口也不存在。Host 级请求在无活动页时
-    // 必须被安全忽略（不 panic、不交回执行层），而不是依赖一个隐藏占位页承接。
-    let empty = Rc::new(RefCell::new(EditorResultStore::new()));
-    let empty_in = empty.clone();
-    let slot2: Rc<RefCell<Option<gpui_kit::Entity<EditorResultHost>>>> = Rc::new(RefCell::new(None));
-    let slot2_in = slot2.clone();
-    let (_root2, cx2) = cx.add_window_view(move |window, cx| {
-        let editor = cx.new(|cx| EditorView::new(panel(), &SQL_PROFILE, "select 1;", window, cx));
-        let host = cx.new(|cx| EditorResultHost::new(editor, empty_in, window, cx));
-        *slot2_in.borrow_mut() = Some(host.clone());
-        Root::new(host, window, cx)
-    });
-    let host2 = slot2.borrow().clone().expect("宿主已创建");
-    cx2.update(|window, cx| {
-        host2.update(cx, |host, cx| {
-            host.request(ResultRequest::AnalysisCustom, cx);
-        });
-        let rest = host2.update(cx, |host, cx| host.drain_actions(window, cx));
-        assert!(rest.is_empty(), "无活动结果页时请求被忽略，不交回执行层");
     });
 }
 

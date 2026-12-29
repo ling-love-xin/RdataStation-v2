@@ -42,9 +42,7 @@ impl ProfileRequest {
         match self {
             ProfileRequest::SourceColumn { source, .. }
             | ProfileRequest::SourceTable { source, .. } => Some(source),
-            ProfileRequest::SourceTables {
-                sources, active, ..
-            } => sources.get(*active),
+            ProfileRequest::SourceTables { sources, active, .. } => sources.get(*active),
             _ => None,
         }
     }
@@ -179,9 +177,21 @@ pub fn request_profile(
     request: ProfileRequest,
     cx: &mut App,
 ) {
+    request_profile_with_registrar(view, project_root, request, cx, None);
+}
+
+/// 同 [`request_profile`]，并在源取样任务创建时登记到宿主全局任务中心。
+pub fn request_profile_with_registrar(
+    view: &Entity<InsightView>,
+    project_root: Option<PathBuf>,
+    request: ProfileRequest,
+    cx: &mut App,
+    task_registrar: Option<&crate::jobs::TaskRegistrar>,
+) {
     let weak = view.downgrade();
     // D6：自动档阈值以「此刻设置」为准（设置页可调、下次取数生效）
     let request = request.with_sample_limits(view.read(cx).sample_limits());
+    let task_title = source_task_title(&request);
     // 源目标（要取样）：拆成「取样 → 画像」两段，中间把加载说明推进一档。
     //
     // 取样是慢的那一段：源库查询 + DuckDB 建分析临时表（大表 CTAS 可能较久，
@@ -200,35 +210,41 @@ pub fn request_profile(
             table_name,
             config,
         } = &request
-            && sources.len() > 1
-        {
-            let sources = sources.clone();
-            let active = *active;
-            let table_name = table_name.clone();
-            let config = config.clone();
-            let total = sources.len();
-            let root_owned = project_root.clone();
-            // 任务句柄：多源取样天然有「第几份 / 共几份」，用 `total` 表达真进度
-            // （文案仍走 loading_note，二者同一拍更新）。
-            let task = shared::task::TaskHandle::new();
-            task.set_running(shared::task::TaskProgress {
-                phase: "取样".into(),
-                done: 0,
-                total: Some(total as u64),
-                bytes: None,
-                note: Some(format!(
-                    "正在取样 {total} 个来源（{}/{total}）…",
-                    active + 1
-                )),
-            });
-            let _ = weak.update(cx, |panel, cx| {
-                panel.set_loading_note(
-                    Some(format!("正在取样 {total} 个来源（{}/{total}）…", active + 1).into()),
-                    cx,
-                );
-                panel.set_active_task(Some(task.clone()), cx);
-            });
-            cx.spawn(async move |cx| {
+            && sources.len() > 1 {
+                let sources = sources.clone();
+                let active = *active;
+                let table_name = table_name.clone();
+                let config = config.clone();
+                let total = sources.len();
+                let root_owned = project_root.clone();
+                // 任务句柄：多源取样天然有「第几份 / 共几份」，用 `total` 表达真进度
+                // （文案仍走 loading_note，二者同一拍更新）。
+                let task = shared::task::TaskHandle::new();
+                task.set_running(shared::task::TaskProgress {
+                    phase: "取样".into(),
+                    done: 0,
+                    total: Some(total as u64),
+                    bytes: None,
+                    note: Some(format!(
+                        "正在取样 {total} 个来源（{}/{total}）…",
+                        active + 1
+                    )),
+                });
+                if let Some(register) = task_registrar {
+                    register(&task_title, task.clone(), cx);
+                }
+                let _ = weak.update(cx, |panel, cx| {
+                    panel.set_loading_note(
+                        Some(format!(
+                            "正在取样 {total} 个来源（{}/{total}）…",
+                            active + 1
+                        )
+                        .into()),
+                        cx,
+                    );
+                    panel.set_active_task(Some(task.clone()), cx);
+                });
+                cx.spawn(async move |cx| {
                     // 逐个取样：单个来源失败不拖死整组，失败的那页记文案，其余照常回填
                     let mut sampled: Vec<Option<String>> = Vec::with_capacity(total);
                     let mut failures: Vec<(String, String)> = Vec::new();
@@ -241,6 +257,9 @@ pub fn request_profile(
                         batch.push(one);
                     }
                     for (index, one) in batch.into_iter().enumerate() {
+                        if task.is_cancelled() {
+                            break;
+                        }
                         let label = one.label.clone();
                         let one_cfg = config.clone();
                         // 取数超预算要能停下来问用户：把任务句柄交给取数（D4）
@@ -265,12 +284,20 @@ pub fn request_profile(
                                 identities.push(Some(outcome.sampling));
                                 sampled.push(Some(outcome.table));
                             }
+                            Err(_err) if task.is_cancelled() => {
+                                // 取消竞争中驱动刚好返回错误时，按用户取消收尾，不把它汇总成来源失败。
+                                identities.push(None);
+                                sampled.push(None);
+                            }
                             Err(err) => {
                                 failures
                                     .push((label, InsightService::describe_error(&err).message));
                                 identities.push(None);
                                 sampled.push(None);
                             }
+                        }
+                        if task.is_cancelled() {
+                            break;
                         }
                         let done = index + 1;
                         task.advance(|progress| {
@@ -313,6 +340,17 @@ pub fn request_profile(
                             });
                         }
                     }
+                    if task.is_cancelled() {
+                        if let Some(table) = active_table {
+                            let _ = weak.update(cx, |panel, cx| {
+                                panel.set_source_sample_at(active, table, cx)
+                            });
+                        }
+                        let _ = weak.update(cx, |panel, cx| {
+                            panel.mark_profile_cancelled(cx)
+                        });
+                        return;
+                    }
                     if !failures.is_empty() {
                         let text = failures
                             .iter()
@@ -337,6 +375,12 @@ pub fn request_profile(
                             .map(|view| ProfileOutcome::SourceTable { temp_table: table, view })
                     });
                     let result = profile_task.await;
+                    if task.is_cancelled() {
+                        let _ = weak.update(cx, |panel, cx| {
+                            panel.mark_profile_cancelled(cx)
+                        });
+                        return;
+                    }
                     match &result {
                         Ok(_) => task.finish(Some("洞察已就绪".into())),
                         Err(err) => task.fail(err.to_string()),
@@ -357,8 +401,8 @@ pub fn request_profile(
                     });
                 })
                 .detach();
-            return;
-        }
+                return;
+            }
 
         let source = source.clone();
         // 多源：样本表要落到「按来源下标对齐」的槽位（切标签页不串表）
@@ -375,6 +419,9 @@ pub fn request_profile(
             shared::task::TaskProgress::new("取样")
                 .with_note("正在取样并建分析临时表（大表可能需要一些时间）…"),
         );
+        if let Some(register) = task_registrar {
+            register(&task_title, task.clone(), cx);
+        }
         let _ = weak.update(cx, |panel, cx| {
             panel.set_loading_note(
                 Some("正在取样并建分析临时表（大表可能需要一些时间）…".into()),
@@ -399,6 +446,12 @@ pub fn request_profile(
             let outcome = match sample_task.await {
                 Ok(outcome) => outcome,
                 Err(err) => {
+                    if task.is_cancelled() {
+                        let _ = weak.update(cx, |panel, cx| {
+                            panel.mark_profile_cancelled(cx)
+                        });
+                        return;
+                    }
                     let info = InsightService::describe_error(&err);
                     task.fail(info.message.clone());
                     let _ = weak.update(cx, |panel, cx| {
@@ -408,10 +461,15 @@ pub fn request_profile(
                     return;
                 }
             };
+            if task.is_cancelled() {
+                let _ = weak.update(cx, |panel, cx| panel.mark_profile_cancelled(cx));
+                return;
+            }
             // 本次采样口径的说明（D6）：自动档判定 / 百分比下限兜底，先在取数进度里挂住，
             // 报告头也会一直带着（不是一次性 toast——用户回头要能查到样本为什么是这些行）
             let sample_notice = outcome.notice.clone();
             let sample_identity = outcome.sampling.clone();
+            let filtered_source_rows = outcome.sampling.source_rows;
             let _ = weak.update(cx, |panel, cx| {
                 panel.set_sample_notice(sample_notice, cx);
                 panel.set_sample_identity(Some(sample_identity), cx);
@@ -444,7 +502,14 @@ pub fn request_profile(
                     _ => unreachable!(),
                 }
             });
-            let result = profile_task.await;
+            let mut result = profile_task.await;
+            if task.is_cancelled() {
+                let _ = weak.update(cx, |panel, cx| panel.mark_profile_cancelled(cx));
+                return;
+            }
+            if let Ok(ProfileOutcome::SourceTable { view, .. }) = &mut result {
+                view.apply_filtered_source_row_count(filtered_source_rows);
+            }
             match &result {
                 Ok(_) => task.finish(Some("洞察已就绪".into())),
                 Err(err) => task.fail(err.to_string()),
@@ -531,6 +596,22 @@ enum ProfileOutcome {
         temp_table: String,
         view: TableProfileView,
     },
+}
+
+/// 任务中心里展示的洞察取样标题；只放来源/对象名，进度细节仍走 `TaskProgress.note`。
+fn source_task_title(request: &ProfileRequest) -> String {
+    match request {
+        ProfileRequest::SourceColumn { source, column, .. } => {
+            format!("洞察取样 · {} · {column}", source.label())
+        }
+        ProfileRequest::SourceTable { source, .. } => {
+            format!("洞察取样 · {}", source.label())
+        }
+        ProfileRequest::SourceTables { table_name, .. } => {
+            format!("洞察多源取样 · {table_name}")
+        }
+        ProfileRequest::Column { .. } | ProfileRequest::Table { .. } => "洞察画像".to_string(),
+    }
 }
 
 /// 探查确认窗口的列候选内省（C1）：后台轻量拿源查询列清单，回填面板。

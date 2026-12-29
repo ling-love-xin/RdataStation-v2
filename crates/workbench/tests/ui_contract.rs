@@ -1231,9 +1231,9 @@ fn shared_fields_are_whitelisted() {
         "history_panel",
         "host_redraw",
         "insight_panel",
-        // 结果集整表洞察口（2026-12-27）：结果集右键「洞察」把完整结果写成临时表后开洞察取样，
-        // 形状与 `engine_table_slot` 同构（`Option<InsightResultSetPort>`），由 `rds-app`
-        // 装配期 `install_insight_result_set` 放入；未装配时入口如实报“未接入口”。
+        // 结果集整表洞察口：本地完整结果传 ReadyTable，未抓完的源查询传 SourceQuery，
+        // 由工作台打开既有探查窗并在确认参数后按需续取落表；形状与 `engine_table_slot`
+        // 同构（`Option<InsightResultSetPort>`），由 `rds-app` 装配期放入。
         "insight_result_set_slot",
         "insight_workspace_panel",
         "layout_locked",
@@ -1301,6 +1301,9 @@ fn shared_fields_are_whitelisted() {
         // 宿主 render 消费（`panels::ensure_stale_publish_dialog`），属宿主级共享状态。
         "stale_publish_dialog",
         "tag_dialog",
+        // 工作台后台任务集合（2026-12-29）：状态栏 Popover 的唯一任务注册表，
+        // 复用 shared::task 状态机；不是完整调度平台。
+        "task_center",
         "trash_dialog",
         "version_dialog",
         "version_diff_dialog",

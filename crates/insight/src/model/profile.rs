@@ -217,6 +217,16 @@ impl TableProfileView {
         }
     }
 
+    /// 用阶段 A 过滤关系的精确总行数覆盖表级行数。
+    ///
+    /// 阶段 B 只负责取样与列分布，因此列级统计仍保持样本口径；调用方必须同时保留
+    /// 采样身份/提示，不能把这里的总行数误解释成列统计也来自全量数据。
+    pub fn apply_filtered_source_row_count(&mut self, source_rows: Option<u64>) {
+        if let Some(source_rows) = source_rows {
+            self.row_count = source_rows;
+        }
+    }
+
     /// 评估进行中的中间态（不丢已有分数：用户看着分数一列列长出来）
     pub fn evaluating(&self, done: usize, total: usize) -> Self {
         let mut next = self.clone();

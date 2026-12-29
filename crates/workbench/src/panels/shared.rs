@@ -552,6 +552,8 @@ pub struct Shared {
     /// 欢迎页「回家」强制显隐：标题栏 Home 入口在有项目时把欢迎页重新唤出。
     /// `visible()` 取「无项目 或 被强制唤回」；切项目后随会话路径自然失效。
     pub welcome_forced: Rc<Cell<bool>>,
+    /// 工作台后台任务集合：分析落表、洞察取数等任务注册到状态栏任务中心。
+    pub task_center: crate::services::task_center::TaskCenter,
 }
 
 impl Shared {
@@ -644,6 +646,7 @@ impl Shared {
             host_redraw: Rc::new(RefCell::new(None)),
             document_close_slot: crate::editor_seam::document_close_slot(),
             welcome_forced: Rc::new(Cell::new(false)),
+            task_center: crate::services::task_center::TaskCenter::new(),
         }
     }
 

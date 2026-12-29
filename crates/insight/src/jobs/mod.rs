@@ -18,8 +18,10 @@
 //! 后台闭包不碰任何宿主状态。
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui_kit::{App, Context, Entity, Subscription};
+use shared::task::TaskHandle;
 
 use crate::insight_view::{InsightEvent, InsightView};
 use crate::model::{ColumnProfileView, InsightTarget, TableProfileView};
@@ -40,6 +42,12 @@ pub use profile::*;
 pub use rules::*;
 pub use table::*;
 
+/// 宿主提供的后台任务登记口。
+///
+/// insight 不依赖工作台任务中心；宿主收到标题和任务句柄后，自行登记到全局中心、
+/// 触发状态栏重绘或接取消动作。回调在提交后台任务的 UI 线程同步调用一次。
+pub type TaskRegistrar = Rc<dyn Fn(&str, TaskHandle, &mut App)>;
+
 /// 把面板接上宿主：面板发 `ProfileRequested`，本模块在后台取数后回填。
 ///
 /// 宿主侧只需一行，且**不必知道事件形状**：
@@ -54,10 +62,20 @@ pub fn attach<H: 'static>(
     host_cx: &mut Context<H>,
     project_root: impl Fn() -> Option<PathBuf> + 'static,
 ) -> Subscription {
+    attach_with_task_registrar(view, host_cx, project_root, None)
+}
+
+/// 同 [`attach`]，额外把取样/画像后台任务登记到宿主的全局任务中心。
+pub fn attach_with_task_registrar<H: 'static>(
+    view: &Entity<InsightView>,
+    host_cx: &mut Context<H>,
+    project_root: impl Fn() -> Option<PathBuf> + 'static,
+    task_registrar: Option<TaskRegistrar>,
+) -> Subscription {
     let panel = view.clone();
     host_cx.subscribe(view, move |_this, _emitter, event: &InsightEvent, cx| {
         let root = project_root();
-        handle_event(&panel, root, event, cx);
+        handle_event(&panel, root, event, cx, task_registrar.as_ref());
     })
 }
 
@@ -67,6 +85,7 @@ pub fn handle_event(
     project_root: Option<PathBuf>,
     event: &InsightEvent,
     cx: &mut App,
+    task_registrar: Option<&TaskRegistrar>,
 ) {
     match event {
         InsightEvent::ProfileRequested { target, config } => {
@@ -74,14 +93,14 @@ pub fn handle_event(
             let Some(request) = ProfileRequest::of_with_config(target, config.clone()) else {
                 return;
             };
-            request_profile(view, project_root, request, cx);
+            request_profile_with_registrar(view, project_root, request, cx, task_registrar);
         }
         InsightEvent::FullProfileRequested { target } => {
             // 全量口径：源目标重新取样为**不带 LIMIT** 的分析临时表
             let Some(request) = ProfileRequest::of_full(target) else {
                 return;
             };
-            request_profile(view, project_root, request, cx);
+            request_profile_with_registrar(view, project_root, request, cx, task_registrar);
         }
         // 全量确认请求由宿主侧（`components::insight_actions`）弹窗后转
         // `confirm_full` →（Q2 定稿）切全量口径 + 触发评估；本取数链不直接处理。
@@ -235,12 +254,14 @@ fn request_overlap(view: &Entity<InsightView>, key: String, cx: &mut App) {
 }
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::path::PathBuf;
+    use std::rc::Rc;
     use std::sync::{Arc, Mutex};
 
     use gpui_kit::{AppContext as _, Context, TestAppContext};
 
-    use super::{ProfileRequest, attach, attach_rules};
+    use super::{ProfileRequest, attach, attach_rules, request_profile_with_registrar};
     use crate::insight_view::InsightView;
     use crate::model::{InsightPanelState, InsightTarget, PanelTab, TableEvalProgress};
     use crate::rule::RuleScope;
@@ -426,6 +447,146 @@ mod tests {
                 table.progress.is_none(),
                 "评估完成后进度行应清除（回到已评估稳态）"
             );
+        });
+    }
+
+    /// 源取样任务创建时必须同步交给宿主任务中心；旧的无注册入口仍可运行。
+    #[gpui_kit::test]
+    fn source_profile_registers_background_task(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        seed_probe_table(
+            "t_insight_jobs_task_center",
+            "id INTEGER, amount DECIMAL(12,2)",
+            "VALUES (1, 1.5), (2, 2.5)",
+        );
+
+        let titles = Rc::new(RefCell::new(Vec::new()));
+        let registrar: super::TaskRegistrar = {
+            let titles = titles.clone();
+            Rc::new(move |title, _task, _cx| {
+                titles.borrow_mut().push(title.to_string());
+            })
+        };
+        let panel = cx.update(|cx| cx.new(InsightView::new));
+        let source = crate::model::SampleSource::on_duckdb(
+            "SELECT id, amount FROM t_insight_jobs_task_center",
+            "orders",
+        );
+        let request = ProfileRequest::SourceTable {
+            source,
+            table_name: "orders".to_string(),
+            config: crate::model::ProbeConfig::sample_default(),
+        };
+
+        cx.update(|cx| {
+            request_profile_with_registrar(&panel, None, request, cx, Some(&registrar));
+        });
+
+        assert_eq!(titles.borrow().len(), 1, "每个源取样任务只登记一次");
+        assert!(
+            titles.borrow()[0].contains("洞察取样"),
+            "任务标题应可识别：{}",
+            titles.borrow()[0]
+        );
+
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(
+                panel.read(cx).data().table.is_some(),
+                "登记任务后仍应正常完成画像回填"
+            );
+        });
+    }
+
+    /// 阶段 B 只取 2 行样本时，表级总行数仍展示阶段 A 的过滤后精确行数。
+    #[gpui_kit::test]
+    fn source_table_profile_reports_stage_a_filtered_row_count(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        seed_probe_table(
+            "t_insight_jobs_stage_a_count",
+            "id INTEGER, amount DECIMAL(12,2)",
+            "VALUES (1, 1.5), (2, 2.5), (3, 3.5), (4, 4.5), (5, 5.5)",
+        );
+
+        let panel = cx.update(|cx| cx.new(InsightView::new));
+        let source = crate::model::SampleSource::on_duckdb(
+            "SELECT id, amount FROM t_insight_jobs_stage_a_count",
+            "orders",
+        );
+        let config = crate::model::ProbeConfig {
+            amount: crate::model::ProbeAmount::RowCount(2),
+            ..crate::model::ProbeConfig::sample_default()
+        };
+        let request = ProfileRequest::SourceTable {
+            source,
+            table_name: "orders".to_string(),
+            config,
+        };
+
+        cx.update(|cx| {
+            request_profile_with_registrar(&panel, None, request, cx, None);
+        });
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            let view = panel.read(cx);
+            let table = view
+                .data()
+                .table
+                .as_ref()
+                .expect("源表画像应完成并回填");
+            assert_eq!(table.row_count, 5, "表级总行数必须来自阶段 A 过滤关系");
+            assert_eq!(
+                view.sample_identity().and_then(|sample| sample.source_rows),
+                Some(5),
+                "采样身份也应保留阶段 A 总行数"
+            );
+        });
+    }
+
+    /// 多源取样在开始前已被取消时，面板应进入可重试取消态，而不是把取消误报成来源失败。
+    #[gpui_kit::test]
+    fn cancelled_multi_source_profile_returns_cancelled_panel(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+
+        let registered = Rc::new(RefCell::new(false));
+        let registrar: super::TaskRegistrar = {
+            let registered = registered.clone();
+            Rc::new(move |_title, task, _cx| {
+                *registered.borrow_mut() = true;
+                task.cancel();
+            })
+        };
+        let panel = cx.update(|cx| cx.new(InsightView::new));
+        let sources = vec![
+            crate::model::SampleSource::new("missing-conn-1", "SELECT 1", "source-1")
+                .with_editor_session("doc-cancel-1", None),
+            crate::model::SampleSource::new("missing-conn-2", "SELECT 2", "source-2")
+                .with_editor_session("doc-cancel-2", None),
+        ];
+        let request = ProfileRequest::SourceTables {
+            sources,
+            active: 0,
+            table_name: "orders".to_string(),
+            config: crate::model::ProbeConfig::sample_default(),
+        };
+
+        cx.update(|cx| {
+            request_profile_with_registrar(&panel, None, request, cx, Some(&registrar));
+        });
+        assert!(*registered.borrow(), "多源任务应先登记到任务中心");
+
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let view = panel.read(cx);
+            assert!(view.active_task().is_none(), "取消后应解绑面板活动任务");
+            match view.state() {
+                InsightPanelState::Error { message, retryable } => {
+                    assert!(*retryable, "取消后应允许重试");
+                    assert!(message.contains("已取消"), "应显示取消文案：{message}");
+                }
+                other => panic!("应为可重试取消错误态，实际 {other:?}"),
+            }
         });
     }
 

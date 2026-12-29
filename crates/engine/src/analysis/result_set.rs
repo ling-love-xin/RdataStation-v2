@@ -476,6 +476,42 @@ impl ResultSpill {
         DuckDbService::insert_json_rows(&mut conn, &self.target, self.columns.len(), rows)
     }
 
+    /// 追加一个源库续取段。
+    ///
+    /// Arrow 载荷走 Appender 直灌；行式载荷（插件 / JSON 往返通道）先转成 JSON 再批量插入。
+    /// 调用方按段调用并及时释放 [`shared::models::QueryResult`]，不要先把所有段
+    /// `absorb` 到内存。
+    pub fn append_query_result(
+        &self,
+        result: &shared::models::QueryResult,
+    ) -> Result<u64, CoreError> {
+        let rows = result.total_rows() as u64;
+        match &result.payload {
+            shared::models::QueryPayload::Batches(batches) => {
+                if !batches.is_empty() {
+                    let duckdb = DuckDbService::get_or_create_duckdb()?;
+                    let mut conn = duckdb
+                        .lock()
+                        .map_err(|e| invalid(format!("DuckDB 单例锁中毒: {e}")))?;
+                    DuckDbService::append_arrow_batches(&mut conn, &self.table, batches)?;
+                }
+            }
+            shared::models::QueryPayload::Rows(rows_payload) => {
+                let json_rows: Vec<Vec<serde_json::Value>> = rows_payload
+                    .iter()
+                    .map(|row| {
+                        row.iter()
+                            .cloned()
+                            .map(shared::models::Value::to_json)
+                            .collect()
+                    })
+                    .collect();
+                self.append(&json_rows)?;
+            }
+        }
+        Ok(rows)
+    }
+
     /// 追加一批 **typed** 行（面板侧生产接线用：`Rows::window` 出来的 `CellValue` 直接灌表）
     ///
     /// 类型口径与 `duckdb_value_to_cell` 互为反方向：`Int/Float/Bool/Text/Null` 原样，
@@ -885,6 +921,64 @@ mod tests {
                 .any(|name| name.contains("spill")),
             "回收后不该还在结果集列表里"
         );
+    }
+
+    /// 源库续取段是 Arrow 批时，逐段直灌同一张表，不先 `to_rows()` 回退成 JSON。
+    #[test]
+    fn append_query_result_arrow_segments() {
+        use arrow::array::{Int64Array, StringArray};
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+        use shared::models::QueryResult;
+        use std::sync::Arc;
+
+        let columns: Vec<String> = ["id", "name"].iter().map(|s| s.to_string()).collect();
+        let types: Vec<String> = ["BIGINT", "VARCHAR"].iter().map(|s| s.to_string()).collect();
+        let spill = ResultSpill::create(&columns, &types, "source-arrow", "test").expect("建落表");
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("name", DataType::Utf8, true),
+        ]));
+        let first = RecordBatch::try_new(
+            schema.clone(),
+            vec![
+                Arc::new(Int64Array::from(vec![1_i64, 2])) as _,
+                Arc::new(StringArray::from(vec!["a", "b"])) as _,
+            ],
+        )
+        .expect("第一批");
+        let second = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Int64Array::from(vec![3_i64])) as _,
+                Arc::new(StringArray::from(vec!["c"])) as _,
+            ],
+        )
+        .expect("第二批");
+
+        spill
+            .append_query_result(&QueryResult::with_batches_and_types(
+                columns.clone(),
+                types.clone(),
+                vec![first],
+                Some(true),
+            ))
+            .expect("追加第一段");
+        spill
+            .append_query_result(&QueryResult::with_batches_and_types(
+                columns,
+                types,
+                vec![second],
+                Some(true),
+            ))
+            .expect("追加第二段");
+
+        assert_eq!(spill.row_count().expect("行数"), 3);
+        let rows = spill.window(0, 10).expect("回读");
+        assert_eq!(rows[0][1], json!("a"));
+        assert_eq!(rows[2][0], json!(3));
+        spill.drop_table().expect("回收");
     }
 
     /// 按任意 rowid 列表取行：按入参顺序回填，缺失位 `None`（sorted 视图的渲染窗口）

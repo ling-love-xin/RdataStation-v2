@@ -15,39 +15,22 @@
 //     `SavedFilterChanged`）只取快照，不写会话文件——那是缺口 3（矩阵 §3-3），3-5 接。
 
 use editor_model::channel::ExecChannel;
-use editor_model::ids::DocumentId;
-use editor_model::result::{Envelope, ExecMeta, Outcome, Placement};
-use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use result_panel::ports::{ResultRequest, StatusCommand};
 
-use crate::editor_result_analysis::AnalysisOutcome;
 use crate::editor_result_exec::PanelWrite;
 use crate::editor_result_view::EditorResultHost;
+use workbench::components::engine_table_dialog::{
+    EngineMaterializeJob, MaterializedTable,
+};
 
-/// 【S9c】「取全量再分析」需要的现场（源库档 + 还有未取行时才有）。
+/// 进入分析引擎命名弹窗所需的已物化现场。
 ///
-/// 全部从**当前活动那份结果**上取，不另选：分析对象就是它（与既有分析入口同口径）。
+/// 全部从当前活动结果槽取数；源库未取完时由后台续取任务负责全量物化。
 #[derive(Debug, Clone)]
 struct EngineMaterialization {
-    sql: String,
     label: String,
     staging: String,
-}
-
-#[derive(Debug, Clone)]
-struct FullOffer {
-    /// 已抓到的行数（询问框文案「只用已抓 N 行」用）
-    rows: usize,
-    /// 源库连接 id
-    conn: String,
-    /// 源库那条 SQL（结果集实际执行的那条，含已下发的筛选 / 排序）
-    sql: String,
-    /// 展示用来源（进度文案里认得出是哪份结果）
-    label: String,
 }
 
 impl EditorResultHost {
@@ -118,9 +101,6 @@ impl EditorResultHost {
                 if let Some(index) = index {
                     let _ = self.dispatch_one(ResultRequest::BeginRename(index), window, cx);
                 }
-            }
-            crate::editor_result_page::PageMenuAction::Analyze => {
-                let _ = self.dispatch_one(ResultRequest::AnalysisCustom, window, cx);
             }
             crate::editor_result_page::PageMenuAction::EnterEngine => {
                 let _ = self.dispatch_one(ResultRequest::EnterEngine, window, cx);
@@ -1032,18 +1012,6 @@ impl EditorResultHost {
                 Some(ResultRequest::RunFilterAsQuery)
             }
 
-            // ---------- 结果集二次分析（M7 刀 10）：宿主自己就能做 ----------
-            // 右键「分析这份结果集…」→ delegate 钩子入队 `AnalysisCustom` → 这里开确认框
-            // （钩子没有 `&mut Window`，开框只能在这里）；确认后回队一条 `Analysis { sql }`，
-            // 由下一臂交给执行器（进程内 DuckDB 桥接表，不重跑源库）。
-            ResultRequest::AnalysisCustom => {
-                self.open_analysis_dialog(window, cx);
-                None
-            }
-            ResultRequest::Analysis { sql } => {
-                self.run_analysis(sql, cx);
-                None
-            }
             ResultRequest::EnterEngine => {
                 if !self.engine_features_allowed(cx) {
                     self.notify_engine_disabled_by_setting(cx);
@@ -1078,8 +1046,7 @@ impl EditorResultHost {
             // RunFilterAsQuery / NavigateHistory(To) / ApplyFilterSettings /
             // CommitPending / RequestInsightColumn / OpenReferenceRows /
             // LocateError / RunGroupingQuery
-            // （AskFetchAll 已在上方就地拦下：弹确认浮层是宿主的事，不进执行队列；
-            //  AnalysisCustom / Analysis 已在上方就地落在宿主，见 `editor_result_analysis`）
+            // （AskFetchAll 已在上方就地拦下：弹确认浮层是宿主的事，不进执行队列；）
             // （Export / LoadReferences / OpenReferenceTarget / SaveValue /
             //  OpenValueExternally 已在上方就地落在宿主，见 `editor_result_io`；
             //  GoPage / GoRow 见 `editor_result_nav`；OpenResultPanelSettings 已派发窗口动作；
@@ -1143,102 +1110,6 @@ impl EditorResultHost {
         });
     }
 
-    /// 【M7 刀 10】打开「自定义分析 SQL」确认框。
-    ///
-    /// 入口只有一条（结果集标签 / 网格右键的「分析这份结果集…」）：分析对象就是**当前
-    /// 活动的那份结果**，不另选。默认 SQL 取模型层的 `CUSTOM_DEFAULT_SQL`——里面带
-    /// `{table}` 占位符，表名由执行器替换，界面不拼串。确认后回队一条 `Analysis { sql }`，
-    /// 由 [`Self::run_analysis`] 在后台跑；取消什么都不做。
-    fn open_analysis_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let document = self.document(cx);
-        let usable = {
-            let store = self.store.borrow();
-            store
-                .active(&document)
-                .is_some_and(|entry| entry.has_grid() && !entry.failed())
-        };
-        if !usable {
-            self.panel().update(cx, |panel, cx| {
-                panel.set_notice(
-                    Some("没有可分析的结果（空结果 / 失败回执不参与分析）".to_string()),
-                    cx,
-                )
-            });
-            return;
-        }
-        let rows = {
-            let store = self.store.borrow();
-            store
-                .active(&document)
-                .map(|entry| entry.row_count())
-                .unwrap_or(0)
-        };
-
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(result_panel::analysis::CUSTOM_PLACEHOLDER)
-                .default_value(result_panel::analysis::CUSTOM_DEFAULT_SQL)
-        });
-        let host = cx.entity();
-        let hint = result_panel::analysis::custom_hint(rows, 0);
-        let input_for_dialog = input.clone();
-        let input_for_run = input.clone();
-        let host_for_run = host.clone();
-
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let muted = cx.theme().colors.muted_foreground;
-            let cancel = Button::new("analysis-custom-cancel")
-                .secondary()
-                .small()
-                .label("取消")
-                .on_click(|_, window, cx| window.close_dialog(cx));
-            let run = Button::new("analysis-custom-run")
-                .with_variant(ButtonVariant::Primary)
-                .small()
-                .label("运行分析")
-                .on_click({
-                    let host = host_for_run.clone();
-                    let input = input_for_run.clone();
-                    move |_, window, cx| {
-                        let sql = input.read(cx).value().to_string();
-                        window.close_dialog(cx);
-                        // 【S9c】源库档且还有没取回的行：先问一句「已抓 N 行 / 取全量」，
-                        // 默认「已抓」（现状行为、快）；选全量才起任务重跑源库。
-                        match host.read(cx).full_offer(cx) {
-                            Some(offer) => open_full_offer_dialog(&host, offer, sql, window, cx),
-                            None => host.update(cx, |host, cx| host.run_analysis(sql, cx)),
-                        }
-                    }
-                });
-            dialog.title(result_panel::analysis::CUSTOM_TITLE).child(
-                div()
-                    .v_flex()
-                    .w_full()
-                    .min_w(rems(34.0))
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(SharedString::from(hint.clone())),
-                    )
-                    .child(Input::new(&input_for_dialog))
-                    .child(div().text_xs().text_color(muted).child(SharedString::from(
-                        "`{table}` 指当前结果已抓到的行；执行在本地 DuckDB 上，不重跑源库，结果落成新的一份。",
-                    )))
-                    .child(
-                        div()
-                            .h_flex()
-                            .w_full()
-                            .justify_end()
-                            .gap_2()
-                            .child(cancel)
-                            .child(run),
-                    ),
-            )
-        });
-    }
-
     /// 设置开关是分析 / 洞察 / 对比的统一防御闸；按钮禁用只是第一层。
     fn engine_features_allowed(&self, cx: &App) -> bool {
         settings::SettingsService::get(cx)
@@ -1255,14 +1126,18 @@ impl EditorResultHost {
         });
     }
 
-    /// 把当前已完整取得的结果物化为系统临时表，供命名落表或洞察取样复用。
+    /// 把当前已完整取得的本地结果同步物化为系统临时表；供已抓完或本地 spill 的洞察入口复用。
+    ///
+    /// 源库仍有后续分段时，[`Self::open_result_insight`] 会直接传递源查询和文档会话，
+    /// 不进入这里的内存物化。分析命名窗使用 [`Self::engine_materialize_job`]，在用户确认
+    /// 表名和去处后才启动源库续取、复制或内存写入。
     fn materialize_current_for_engine(
         &self,
         cx: &mut Context<Self>,
     ) -> Result<EngineMaterialization, String> {
         let document = self.document(cx);
         let prepared: Result<
-            (result_panel::analysis::AnalysisRequest, String, Option<String>),
+            (result_panel::analysis::AnalysisRequest, Option<String>),
             String,
         > = {
             let store = self.store.borrow();
@@ -1275,19 +1150,12 @@ impl EditorResultHost {
                 Err("这份结果还没取完：先「获取全部数据」再进入分析引擎（否则落的只是一段）"
                     .to_string())
             } else {
-                let index = store.store().active_index(&document).unwrap_or(0);
-                result_panel::analysis::request_for(
-                    entry,
-                    entry.sql.clone(),
-                    None,
-                    shared::StoragePref::Auto,
-                    index,
-                )
-                .map(|request| (request, entry.sql.clone(), entry.title.clone()))
-                .map_err(|error| format!("读取结果集失败：{error}"))
+                result_panel::analysis::request_for(entry)
+                    .map(|request| (request, entry.title.clone()))
+                    .map_err(|error| format!("读取结果集失败：{error}"))
             }
         };
-        let (request, sql, title) = prepared?;
+        let (request, title) = prepared?;
         let label = {
             let index = self
                 .store
@@ -1301,11 +1169,7 @@ impl EditorResultHost {
         crate::editor_result_analysis::materialize_named(&request, &staging).map_err(
             |reason| format!("灌入本地表失败：{reason}"),
         )?;
-        Ok(EngineMaterialization {
-            sql,
-            label,
-            staging,
-        })
+        Ok(EngineMaterialization { label, staging })
     }
 
     /// 把来源 SQL 预填到新的 SQL 编辑器 Tab；不自动执行。
@@ -1348,7 +1212,91 @@ impl EditorResultHost {
         }
     }
 
-    /// 【进入分析引擎】把当前结果送进工作台命名表窗口（临时表 / 持久表、表名与注释）。
+    /// 构造命名确认后才执行的结果集物化作业。
+    ///
+    /// 这里只做能力检查和数据所有权提取：源库未取完时走分段续取内核；已有落表档时用
+    /// CTAS 复制；内存档才构造 `AnalysisRequest` 并在后台逐批写入。不得在命名弹窗前
+    /// 同步搬运数据，也不要求用户先手动抓完全部分页。
+    fn engine_materialize_job(
+        &self,
+        cx: &App,
+    ) -> Result<(String, String, EngineMaterializeJob), String> {
+        let document = self.document(cx);
+        let store = self.store.borrow();
+        let Some(entry) = store.active(&document) else {
+            return Err("没有可送进分析引擎的结果".to_string());
+        };
+        if !entry.has_grid() || entry.failed() {
+            return Err("这份结果没有可取的行".to_string());
+        }
+
+        let index = store.store().active_index(&document).unwrap_or(0);
+        let label = entry
+            .title
+            .clone()
+            .unwrap_or_else(|| format!("结果集{}", index + 1));
+        let formula = entry.sql.clone();
+        let staging_label = label.clone();
+
+        if entry.has_more && entry.channel == ExecChannel::Source {
+            let conn_id = entry
+                .connection
+                .clone()
+                .ok_or_else(|| "这份结果没有绑定源连接，无法续取全量数据".to_string())?;
+            let sql = entry.sql.clone();
+            let session_id = Some(document.as_str().to_string());
+            let task_label = label.clone();
+            let job = EngineMaterializeJob::new(move |task| {
+                task.set_running(
+                    shared::task::TaskProgress::new("全量取数并落表")
+                        .with_note(format!("正在从源库续取「{task_label}」…")),
+                );
+                crate::editor_result_analysis::materialize_source_blocking(
+                    crate::editor_result_analysis::SourceMaterializeJob {
+                        conn_id,
+                        sql,
+                        label: task_label,
+                        session_id,
+                        schema: None,
+                    },
+                    task,
+                )
+                .map(|(table, rows)| MaterializedTable { table, rows })
+            });
+            return Ok((label, formula, job));
+        }
+
+        if let Some(source_table) = entry.source.spill_table() {
+            let source_table = source_table.to_string();
+            let rows = Some(entry.source.len() as u64);
+            let job = EngineMaterializeJob::new(move |task| {
+                task.set_running(
+                    shared::task::TaskProgress::new("复制结果落表")
+                        .with_note("正在复用本地完整结果表…".to_string()),
+                );
+                let target = crate::editor_result_analysis::staging_table_name(&staging_label);
+                crate::editor_result_analysis::copy_result_table_named(&source_table, &target)?;
+                Ok(MaterializedTable { table: target, rows })
+            });
+            return Ok((label, formula, job));
+        }
+
+        let request = result_panel::analysis::request_for(entry)
+            .map_err(|error| format!("读取结果集失败：{error}"))?;
+        let rows = Some(request.rows.len() as u64);
+        let job = EngineMaterializeJob::new(move |task| {
+            task.set_running(
+                shared::task::TaskProgress::new("写入本地表")
+                    .with_note(format!("正在把 {} 行写入分析库…", request.rows.len())),
+            );
+            let target = crate::editor_result_analysis::staging_table_name(&staging_label);
+            crate::editor_result_analysis::materialize_named(&request, &target)?;
+            Ok(MaterializedTable { table: target, rows })
+        });
+        Ok((label, formula, job))
+    }
+
+    /// 【进入分析引擎】先打开命名窗口；用户确认后才在后台全量物化并落临时 / 持久表。
     fn open_enter_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(port) = self.engine_table.clone() else {
             self.panel().update(cx, |panel, cx| {
@@ -1356,6 +1304,89 @@ impl EditorResultHost {
             });
             return;
         };
+        let (label, formula, job) = match self.engine_materialize_job(cx) {
+            Ok(plan) => plan,
+            Err(reason) => {
+                self.panel()
+                    .update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
+                return;
+            }
+        };
+        port(
+            workbench::components::engine_table_dialog::EngineTableAsk {
+                label,
+                kind: engine::persistence::analysis_table_sources::TableSourceKind::Result,
+                formula,
+                seed: workbench::components::engine_table_dialog::EngineTableSeed::Job(job),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// 【结果集洞察】打开既有洞察探查窗。
+    ///
+    /// 源库结果仍有后续分段时，把实际 SQL 与文档会话交给洞察侧，在用户确认字段 / WHERE /
+    /// 取样参数后再全量续取落表；已完整位于本地的结果继续走内存 / spill 物化复制。
+    /// 洞察表不打开用户命名对话框，也不登记为数据对象面板中的普通表源。
+    fn open_result_insight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(port) = self.insight_result_set.clone() else {
+            self.panel().update(cx, |panel, cx| {
+                panel.set_notice(Some("未接入结果集洞察入口".to_string()), cx)
+            });
+            return;
+        };
+
+        let source_seed: Result<
+            Option<workbench::editor_seam::InsightResultSetSeed>,
+            String,
+        > = {
+            let document = self.document(cx);
+            let store = self.store.borrow();
+            match store.active(&document) {
+                None => Err("没有可送进洞察的结果".to_string()),
+                Some(entry) if !entry.has_grid() || entry.failed() => {
+                    Err("这份结果没有可取的行".to_string())
+                }
+                Some(entry) if entry.has_more && entry.channel == ExecChannel::Source => {
+                    let index = store.store().active_index(&document).unwrap_or(0);
+                    let label = entry
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| format!("结果集{}", index + 1));
+                    match entry.connection.clone() {
+                        None => Err("这份结果没有绑定源连接，无法续取全量数据".to_string()),
+                        Some(conn_id) => Ok(Some(
+                            workbench::editor_seam::InsightResultSetSeed::SourceQuery {
+                                conn_id,
+                                sql: entry.sql.clone(),
+                                label,
+                                session_id: document.as_str().to_string(),
+                                // 与分析物化一致：同一文档物理会话通常保留 search path；
+                                // 会话重建后的 schema 快照补齐留给后续会话身份收口。
+                                schema: None,
+                            },
+                        )),
+                    }
+                }
+                Some(_) => Ok(None),
+            }
+        };
+
+        let source_seed = match source_seed {
+            Ok(seed) => seed,
+            Err(reason) => {
+                self.panel()
+                    .update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
+                return;
+            }
+        };
+
+        if let Some(seed) = source_seed {
+            port(seed, window, cx);
+            return;
+        }
+
         let materialized = match self.materialize_current_for_engine(cx) {
             Ok(materialized) => materialized,
             Err(reason) => {
@@ -1365,446 +1396,12 @@ impl EditorResultHost {
             }
         };
         port(
-            workbench::components::engine_table_dialog::EngineTableAsk {
-                label: materialized.label.clone(),
-                kind: engine::persistence::analysis_table_sources::TableSourceKind::Result,
-                formula: materialized.sql,
-                seed: workbench::components::engine_table_dialog::EngineTableSeed::Table {
-                    table: materialized.staging,
-                    consume: true,
-                },
+            workbench::editor_seam::InsightResultSetSeed::ReadyTable {
+                table: materialized.staging,
+                label: materialized.label,
             },
             window,
             cx,
         );
     }
-
-    /// 【结果集洞察】完整结果先落系统临时表，再交给工作台洞察取样链。
-    ///
-    /// 这里不打开命名表对话框，也不把它登记成数据对象面板中的普通表源；临时表只作为
-    /// 洞察侧取样来源。源库仍有未取完分段时拒绝，避免把局部结果误当成完整洞察样本。
-    fn open_result_insight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(port) = self.insight_result_set.clone() else {
-            self.panel().update(cx, |panel, cx| {
-                panel.set_notice(Some("未接入结果集洞察入口".to_string()), cx)
-            });
-            return;
-        };
-        let materialized = match self.materialize_current_for_engine(cx) {
-            Ok(materialized) => materialized,
-            Err(reason) => {
-                self.panel()
-                    .update(cx, |panel, cx| panel.set_notice(Some(reason), cx));
-                return;
-            }
-        };
-        port(materialized.staging, materialized.label, window, cx);
-    }
-
-    /// 【M7 刀 10】跑一条分析 SQL：物化当前结果 → 进程内 DuckDB 执行 → 后台回来落新集。
-    ///
-    /// 同步阻塞副作用（建表 + 查询）压在 `background_executor` 上，UI 线程只收结果；
-    /// 回执按 `Placement::Analysis` 落位——`entry_of` 会置 `analysis` 标记，标签徽标说「分析」，
-    /// 刷新 / 取段在 `editor_result_exec::plan` 里被拒（分析对象的临时表早就不在了）。
-    fn run_analysis(&mut self, sql: String, cx: &mut Context<Self>) {
-        let document = self.document(cx);
-        let prepared = {
-            let store = self.store.borrow();
-            store.active(&document).and_then(|entry| {
-                if !entry.has_grid() || entry.failed() {
-                    return None;
-                }
-                let index = store.store().active_index(&document).unwrap_or(0);
-                Some(result_panel::analysis::request_for(
-                    entry,
-                    sql.clone(),
-                    None,
-                    shared::StoragePref::Auto,
-                    index,
-                ))
-            })
-        };
-        let request = match prepared {
-            Some(Ok(request)) => request,
-            Some(Err(error)) => {
-                self.panel().update(cx, |panel, cx| {
-                    panel.set_notice(Some(format!("读取结果集失败：{error}")), cx)
-                });
-                return;
-            }
-            None => {
-                self.panel().update(cx, |panel, cx| {
-                    panel.set_notice(Some("没有可分析的结果".to_string()), cx)
-                });
-                return;
-            }
-        };
-        self.panel()
-            .update(cx, |panel, cx| panel.set_notice(Some("分析中…".to_string()), cx));
-
-        // 【S9】挂既有任务层（`shared::task`）：宿主同时只跑一条分析——
-        // 结果按原槽位回挂，两条抢同一槽位没有意义，所以新发起先取消旧的那条。
-        if let Some(previous) = self.analysis_task.take() {
-            previous.cancel();
-        }
-        let task = shared::task::TaskHandle::new();
-        let task_id = task.id();
-        self.analysis_task = Some(task.clone());
-        self.panel().update(cx, |panel, cx| {
-            panel.set_notice(Some(format!("分析中…（任务 {task_id}）")), cx)
-        });
-
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
-            let outcome = executor
-                .spawn(async move { crate::editor_result_analysis::run(&request, &task) })
-                .await;
-            let _ = this.update(cx, |host, cx| host.analysis_done(document, sql, outcome, false, cx));
-        })
-        .detach();
-    }
-
-    /// 【S9c】当前活动结果是否「源库档 + 还有未取回的行 + 有连接」。
-    ///
-    /// 只对源库档提这条：它问的是「要不要把源库全量拉回本地再分析」，而分析档的数据
-    /// 本来就在本地 DuckDB 上——它的续取走结果区自己的「取下一段」，不需要这条兜底。
-    /// 已取完的结果再问一遍只是骚扰。
-    fn full_offer(&self, cx: &App) -> Option<FullOffer> {
-        let document = self.document(cx);
-        let store = self.store.borrow();
-        let entry = store.active(&document)?;
-        if !entry.has_more
-            || entry.channel != ExecChannel::Source
-            || !entry.has_grid()
-            || entry.failed()
-        {
-            return None;
-        }
-        let index = store.store().active_index(&document).unwrap_or(0);
-        Some(FullOffer {
-            rows: entry.row_count(),
-            conn: entry.connection.clone()?,
-            sql: entry.sql.clone(),
-            label: entry
-                .title
-                .clone()
-                .unwrap_or_else(|| format!("结果集 #{}", index + 1)),
-        })
-    }
-
-    /// 【S9c】跑「源库全量」分析：源库 SQL 全部行取回 → 灌本地表 → 跑分析 SQL → 落新集。
-    ///
-    /// 与 [`Self::run_analysis`] 共用 `analysis_task` 槽（宿主同时只跑一条）；
-    /// 全程一条任务句柄，进度与三出口都走既有任务层。
-    fn run_source_full_analysis(&mut self, sql: String, cx: &mut Context<Self>) {
-        let document = self.document(cx);
-        let Some(offer) = self.full_offer(cx) else {
-            self.panel().update(cx, |panel, cx| {
-                panel.set_notice(Some("没有可全量分析的结果".to_string()), cx)
-            });
-            return;
-        };
-        // 传输预算：用户设置里的 MB 值 → 字节（下限 1 MB）。撞线时任务停在
-        // `AwaitingInput`，由 `watch_analysis_pause` 弹三出口暂停卡。
-        let budget_bytes =
-            (settings::SettingsService::fetch_budget_mb(cx).max(1) as u64) * 1024 * 1024;
-        if let Some(previous) = self.analysis_task.take() {
-            previous.cancel();
-        }
-        let task = shared::task::TaskHandle::new();
-        let task_id = task.id();
-        self.analysis_task = Some(task.clone());
-        self.panel().update(cx, |panel, cx| {
-            panel.set_notice(Some(format!("全量取数中…（任务 {task_id}）")), cx)
-        });
-
-        let request = crate::editor_result_analysis::SourceFullRequest {
-            conn_id: offer.conn,
-            // K11：一个编辑器一个会话，结果集共用它的会话——取数就走这条会话的连接
-            session_id: Some(document.as_str().to_string()),
-            source_sql: offer.sql,
-            label: offer.label,
-            analysis_sql: sql.clone(),
-            budget_bytes,
-        };
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
-            let outcome = executor
-                .spawn(async move {
-                    crate::editor_result_analysis::run_source_full_blocking(request, task)
-                })
-                .await;
-            let _ = this.update(cx, |host, cx| host.analysis_done(document, sql, outcome, true, cx));
-        })
-        .detach();
-        self.watch_analysis_pause(cx);
-    }
-
-    /// 【S9c-2b】盯住那条分析任务：一旦停在 `AwaitingInput` 就挂出暂停卡问句。
-    ///
-    /// 任务状态在共享锁里，不会自己驱动重绘，所以要起一个 150 ms 的 tick（洞察侧
-    /// `InsightView::active_task` 同手法）。终态或句柄没了就退出。
-    fn watch_analysis_pause(&self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(150))
-                    .await;
-                let alive = this.update(cx, |host, cx| {
-                    let Some(task) = host.analysis_task.clone() else {
-                        return false;
-                    };
-                    match task.state() {
-                        shared::task::TaskState::AwaitingInput(ask) => {
-                            // 同一任务只弹一次：任务可能被重绘很多帧
-                            if host.pause_shown != Some(task.id()) {
-                                host.pause_shown = Some(task.id());
-                                host.analysis_pause = Some(ask);
-                                cx.notify();
-                            }
-                            true
-                        }
-                        state if state.is_terminal() => {
-                            host.analysis_pause = None;
-                            false
-                        }
-                        _ => true,
-                    }
-                });
-                if !matches!(alive, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    /// 【S9c-2b】三出口暂停卡：继续拉完 / 就到这里 / 取消。
-    ///
-    /// 不可逃逸（`overlay_closable(false)` + `keyboard(false)`）：点了外部或按 ESC 都
-    /// 不该把任务晾在那儿等答案；真被关掉时按「就到这里」兜底（`on_close`）。
-    pub(crate) fn open_pause_dialog(
-        &mut self,
-        ask: shared::task::AwaitInput,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(task) = self.analysis_task.clone() else {
-            return;
-        };
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let muted = cx.theme().colors.muted_foreground;
-            let task_continue = task.clone();
-            let task_stop = task.clone();
-            let task_cancel = task.clone();
-            let task_close = task.clone();
-            let continue_button = Button::new("analysis-pause-continue")
-                .secondary()
-                .small()
-                .label("继续拉完")
-                .on_click(move |_, window, cx| {
-                    task_continue.answer(shared::task::ContinueDecision::Continue);
-                    window.close_dialog(cx);
-                });
-            let stop_button = Button::new("analysis-pause-stop")
-                .secondary()
-                .small()
-                .label("就到这里")
-                .on_click(move |_, window, cx| {
-                    task_stop.answer(shared::task::ContinueDecision::StopHere);
-                    window.close_dialog(cx);
-                });
-            let cancel_button = Button::new("analysis-pause-cancel")
-                .secondary()
-                .small()
-                .label("取消")
-                .on_click(move |_, window, cx| {
-                    // 先置取消位（执行方每段前查它），再投答案让等待中的轮询立刻退出
-                    task_cancel.cancel();
-                    task_cancel.answer(shared::task::ContinueDecision::Cancel);
-                    window.close_dialog(cx);
-                });
-            let note = ask.note.clone().unwrap_or_default();
-            dialog
-                .title("取数暂停")
-                .overlay_closable(false)
-                .keyboard(false)
-                .on_close(move |_, _, _| {
-                    // 关掉了（焦点丢失等）：按「就到这里」兜底，别让任务永远等
-                    task_close.answer(shared::task::ContinueDecision::StopHere);
-                })
-                .child(
-                    div()
-                        .v_flex()
-                        .w_full()
-                        .min_w(rems(34.0))
-                        .gap_2()
-                        .child(div().text_sm().child(SharedString::from(ask.question.clone())))
-                        .child(div().text_xs().text_color(muted).child(SharedString::from(note)))
-                        .child(
-                            div()
-                                .h_flex()
-                                .w_full()
-                                .justify_end()
-                                .gap_2()
-                                .child(cancel_button)
-                                .child(stop_button)
-                                .child(continue_button),
-                        ),
-                )
-        });
-    }
-
-    /// 【S9】取消正在跑的那条分析（阶段之间生效，见 `editor_result_analysis` 文件头）。
-    ///
-    /// 返回是否真有一条在跑：没有在跑就不假装取消了什么。
-    pub fn cancel_analysis(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(task) = self.analysis_task.take() else {
-            return false;
-        };
-        if task.state().is_terminal() {
-            return false;
-        }
-        task.cancel();
-        self.panel().update(cx, |panel, cx| {
-            panel.set_notice(Some("分析已取消".to_string()), cx)
-        });
-        true
-    }
-
-    /// 分析回执落新集（后台线程回来调；`document` / `sql` 是发起时的那一份）。
-    ///
-    /// `full` 区分两条来源：`false` = 就地分析已抓行；`true` = 源库全量取数后分析。
-    /// 只有提示文案不同，落位 / 标记完全一致（都是「分析」）。
-    fn analysis_done(
-        &mut self,
-        document: DocumentId,
-        sql: String,
-        outcome: Result<AnalysisOutcome, String>,
-        full: bool,
-        cx: &mut Context<Self>,
-    ) {
-        // 【S9】收尾：字段里那条已到终态就清掉（期间又发起新任务时字段是新句柄，不动它）
-        if let Some(task) = &self.analysis_task
-            && task.state().is_terminal()
-        {
-            self.analysis_task = None;
-        }
-        match outcome {
-            Ok(outcome) => {
-                let rows = outcome.table.rows().len();
-                let envelope = Envelope::new(
-                    document.as_str().to_string(),
-                    "analysis",
-                    Some(outcome.elapsed_ms),
-                    Outcome::Table(outcome.table),
-                )
-                .with_meta(ExecMeta {
-                    sql,
-                    connection: None,
-                    channel: ExecChannel::Source,
-                    placement: Placement::Analysis,
-                    affected_rows: None,
-                    has_more: false,
-                    audit: None,
-                    // 本地二次分析的结果在 DuckDB 里，不走"落本地表"这一跳
-                    spill: None,
-                });
-                self.store_mut().record(envelope);
-                // 切到新落的那份：分析是用户主动要的第二份结果，不切过去等于白跑
-                self.resync(cx);
-                let text = if full {
-                    format!(
-                        "全量分析完成：{rows} 行 · {} ms（源库取 {} 行）",
-                        outcome.elapsed_ms, outcome.bridged_rows
-                    )
-                } else {
-                    format!(
-                        "分析完成：{rows} 行 · {} ms（桥接 {} 行，按列族落 Arrow 类型）",
-                        outcome.elapsed_ms, outcome.bridged_rows
-                    )
-                };
-                self.panel()
-                    .update(cx, |panel, cx| panel.set_notice(Some(text), cx))
-            }
-            Err(message) => {
-                self.panel().update(cx, |panel, cx| {
-                    // 取消不是失败：两句话分开说，用户才分得清是自己叫停还是出错了
-                    let text = if message == "已取消" {
-                        "分析已取消".to_string()
-                    } else {
-                        format!("分析失败：{message}")
-                    };
-                    panel.set_notice(Some(text), cx)
-                });
-            }
-        }
-    }
-}
-
-/// 【S9c】「分析范围」二选一询问框：已抓 N 行（默认、快） / 取全量再分析（重跑源库）。
-///
-/// 只在 `full_offer` 命中时弹（源库档 + 还有未取回的行）；两个按钮分别回到
-/// [`EditorResultHost::run_analysis`] 与 [`EditorResultHost::run_source_full_analysis`]。
-fn open_full_offer_dialog(
-    host: &Entity<EditorResultHost>,
-    offer: FullOffer,
-    sql: String,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let host = host.clone();
-    let rows = offer.rows;
-    window.open_dialog(cx, move |dialog, _window, cx| {
-        let muted = cx.theme().colors.muted_foreground;
-        let host = host.clone();
-        let sql = sql.clone();
-        let host_full = host.clone();
-        let sql_full = sql.clone();
-        let cancel = Button::new("analysis-full-cancel")
-            .secondary()
-            .small()
-            .label("取消")
-            .on_click(|_, window, cx| window.close_dialog(cx));
-        let partial = Button::new("analysis-full-partial")
-            .secondary()
-            .small()
-            .label(format!("只用已抓 {rows} 行"))
-            .on_click(move |_, window, cx| {
-                window.close_dialog(cx);
-                let sql = sql.clone();
-                host.update(cx, |host, cx| host.run_analysis(sql, cx));
-            });
-        let full = Button::new("analysis-full-all")
-            .with_variant(ButtonVariant::Primary)
-            .small()
-            .label("取全量再分析")
-            .on_click(move |_, window, cx| {
-                window.close_dialog(cx);
-                let sql = sql_full.clone();
-                host_full.update(cx, |host, cx| host.run_source_full_analysis(sql, cx));
-            });
-        dialog.title("分析范围").child(
-            div()
-                .v_flex()
-                .w_full()
-                .min_w(rems(34.0))
-                .gap_2()
-                .child(div().text_xs().text_color(muted).child(SharedString::from(format!(
-                    "这份结果还有没取回的行（当前已抓 {rows} 行）。\
-                     取全量会重新跑一遍源库那条 SQL、把全部行取回再分析——\
-                     覆盖完整，但行多时要等，期间可在提示条看到进度。"
-                ))))
-                .child(
-                    div()
-                        .h_flex()
-                        .w_full()
-                        .justify_end()
-                        .gap_2()
-                        .child(cancel)
-                        .child(partial)
-                        .child(full),
-                ),
-        )
-    });
 }

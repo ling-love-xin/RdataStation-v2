@@ -170,6 +170,8 @@ pub struct WorkbenchView {
     /// 泵每拍只喊一声接缝的 `refresh_diagnostics`——判据 / 目录 / 上屏都在 app 侧，
     /// 本层不持任何编辑器侧缓存（M7 F-6c，矩阵 §7.5 #13）。
     catalog_pump: Option<Task<()>>,
+    /// 任务中心进度泵：仅在有活动任务时运行，任务全部终态后自行退出。
+    task_center_pump: Option<Task<()>>,
     /// Dock 皮肤句柄（`init_workspace` 装配时持有；设置页「标签栏最大宽度 / 样式」
     /// 变更经 `on_settings_changed` 应用到这里，渲染读取点在 vendor `dock/tab_panel.rs`）。
     dock_skin: Option<Rc<DockSkin>>,

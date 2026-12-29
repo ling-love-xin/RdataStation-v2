@@ -104,7 +104,6 @@ fn target(value: &str, name: &str, column: usize) -> ContextTarget {
         freeze_prefix_allowed: true,
         hidden_columns: 0,
         insight: false,
-        analyze: false,
         enter_engine: false,
         table: None,
         column_filter_active: false,
@@ -2310,7 +2309,6 @@ fn column_menu_is_the_column_level_subset() {
         freeze_prefix_allowed: true,
         hidden_columns: 0,
         insight: false,
-        analyze: false,
         enter_engine: false,
         table: None,
         column_filter_active: false,
@@ -2364,7 +2362,6 @@ fn column_menu_ends_with_the_four_filter_commands() {
         freeze_prefix_allowed: true,
         hidden_columns: 0,
         insight: false,
-        analyze: false,
         enter_engine: false,
         // 表名猜不到（多表 join / 计算列）：四项仍应恒摆
         table: None,
@@ -2472,60 +2469,26 @@ fn column_browser_menu_shows_conditional_items() {
     assert!(labels.contains(&"取消排序「name」"));
 }
 
-/// 【结果集二次分析】右键菜单的整表入口：`analyze` 才摆，文案带行数；
-/// 与「洞察此列」同组（insight 也在时不自带分隔线）
+/// 【进入分析引擎】右键菜单只在宿主就绪时提供整表物化入口；列头和列浏览器不重复摆放。
 #[test]
-fn context_menu_shows_analyze_result_set_only_when_available() {
+fn context_menu_shows_enter_engine_only_when_available() {
     let mut t = target("1", "id", 1);
-    let labels_of = |t: &ContextTarget| -> Vec<String> {
-        context_menu_items(t)
-            .iter()
-            .map(|i| i.label.clone())
-            .collect()
-    };
 
-    // 没有钩子（`analyze = false`）→ 不摆（能力没有就不给入口）
-    assert!(!labels_of(&t).iter().any(|l| l.contains("分析这份结果集")));
-
-    t.analyze = true;
     let items = context_menu_items(&t);
-    let analyze_item = items
-        .iter()
-        .find(|i| i.label.contains("分析这份结果集"))
-        .expect("有入口时要摆这一项");
-    assert_eq!(analyze_item.label, "分析这份结果集…（2 行）");
-    assert!(matches!(
-        analyze_item.action,
-        ContextAction::AnalyzeResultSet
-    ));
-    assert!(analyze_item.separator_before, "insight 不在时自带分隔线");
-
-    // 「洞察此列」也在时并入同一组（不再插分隔线）
-    t.insight = true;
-    let items = context_menu_items(&t);
-    let analyze_item = items
-        .iter()
-        .find(|i| i.label.contains("分析这份结果集"))
-        .expect("两项都在");
-    assert!(!analyze_item.separator_before);
-
-    // 【结果集持久化】同一份结果的第二个去向：`persist` 才摆，文案带行数
     assert!(!items.iter().any(|i| i.label.contains("进入分析引擎")));
+
     t.enter_engine = true;
     let items = context_menu_items(&t);
-    let persist_item = items
+    let engine_item = items
         .iter()
         .find(|i| i.label.contains("进入分析引擎"))
         .expect("有入口时要摆这一项");
-    assert_eq!(persist_item.label, "进入分析引擎…（2 行）");
-    assert!(matches!(persist_item.action, ContextAction::EnterEngine));
+    assert_eq!(engine_item.label, "进入分析引擎…（2 行）");
+    assert!(matches!(engine_item.action, ContextAction::EnterEngine));
 
-    // 列头 / 清单菜单只做列级动作：整表入口不出现在这两处
     let head = column_menu_items(&t);
-    assert!(!head.iter().any(|i| i.label.contains("分析这份结果集")));
     assert!(!head.iter().any(|i| i.label.contains("进入分析引擎")));
     let browser = column_browser_menu_items(&t);
-    assert!(!browser.iter().any(|i| i.label.contains("分析这份结果集")));
     assert!(!browser.iter().any(|i| i.label.contains("进入分析引擎")));
 }
 
@@ -2572,7 +2535,6 @@ fn column_menu_shows_conditional_items() {
         freeze_prefix_allowed: true,
         hidden_columns: 2,
         insight: true,
-        analyze: false,
         enter_engine: false,
         table: Some("t_user".to_string()),
         column_filter_active: false,
@@ -2704,7 +2666,6 @@ fn column_menu_lists_distinct_values_and_clear_only_when_active() {
         freeze_prefix_allowed: true,
         hidden_columns: 0,
         insight: false,
-        analyze: false,
         enter_engine: false,
         table: None,
         column_filter_active: false,

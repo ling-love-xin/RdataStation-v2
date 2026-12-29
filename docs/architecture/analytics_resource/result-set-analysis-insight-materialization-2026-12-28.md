@@ -1,8 +1,8 @@
 # 结果集候选值与分析/洞察物化任务流（2026-12-28）
 
-> 状态：**产品口径已确认，待按当前代码重新核对后实施**。本文从 `docs/architecture/editor/result-set-discussion-minutes-2026-12-27.md` §14 摘出，便于单独跟踪。
+> 状态：**分析主链路已完成第一版后台化，更早的“当前已加载行 → 自定义分析 SQL → 本地二次分析结果页”入口、执行器和不可刷新标记层已删除；洞察源查询可直通探查窗，编辑器会话源已具备进程内阶段 A 过滤基础表复用，源取样/多源取样任务已接入工作台全局任务中心；显式关闭清理、本地完整结果分支统一和其余洞察评估作业接入仍待实施**。本文从 `docs/architecture/editor/result-set-discussion-minutes-2026-12-27.md` §14 摘出，便于单独跟踪。
 >
-> 若本文与早期讨论纪要中的「先获取全部」「先同步物化再弹命名窗」等实现记录冲突，以本文为准；历史纪要保留时间线，不回改。
+> 若本文与早期讨论纪要中的「分析前先获取全部」「分析先同步物化再弹命名窗」「传输预算到点先询问是否继续」「对已加载行运行自定义分析 SQL」等实现记录冲突，以本文为准；历史纪要保留时间线，不回改。#90 移除了未抓完源结果进入洞察探查窗前的同步物化拦截；#91 先闭合编辑器会话源的阶段 A/B 分离与采样参数复用，不代表所有洞察来源、面板关闭即时清理或本地完整结果分支都已统一。2026-12-29 的 `5813e55e` 删除 app 层旧「源库全量分析范围询问 + 传输预算暂停 + `run_source_full_analysis`」路径；`4b2cc418` 删除旧自定义 SQL 分析入口与执行链，`903b53e6` 删除无生产者的 `Placement::Analysis` / `ResultEntry.analysis` / `ResultSyncInput.is_analysis` 标记层。分析命名确认后的续取与写入统一走 `engine_materialize_job()` / `materialize_source_blocking()`。
 >
 > **2026-12-29 补充拍板**：① 第一版全量取数不设行数或传输量上限；② 结果集分析/洞察只面向可安全重跑的 `SELECT` 结果，其他结果不提供这两个入口；③ 洞察明确分成「全量取数落隐藏表」和「按洞察参数决定画像数据量」两步；④ 取数/写入进度第一版放任务中心。
 >
@@ -52,7 +52,7 @@
 
 > 当前代码中持久表按既有设计不写 `analysis_table_sources` 配方记录，因为它已经是项目分析库中的持久实物，对象树可直接从 catalog 读取；临时表位于会话 `rds_tmp`，需要表源登记和配方/依赖信息支持重载。若后续要求持久表也进入分析资源配方、血缘或版本清单，应另开登记模型，不能把它与临时表重载记录静默混为一条。
 >
-> 2026-12-29 复核：`engine_table_dialog.rs::land_persistent()` 当前通过 `write_shared_temp_to_project(..., PromoteMode::Create)` 提升，并执行 `COMMENT ON TABLE analytics."<name>"`；重名时返回“换名或先删旧表”。当前落地动作仍是同步调用，接入后台全量物化后，应把“取数/写入/提升”整体纳入任务，而不是只把前置取数后台化、最后在 UI 线程同步 CTAS。
+> 2026-12-29 实施状态：#87 已把分析链路改为命名确认后提交一次性后台作业；源库续取、spill CTAS、内存写入、临时表 rename/登记和持久表 promote 均在同一任务终态内顺序完成。持久提升仍使用 `write_shared_temp_to_project(..., PromoteMode::Create)`，随后尽力写 `COMMENT ON TABLE`；重名时安全失败，提升失败保留 staging。
 
 ### 2.2 多结果 Tab 与 SQL 身份
 
@@ -107,21 +107,24 @@
    -- Auto / RowCount / Percent / Reservoir 等采样修饰由 ProbeAmount 决定;
    ```
 
-   列画像、表画像、图表和样本明细读取阶段 B 的样本关系；过滤后的总行数等廉价聚合可以直接读阶段 A 基础关系，避免被 Auto 样本行数误解为过滤后总量。
+   列画像、表画像、图表和样本明细读取阶段 B 的样本关系；过滤后的总行数等廉价聚合可以直接读阶段 A 基础关系，避免被 Auto 样本行数误解为过滤后总量。2026-12-29 已先闭合**表级总行数**：源表画像作业和无任务句柄的 `profile_source_table()` 便捷入口均用 `SampleOutcome.sampling.source_rows` 覆盖视图行数；列级分布、空值/唯一值摘要、重复行和图表仍保持阶段 B 样本口径，不把它们表述成全量精确统计。
 
-**2026-12-29 源码核对到的当前实现差异（不是目标已完成）：**
+**2026-12-29 #90 后的实现差异（不是洞察全链路已完成）：**
 
 - `workbench/src/components/result_set_actions.rs::select_sql_for_table()` 会把已物化表包成 `SELECT * FROM "<table>"`，再以 `SampleSource::on_duckdb()` 打开洞察。
 - `insight/src/service/persistence.rs::build_source_scan_sql()` 已实现“先包 WHERE、再做列投影”的扫描 SQL；`plan_engine_sample()` / `engine_sample_select()` 会把 `Auto/Full/RowCount/Percent` 直接拼成采样修饰。
-- DuckDB 来源分支当前直接对扫描子查询计数并 CTAS 出 `tmp_i_*` 样本表，没有单独保留“无采样的完整过滤基础表”。
-- 源库连接分支当前由 `fetch_source_segments()` 把扫描结果累计回进程，再建 `source_scan`，随后采样 CTAS 并 `drop_analysis_temp_table()` 删除扫描表；它仍受 `fetch_budget_mb` 暂停机制约束，且多段结果存在回退 JSON 路径。这与“结果集洞察第一版无传输预算上限、流式落 DuckDB、阶段 A/B 分离”的目标不一致。
-- `app/src/editor_result_actions.rs::materialize_current_for_engine()` 仍在打开分析/洞察弹窗前同步物化当前已抓行，并在 `has_more` 时要求先获取全部；这也是待替换的旧链路。
+- 编辑器文档会话源（`conn_id + session_id`）确认探查参数后，走 `materialize_source_query()` 分段续取写入 `ResultSpill`；成功后通过 `rename_query_spill_to_insight_base()` 零搬运改名为 `tmp_i_*` 洞察基础表，并把全局/实例登记从 Query owner 切到 Insight 口径。随后阶段 B 从该基础表生成样本 CTAS。
+- 阶段 A 指纹只包含同一次洞察打开的 `materialization_key`、连接/会话/schema 身份以及“WHERE + 列投影”后的扫描 SQL；采样量、采样方式和种子不进入指纹。指纹命中且物理基础表仍存在时，只重新生成阶段 B 样本，不回源续取。字段或 WHERE 改变会写入新指纹，并尽力删除同一打开代次的旧基础表。
+- 该复用缓存目前是洞察服务进程内的 `HashMap`，不是持久化目录；DuckDB TTL/容量清理或手动删表后会通过 `information_schema` 存在性检查失效并重建。面板关闭、目标切换和项目关闭尚未接显式 drop 事件，因此不能声称“关闭洞察立即删除基础表”。
+- 单源与多源取样创建的 `TaskHandle` 已通过 `insight::jobs::TaskRegistrar` 回调交给工作台 `TaskCenter`，状态栏任务中心可显示进度并请求取消；洞察面板内原任务绑定和加载文案继续保留。编辑器会话全量续取和旧连接分段取数会在段边界检查取消令牌。#93 已闭合取消后的 UI 提交资格：任务句柄进入 `Cancelled` 终态后，洞察作业不再调用会被终态忽略的 `task.fail()`，而是通过 `InsightView::mark_profile_cancelled()` 退出 Loading、解绑活动任务并显示可重试取消提示；多源作业在来源循环边界停止后续来源，取消竞争前已成功返回的当前来源样本仍写入对应槽位，画像阶段返回的迟到成功或失败不能覆盖取消面板。第一版不做每个来源页签独立的成功/取消状态；正在源库执行的当前数据库段仍需等待驱动或服务端响应，取消令牌不承诺 kill 服务端查询，本地画像计算也不能在 CPU 执行中途被强杀，只能在完成后拒绝提交结果。当前接入的是“取样 + 画像”源任务，不包含无 `TaskHandle` 的本地轻量评估/统计作业。
+- 未接编辑器文档会话直通的洞察旧共享来源仍走 `fetch_source_segments()` 路径和 `fetch_budget_mb` 暂停机制；本次没有把所有洞察来源统一改成无上限 sink，也没有给 DuckDB/本地完整结果分支增加独立持久基础表缓存。普通结果浏览自身的分段/预算保护不属于已删除的 app 分析询问链。
+- `app/src/editor_result_actions.rs::open_enter_engine()` 已改为先打开命名窗，确认后通过 `engine_materialize_job()` 后台续取/复制/写入；`open_result_insight()` 对未抓完的 `Source` 结果传递 `SourceQuery` 种子并打开探查窗，但已完整位于本地的结果仍调用 `materialize_current_for_engine()` 形成 `ReadyTable`。
 
-因此，后续实现不能只改弹窗文案：需要把“过滤投影扫描”“完整基础关系落盘/续取 sink”“采样画像关系”“基础关系生命周期”分成可测试的步骤。
+因此，#91、#92、#93 已依次闭合“编辑器源阶段 A 复用”“取样任务接入全局任务中心”“单源/多源取消后的停止与面板终态”；2026-12-29 另以小步闭合源表画像的阶段 A 表级总行数展示。后续仍需把面板/项目生命周期清理、本地完整结果与导航树来源口径、列级廉价精确聚合和其余评估作业任务化分成可测试的小步。
 
 **2026-12-29 已确认的两项生命周期/回退口径：**
 
-- 阶段 A 的完整过滤基础关系在洞察会话内保留。用户只调整采样方式、采样行数、百分比或重新画像时，从同一基础关系生成新的阶段 B 样本关系，不回源重查；关闭对应洞察目标、清理快照或 TTL 到期时再清理。字段或 WHERE 改变会生成新的阶段 A 代次，旧代次按取消/替换逻辑清理。
+- 阶段 A 的完整过滤基础关系在同一次洞察打开和同一字段/WHERE 代次内保留。用户只调整采样方式、采样行数、百分比或重新画像时，从同一基础关系生成新的阶段 B 样本关系，不回源重查；字段或 WHERE 改变会生成新的阶段 A 代次，旧代次在新代次成功落表后尽力清理。当前物理清理还依赖洞察 `tmp_i_` TTL/容量机制；关闭对应洞察目标、清理快照或项目时的显式 drop 事件属于后续生命周期切片。
 - 源库 SQL 能安全叠加投影/WHERE 时优先源端执行；无法安全改写或源端执行失败时，第一版回退为按原结果查询完整续取到 DuckDB，再在 DuckDB 内做投影和过滤。主动任务仍可取消，不设产品行数硬上限或传输预算暂停。
 
 1. 点击「洞察」同样只受引擎开关、项目/洞察端口、`SELECT` 只读结果和是否存在结果网格等能力条件限制；不先要求「获取全部」。
@@ -136,7 +139,7 @@
 5. 洞察底层可以复用与分析一致的源库续取、批次写入、取消和错误处理能力；二者的主要差异在确认步骤和产物归属：
    - **分析**：用户显式命名并选择 `rds_tmp` 临时表或项目分析库持久表；临时表按普通表源登记。
    - **洞察**：写入服务洞察流程的隐藏 `rds_tmp` staging/取样关系，不登记为普通 `analysis_table_sources` 用户表源，也不在普通数据对象树中作为用户表展示；其生命周期、采样身份和清理责任归洞察模块。
-6. 如果用户之后在洞察界面主动选择「保存为分析表/提升到项目分析库」，再进入分析命名、注释、临时/持久选择和登记/提升流程；洞察取数本身不自动创建普通用户表源。
+6. 【2026-12-29 决定：暂不实现】未来如果在洞察界面主动提供「保存为分析表/提升到项目分析库」，默认保存阶段 A 的字段投影 + WHERE 后完整过滤基础关系，而不是阶段 B 样本关系；若要保存样本，应另设明确的“保存样本表”动作。该入口需再进入分析命名、注释、临时/持久选择和登记/提升流程；洞察取数本身不自动创建普通用户表源。
 7. 右栏列洞察、表洞察跳转独立洞察窗口的产品方向不变；本文只闭合结果集工具栏「洞察」按钮到洞察取数任务的主链路。
 
 ---
@@ -145,11 +148,9 @@
 
 仓内已有可复用的任务状态原语，不应再发明一套进度状态机：
 
-- `crates/shared/src/task.rs` 提供 `TaskHandle`、`TaskState`（`Queued/Running/AwaitingInput/Done/Cancelled/Failed`）、`TaskProgress`、`CancelToken`、`ContinueDecision` 和一次性答案消费。
-- `crates/engine/src/analysis/source_fetch.rs` 的 `fetch_source_segments()` 已支持：
-  - 传入 `session_id`，结果集分析可绑定当前编辑器会话；
-  - 分段续取、预算参数、`AwaitingInput` 暂停问答、取消检查和截断标记。
-- 但该函数当前通过 `QueryResult::absorb()` 累计并返回完整 `QueryResult`，且默认带预算/行数保护。**第一版无产品上限的全量分析不能直接把它当成流式落表实现**；实施时应增加批次 sink/流式写入变体，或在每段返回后立即写入目标表并丢弃累计载荷，避免「为了灌 DuckDB 先在 Rust/Arrow 内存攒一份全量结果」。普通浏览路径的预算保护保持不变。
+- `crates/shared/src/task.rs` 仍提供通用 `TaskHandle`、`TaskState`（含 `AwaitingInput`）、`TaskProgress`、`CancelToken`、`ContinueDecision` 和一次性答案消费；这些是共享状态原语，不代表分析主流程仍使用预算暂停问答。
+- `crates/engine/src/analysis/source_fetch.rs` 的 `fetch_source_segments()` 仍支持 `session_id`、分段续取、预算参数、`AwaitingInput` 暂停问答、取消检查和截断标记；当前主要服务未改为编辑器会话 sink 的洞察旧共享来源。
+- #86/#87 的编辑器结果分析主路径已改为批次 sink：`materialize_source_blocking()` / `materialize_source_query()` 逐段读取并写入 DuckDB，不在 Rust/Arrow 侧累计完整 `QueryResult`，也不接产品传输预算暂停。普通结果浏览路径的预算保护保持不变。
 - DuckDB 写入侧优先复用以下模块中已有的 Arrow Appender、CTAS、rename、promote 能力；发现重复实现时先收敛，不新增第二套临时表管理器：
   - `crates/engine/src/analysis/result_set.rs`
   - `crates/engine/src/services/duckdb_service.rs`
@@ -169,12 +170,12 @@
 
 ## 5. 建议实施切片
 
-> **2026-12-29 开工核对后的顺序修正：** 不能把“删除 `has_more` 拦截”作为独立第一刀后直接把 `entry.sql` 塞给现有 `EngineTableSeed::Select`。当前 `engine_table_dialog.rs::land_select()` 在本地分析 DuckDB 实例执行 SQL，不持有源库连接/编辑器会话；`editor_result_analysis.rs::run_source_full_inner()` 也仍是 `fetch_source_segments()` 累计 `QueryResult` → `bridge_result()` 一次性灌表，且 `source_fetch.rs` 保留 `FetchAllBudget::DEFAULT.rows` 硬上限。因此实际顺序应为：
+> **2026-12-29 开工核对后的顺序修正：** 不能把“删除 `has_more` 拦截”作为独立第一刀后直接把 `entry.sql` 塞给现有 `EngineTableSeed::Select`。当前 `engine_table_dialog.rs::land_select()` 在本地分析 DuckDB 实例执行 SQL，不持有源库连接/编辑器会话；旧 app 层 `run_source_full_inner()` 累计 `QueryResult` → `bridge_result()` 一次性灌表的实现已在 `5813e55e` 删除，`source_fetch.rs` 的预算能力仅保留给尚未迁移的旧洞察共享来源。因此实际顺序应为：
 >
-> 1. 先补“分段读取 → 批次写入 DuckDB staging”的无产品上限 sink 内核，并保留取消/错误/清理边界；
-> 2. 分析命名弹窗确认后提交该内核任务，成功后再接 rename/注释/登记或持久 promote；此时才移除打开弹窗前的同步物化与 `has_more` 拦截；
-> 3. 洞察在同一写入内核上增加字段/WHERE 包装、阶段 A 基础表和阶段 B 采样表；
-> 4. 状态栏任务注册表可与内核并行，但第一版只需消费 `TaskHandle`；
+> 1. 【已完成 #86】先补“分段读取 → 批次写入 DuckDB staging”的无产品上限 sink 内核，并保留取消/错误/清理边界；
+> 2. 【已完成 #85/#87】状态栏最小任务中心已落地；分析命名弹窗确认后提交后台作业，成功后再接 rename/注释/登记或持久 promote，分析入口不再提前同步物化或被 `has_more` 拦截；
+> 3. 【进行中 #88】#90 已让编辑器源查询在洞察确认后复用分段 sink；#91 第一刀已为编辑器会话源增加进程内阶段 A 基础表/物化代次与采样复用，#92 已把单源/多源取样任务接入全局任务中心，#93 已闭合取消后的停止边界、迟到结果隔离和可重试面板状态；源表画像总行数已改读阶段 A；剩余显式生命周期清理、其他来源统一、列级廉价精确聚合和其余评估作业任务化另切小项；洞察确认前不得先全量落未过滤表；
+> 4. 【已完成第一版 #85/#87/#92】状态栏任务注册表消费 `TaskHandle`；分析命名确认后的物化/提升作业与洞察取样作业均已注册，后续只需在新增长任务时复用同一注册口；
 > 5. 入口门禁复用 `ResultEntry::is_read_only()`（底层为 `SqlStatementType::Select` 分类）、`has_grid()` 和失败状态；需要回源续取时再要求连接/会话，已有本地 spill/staging 时不强制源连接。
 
 1. **动作与弹窗顺序切片**
@@ -192,15 +193,20 @@
    - 覆盖取消、源库失败、本地写入失败、重名、无项目写连接、登记失败和持久化提升失败。
 
 4. **洞察两阶段切片**
-   - 阶段 A 应用字段投影和 WHERE，接到同一执行内核或明确的共享 sink，将过滤后的完整基础关系写入隐藏表；阶段 B 再把该关系作为洞察来源交给现有 `ProbeAmount`/采样逻辑。
-   - 保持隐藏来源不写普通表源登记；验证洞察完成后数据对象树不出现普通用户表节点，且洞察面板能拿到 staging 表。
+   - 【#90/#91 第一刀已完成】编辑器会话源的阶段 A 应用字段投影和 WHERE，经同一续取内核写入 `ResultSpill` 后改名为 `tmp_i_*` 隐藏基础表；阶段 B 再把该关系交给现有 `ProbeAmount`/采样逻辑。采样参数变化复用阶段 A，字段/WHERE 变化生成新代次。
+   - 保持隐藏来源不写普通 `analysis_table_sources` 登记。#63 已补数据对象纯模型回归：即使 `tmp_i_*` 物理表存在于 `memory.rds_tmp`，只要没有 `analysis_table_sources` 行，就不生成表段节点；当前 `analysis_table_sources::upsert()` 的生产调用只在分析命名/提升弹窗完成临时表落表后发生。洞察主链路不打开“表名 + 注释 + 临时/持久去向”命名窗；洞察页现有“保存”是画像快照/历史归档，不是命名物理分析表提升。#95 已记录显式“保存为分析表”入口；2026-12-29 用户决定暂缓，不纳入本轮收官。未来启动时默认提升阶段 A 完整过滤基础关系，阶段 B 样本只能通过独立的“保存样本表”动作保存。
+   - 【#93 已完成第一版取消闭合】任务中心取消后，单源/多源取样均退出 Loading 并显示可重试提示；多源不再启动后续来源，已完成的当前来源样本保留在对应槽位，取消后的画像结果不得覆盖面板。该取消是协作式段边界取消，不承诺立即终止正在执行的服务端查询或本地同步计算。
+   - 【2026-12-29 已完成第一小步】源表画像的表级总行数改读阶段 A `source_rows`；列统计仍为阶段 B 样本口径，列级精确计数/空值等聚合若要全量化需另开查询，不能直接覆盖样本统计。
+   - 待补：面板关闭或项目关闭的显式基础表释放、本地 `ReadyTable` 与导航树来源是否采用同一缓存模型、其余廉价聚合的口径与查询、多源逐页独立成功/失败/取消状态。洞察内显式“保存为分析表”（#95）经确认暂缓，不纳入当前收官。
 
 5. **候选值缓存小切片**
    - 在当前内存/spill 数据载体上增加最小按列缓存与追加/替换失效；不引入版本迁移。
    - 补「同一数据重复打开不重复扫描」「追加/重查后失效」「纯列宽列序变化不失效」测试。
 
 6. **文档与注释清理**
-   - 实现落地后同步修正 `editor_result_actions.rs`、`ports.rs`、`result-panel.md` 中「先获取全部再进入引擎」「分析同步物化」「传输预算暂停是分析主路径」等过期描述。
+   - 【2026-12-29 已完成】删除 `editor_result_actions.rs`、`editor_result_analysis.rs`、`editor_result_view.rs` 中旧源库全量分析询问、传输预算暂停弹窗和不可达状态；本文同步标明 #86/#87 批次 sink 与任务中心才是分析主路径。
+   - 【2026-12-29 已完成】删除结果网格和页签中的“只用当前已抓行运行自定义分析 SQL”链路，包括 `ResultRequest::Analysis/AnalysisCustom`、旧 `run_analysis()`、`analysis_task`、菜单/弹窗/测试，以及随后无生产者的 `Placement::Analysis`、`ResultEntry.analysis`、`ResultSyncInput.is_analysis` 和刷新/计数/续取禁用分支。
+   - 当前用户指南已改为“命名确认后后台落表 + 洞察两阶段取数”的口径；历史 CHANGELOG、release notes、进度和时间线交接文档保留当时记录，不回改。
 
 ---
 
@@ -213,3 +219,40 @@
 - 工作台级任务注册表的归属（`Shared` 或独立 service）、任务句柄跨编辑器宿主提交后的生命周期，以及状态栏 Popover 复用 gpui-kit `Popover` 的具体 API。
 - `analysis_table_sources` 对 `kind=Result`、`sql_text`、`requires_json` 的重载语义；已确认默认保存产生当前结果 Tab 的实际查询，首次原始 SQL 作为血缘字段或来源信息保留，具体存储位置以现有 schema 最小扩展为准。
 - 项目分析库写连接、对象树刷新和临时表 rename/promote 的跨连接可见性与失败回滚边界；后台提升期间重名、注释失败、对象树刷新失败的终态提示。
+
+---
+
+## 7. 2026-12-29 删除与验证记录
+
+- `5813e55e refactor(analysis): 删除旧源库全量分析询问链路`：删除 app 层源库全量分析询问、传输预算暂停弹窗和对应一次性请求/桥接代码；通用分段取数内核仍保留给旧洞察共享来源与普通浏览。
+- `67d6d55c test(app): 补齐结果宿主测试全局设置`：`editor_exec_pump` 与 `editor_result_view` 的窗口宿主测试在构造前补齐 `Settings` 全局，修复测试夹具缺失导致的 panic；未改生产行为。
+- `aecef242 docs(analytics): 回写旧分析询问链删除状态`：同步本文当前状态、任务复用边界和清理清单。
+- `4b2cc418 refactor(analysis): 删除旧自定义 SQL 分析入口`：删除旧菜单、请求枚举、弹窗、执行器、任务槽和对应测试；保留命名落表、源库续取、洞察取样与任务中心链路。
+- `903b53e6 refactor(analysis): 删除旧分析结果标记层`：删除无生产构造方的 `Placement::Analysis`、`ResultEntry.analysis`、`ResultSyncInput.is_analysis` 及刷新/计数/续取/全量重抓旧禁用分支。
+- 已通过的定向验证：
+  - `cargo test -p rds-app --lib`：147 passed / 0 failed。
+  - `cargo test -p rds-app --test editor_result --test editor_result_exec`：6 + 34 passed / 0 failed。
+  - `cargo test -p rds-app --test editor_exec_pump --test editor_result_view`：11 + 32 passed / 0 failed。
+  - `cargo test -p rds-insight`：lib 280、`column_profile_e2e` 14、`federated_sample` 2、`ui_contract` 7，均通过。
+  - `rds-workbench` lib：361 passed / 0 failed。
+  - `cargo test -p rds-engine source_materialize`：退出码 0。
+- `4b2cc418` / `903b53e6` 删除后复跑：
+  - `cargo check -p rds-result-panel -p rds-app --all-targets`：通过。
+  - `cargo test -p rds-result-panel`：lib 599 passed、`scroll_bench` 1 passed、doctest 0 passed / 1 ignored。
+  - `cargo test -p rds-app --lib`：141 passed / 0 failed。
+  - `cargo test -p rds-app --test editor_result --test editor_result_exec --test editor_exec_pump --test editor_result_view`：6 + 30 + 11 + 30 passed / 0 failed。
+- 已知无关失败：`rds-workbench --test connection_render_matrix` 中 `outline_section_collapses_from_its_whole_title_row` 仍因 gpui-kit Dialog 内元素定位/已完成帧断言失败；失败栈位于连接配置弹窗，不经过结果分析物化代码。该问题应单独修复，不能算作本次删除引入的回归。
+- 旧“当前已抓行 → 自定义分析 SQL → 本地桥接表结果页”链路及其结果标记层已按用户明确指令删除。`materialize_current_for_engine()` 仍服务“已完整位于本地的结果进入洞察”的桥接分支；它不是旧自定义 SQL 结果页链路，是否改为洞察确认后的后台任务属于 #88/#61 的本地来源统一切片。
+
+---
+
+## 8. 2026-12-29 本轮收官边界
+
+- `023a0915 fix(insight): 表画像行数使用阶段A总数`：表级总行数读取阶段 A 过滤后的 `source_rows`，列统计仍保留阶段 B 样本口径。
+- `609f5fd9 docs(analytics): 回写洞察表级行数口径`：同步阶段 A/B 统计边界。
+- `53127b05 test(data-objects): 锁定洞察隐藏表不进表段`：新增纯模型回归，确认未写 `analysis_table_sources` 的 `tmp_i_*` 物理表不会生成数据对象“表”段节点。
+- `5e04049b docs(analytics): 记录洞察表隐藏核查结论`：记录普通洞察不打开分析命名窗、洞察快照保存不等于命名物理表提升。
+- `#95`“洞察结果显式保存为分析表”经用户确认暂缓，不纳入本轮实现；若未来启动，默认保存阶段 A 完整过滤基础关系，而不是阶段 B 样本关系。
+- 本轮可收官的是“分析命名确认后后台物化、洞察两阶段取数主链路第一版、全局任务中心接入、旧自定义分析链删除、洞察隐藏表对象树边界和表级行数口径”。这不等于 `#88` 的全部后续增强、`#61` 的真实外部源续取集成或 `#62` 的失败 SQL 结构化回执已经完成；这些事项仍保留为后续任务。
+- 最新定向验证：`rds-insight` lib 282 passed；数据对象模块 38 passed；`cargo check -p rds-workbench --all-targets` 通过。workbench 编译曾在默认并行度下出现 rustc 内存分配失败，使用 `CARGO_BUILD_JOBS=1` 后通过，属于本机资源约束而非测试断言失败。
+- 尚未进行真实 MySQL/PostgreSQL/SQLite/DuckDB 源连接续取验证、真实独立窗口预览，也未确认隔离分支合回目标、push 或创建 PR。

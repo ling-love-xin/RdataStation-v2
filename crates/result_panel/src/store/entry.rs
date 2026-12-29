@@ -334,18 +334,12 @@ pub struct ResultEntry {
     pub fetch: FetchFacts,
     /// 【B10】结果集标签的自定义标题（`None` = 界面按序号给“结果 N”）
     ///
-    /// 用在“这份结果横竖不是普通查询输出”的场合（执行计划 / **分析**）——
+    /// 用在“这份结果横竖不是普通查询输出”的场合（如执行计划）——
     /// 用户看到标签就知道自己在看什么，而不用去悬停摘要里找。
     pub title: Option<String>,
-    /// 【B15】这份结果是**本地 DuckDB 分析**的产物
+    /// 【B15】血缘摘要：这份数据是**怎么来的**（原查询 / 下发筛选 / 排序下发 / 取下一段）
     ///
-    /// 为什么要有这个标记：分析结果基于**当时那份已抓到的行**，重跑它的 SQL 没有意义
-    /// （临时表早就不在了）——界面据此**不摆「⟳ 刷新」**，而不是摆一个点了就错的按钮。
-    pub analysis: bool,
-    /// 【B15】血缘摘要：这份数据是**怎么来的**（原查询 / 下发筛选 / 排序下发 / 取下一段 / 本地分析）
-    ///
-    /// 原型 §2.4 要求结果集携带来源摘要：进到第三份结果后，用户得能看出哪份是重查、
-    /// 哪份是本地分析（只靠标签序号是看不出来的）。界面在有自定义标题时用标题（执行计划 / 分析）。
+    /// 原型 §2.4 要求结果集携带来源摘要：进到第三份结果后，用户得能看出每份结果的来源。
     pub lineage: Option<String>,
     /// 【A2】这份结果的「形成方式」原料：刷新（⟳）时按它重查，**保持形态**
     ///
@@ -471,7 +465,6 @@ impl ResultEntry {
             // 【B3】构造时如实未知：真值由回执路径 `with_fetch` 补（不得拿声明值冒充）
             fetch: FetchFacts::default(),
             title: None,
-            analysis: false,
             lineage: None,
             // 【T2a-2】主键探测在回执路径回填（`host` 的 `probe_primary_key`）：构造时如实未知
             key_columns: None,
@@ -608,12 +601,6 @@ impl ResultEntry {
         self
     }
 
-    /// 【B15】标记为分析结果（本地 DuckDB 产物；界面据此不摆“刷新”）
-    pub fn with_analysis(mut self, analysis: bool) -> Self {
-        self.analysis = analysis;
-        self
-    }
-
     /// 【B15】贴血缘摘要（“原查询” / “下发筛选” / …；工具栏的来源段读它）
     pub fn with_lineage(mut self, lineage: impl Into<String>) -> Self {
         self.lineage = Some(lineage.into());
@@ -649,7 +636,6 @@ impl ResultEntry {
             // 【B3】失败回执没有取数事实可言（`Unknown` 是如实值）
             fetch: FetchFacts::default(),
             title: None,
-            analysis: false,
             lineage: None,
             key_columns: None,
             columns: Vec::new(),

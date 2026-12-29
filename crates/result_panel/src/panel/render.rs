@@ -886,7 +886,7 @@ impl ResultPanel {
         // 集合对比入口位于筛选条引擎按钮组；旧双栏对比模式已移除。
         //
         // 【复制】已退出工具栏，改由 ctrl-c（DBeaver 同键位）。
-        let refresh = (self.result_sql.is_some() && !self.result_is_analysis).then(|| {
+        let refresh = self.result_sql.is_some().then(|| {
             let refresh_queue = self.queue.clone();
             let menu_queue = self.queue.clone();
             let auto_enabled = self.auto_refresh_enabled;
@@ -1288,19 +1288,15 @@ impl ResultPanel {
                 .into_any_element()
         });
 
-        // 【T1 工具栏收口 2026-11-24】预置聚合下拉已退出工具栏：统一入口是结果集标签页
-        // 右键「分析这份结果集…」（进 08 对话框，§13.2）；预置聚合项的去留见 Q19。
-
         // 【计算行数】状态行中段那颗钮（DBeaver `rowCountLabel:2155-2180`：
         // `ActiveStatusMessage` + `UIIcon.COMPILE`，`isActionEnabled = hasData()`
         // ——没有网格就置灰）。算回来的数字**就地**顶掉「计算行数」四个字，
         // 再点一次重算（DBeaver 点已算过的标签也是重算）。
-        // 本地分析结果另置灰：它跑在桥接过来的那份行上，临时表早就不在了（见 `count_rows_available`）。
         let count_rows = {
             let queue = self.queue.clone();
-            let enabled = count_rows_available(self.status.is_some(), self.result_is_analysis);
+            let enabled = count_rows_available(self.status.is_some());
             let note = self.row_count_note.clone();
-            let tooltip = count_rows_tooltip(self.result_is_analysis, note.is_some());
+            let tooltip = count_rows_tooltip(note.is_some());
             let button = Button::new("editor-result-count-rows")
                 .ghost()
                 .small()

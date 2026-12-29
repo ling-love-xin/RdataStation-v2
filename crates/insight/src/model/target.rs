@@ -22,6 +22,19 @@ pub struct SampleSource {
     pub sql: String,
     /// 人类可读的来源描述（面板副标题 / 快照来源）：如「analytics.orders」
     pub label: String,
+    /// 编辑器文档会话 id；仅结果集等编辑器内来源使用。
+    ///
+    /// `Some` 时列内省和续取都必须复用该会话，保证与产生当前结果页的连接、
+    /// 事务状态和 search path 一致；导航树等独立入口仍为 `None`。
+    pub session_id: Option<String>,
+    /// 文档绑定的 schema；会话连接重建或 search path 漂移时在每段执行前重新应用。
+    pub schema: Option<String>,
+    /// 一次结果集洞察打开的物化代次；仅编辑器会话源使用。
+    ///
+    /// 它不是数据库执行 ID，也不跨“重新点击洞察”复用：只用于把同一次打开后、
+    /// 字段/WHERE 未变而采样参数变化的基础关系识别为同一代。用户重跑结果后再次打开
+    /// 洞察会得到新代次，避免按 SQL 文本误复用已经替换的数据。
+    pub materialization_key: Option<String>,
 }
 
 impl SampleSource {
@@ -35,7 +48,25 @@ impl SampleSource {
             conn_id: Some(conn_id.into()),
             sql: sql.into(),
             label: label.into(),
+            session_id: None,
+            schema: None,
+            materialization_key: None,
         }
+    }
+
+    /// 绑定编辑器文档会话与 schema（结果集洞察入口使用）。
+    pub fn with_editor_session(
+        mut self,
+        session_id: impl Into<String>,
+        schema: Option<String>,
+    ) -> Self {
+        self.session_id = Some(session_id.into());
+        self.schema = schema;
+        // 本地 DuckDB 来源不经过源库续取 sink，因此也没有这套跨采样复用代次。
+        if self.conn_id.is_some() {
+            self.materialization_key = Some(next_materialization_key());
+        }
+        self
     }
 
     /// **DuckDB 内存库**上的取样：文件（CSV / Parquet / Excel）与已 `ATTACH` 的库表。
@@ -44,6 +75,9 @@ impl SampleSource {
             conn_id: None,
             sql: sql.into(),
             label: label.into(),
+            session_id: None,
+            schema: None,
+            materialization_key: None,
         }
     }
 
@@ -79,6 +113,34 @@ impl SampleSource {
     pub fn conn_id(&self) -> Option<&str> {
         self.conn_id.as_deref()
     }
+
+    /// 编辑器文档会话 id；`None` = 独立源入口，使用共享连接。
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    /// 文档 schema / search path；仅编辑器会话来源可能携带。
+    pub fn schema(&self) -> Option<&str> {
+        self.schema.as_deref()
+    }
+
+    /// 同一次洞察打开的物化代次；仅编辑器会话来源存在。
+    pub fn materialization_key(&self) -> Option<&str> {
+        self.materialization_key.as_deref()
+    }
+
+    /// 是否走结果集主动全量物化 sink，而不是旧的预算暂停 / 内存累计扫描。
+    pub fn uses_full_materialize_sink(&self) -> bool {
+        self.conn_id.is_some() && self.session_id.is_some()
+    }
+}
+
+static NEXT_MATERIALIZATION_SEQ: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+fn next_materialization_key() -> String {
+    let seq = NEXT_MATERIALIZATION_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("editor-{}-{seq}", std::process::id())
 }
 
 /// 一次洞察分析要看的**一组来源**（联邦 / 多源取样的落点）。
@@ -340,5 +402,37 @@ impl InsightTarget {
             | InsightTarget::SourceTables { table_name, .. } => table_name.clone(),
             _ => self.temp_table().to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SampleSource;
+
+    #[test]
+    fn editor_session_only_enables_full_materialize_route() {
+        let shared_source = SampleSource::new("conn", "SELECT 1", "nav");
+        assert_eq!(shared_source.session_id(), None);
+        assert!(!shared_source.uses_full_materialize_sink());
+
+        let editor_source = SampleSource::new("conn", "SELECT 1", "result")
+            .with_editor_session("doc-1", Some("analytics".to_string()));
+        assert_eq!(editor_source.session_id(), Some("doc-1"));
+        assert_eq!(editor_source.schema(), Some("analytics"));
+        assert!(editor_source.uses_full_materialize_sink());
+        assert!(editor_source.materialization_key().is_some());
+
+        let reopened = SampleSource::new("conn", "SELECT 1", "result")
+            .with_editor_session("doc-1", Some("analytics".to_string()));
+        assert_ne!(
+            editor_source.materialization_key(),
+            reopened.materialization_key(),
+            "重新打开洞察必须使用新物化代次，不能只按 SQL 文本复用"
+        );
+
+        let local_source = SampleSource::on_duckdb("SELECT 1", "local")
+            .with_editor_session("doc-1", None);
+        assert!(!local_source.uses_full_materialize_sink());
+        assert_eq!(local_source.materialization_key(), None);
     }
 }

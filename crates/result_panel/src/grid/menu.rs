@@ -169,12 +169,8 @@ pub enum ContextAction {
     SortDown { column: String, descending: bool },
     /// 【M8】洞察这一列（列名；宿主据此取样 → 列画像）
     InsightColumn { column: String },
-    /// 【结果集二次分析】整份结果集进洞察（右侧面板）：宿主先物化成一张本地结果集表再取样。
-    /// 与 `InsightColumn` 的区别是**范围**：那个只看一列，这个看整张表。
-    AnalyzeResultSet,
     /// 【进入分析引擎】把整份结果送进分析引擎：宿主开窗收「表名 + 注释」，
     /// 再由用户选临时表（`rds_tmp`）还是持久表（`analytics.main`）。
-    /// 与 `AnalyzeResultSet` 的区别是**去向**：那个是洞察取样，这个是让结果能被写 SQL 复用。
     EnterEngine,
     /// 【筛选】此列按给定值生成列条件；由宿主折成 SQL 条件并重查源库。
     FilterColumnValue { column: usize, value: String },
@@ -310,11 +306,6 @@ pub struct ContextTarget {
     pub hidden_columns: usize,
     /// 【M8】这份结果能不能洞察（宿主接了端口 + 这份结果可取样）
     pub insight: bool,
-    /// 【结果集二次分析】这份结果能不能整表进洞察（宿主接了钩子 + 有行）
-    ///
-    /// 与 `insight` 分开：`insight` 是「能取一列的样本」（还要求绑定连接），
-    /// 这个是「能把整份结果物化成临时表再分析」——不绑定连接的本地结果同样可以。
-    pub analyze: bool,
     /// 【进入分析引擎】这份结果能不能送进分析引擎（宿主装了入口 + 有行）
     pub enter_engine: bool,
     /// 【A9】这份结果的来源表名（面板从结果 SQL 猜好传来；`None` = 猜不到
@@ -647,16 +638,7 @@ pub fn context_menu_items(target: &ContextTarget) -> Vec<ContextMenuItem> {
             disabled: false,
         });
     }
-    // 【结果集二次分析】整表入口：与「洞察此列」同组（都是进洞察），范围是整份结果
-    if target.analyze {
-        items.push(ContextMenuItem {
-            label: format!("分析这份结果集…（{} 行）", target.rows),
-            action: ContextAction::AnalyzeResultSet,
-            separator_before: !target.insight,
-            disabled: false,
-        });
-    }
-    // 【进入分析引擎】同一份结果的第二个去向：结果 → 能被 SQL 复用的表。
+    // 【进入分析引擎】结果 → 能被 SQL 复用的表。
     // 文案就是窗口名（用户口径：叫「进入分析引擎」，不叫落表 / 不叫升级资产）。
     if target.enter_engine {
         items.push(ContextMenuItem {
@@ -1258,8 +1240,6 @@ pub(crate) fn context_menu(
         freeze_prefix_allowed: delegate.can_freeze_through(column),
         hidden_columns: delegate.hidden.len(),
         insight: insight_available,
-        // 【结果集二次分析】整表入口独立判定（钩子在 + 有行；不要求绑定连接）
-        analyze: delegate.analyze_result_set_available(),
         // 【进入分析引擎】独立判定（宿主装了入口 + 有行；不要求绑定连接）
         enter_engine: delegate.enter_engine_available(),
         // 【A9】表名给菜单（猜不到 = None → 不摆 INSERT 项）
@@ -1450,19 +1430,9 @@ pub(crate) fn context_menu(
                     }),
                 );
             }
-            ContextAction::AnalyzeResultSet => {
-                // 同「洞察此列」：没接钩子（宿主没接二次分析出口）就不摆这一项
-                if let Some(hook) = delegate.on_analyze_result_set.clone() {
-                    menu = shade(
-                        menu,
-                        item.disabled,
-                        PopupMenuItem::new(item.label).on_click(move |_, _window, app| hook(app)),
-                    );
-                }
-            }
             ContextAction::EnterEngine => {
                 // 开窗要 `&mut Window`（菜单点击只拿得到 `&mut App`）：入队，宿主在
-                // `render` 的排空里带着窗口处理——与分析那几项同一条路。
+                // `render` 的排空里带着窗口处理。
                 if let Some(queue) = delegate.action_queue.clone() {
                     menu = shade(
                         menu,

@@ -3,6 +3,8 @@
 //! 自 `panels.rs` 纯位移迁出（无语义改动）。Mock 与洞察的视图与状态分别由
 //! `mock` / `insight` crate 自持，本面板只负责构造期创建实体、注入宿主桥与登记句柄。
 
+use std::rc::Rc;
+
 use gpui_kit::EventEmitter;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::ActiveTheme;
@@ -78,13 +80,24 @@ impl RightSidebarPanel {
         // 后台跑完回填。宿主只提供「项目根在哪」——`Shared` 不可跨线程，
         // 闭包在**提交时**才解析，结果以所有权数据交给任务。
         let root_shared = shared.clone();
-        let _insight_sub = insight::jobs::attach(&insight_panel, cx, move || {
-            root_shared
-                .project
-                .borrow()
-                .as_ref()
-                .map(|session| session.root.clone())
-        });
+        let task_shared = shared.clone();
+        let insight_task_registrar: insight::jobs::TaskRegistrar =
+            Rc::new(move |title, task, cx| {
+                task_shared.task_center.register(title.to_string(), task);
+                task_shared.notify_host(cx);
+            });
+        let _insight_sub = insight::jobs::attach_with_task_registrar(
+            &insight_panel,
+            cx,
+            move || {
+                root_shared
+                    .project
+                    .borrow()
+                    .as_ref()
+                    .map(|session| session.root.clone())
+            },
+            Some(insight_task_registrar),
+        );
         // 动作类事件（下钻 / Schema 导出）要窗口（系统保存对话框）与工作台状态：
         // 落在宿主侧（`components::insight_actions`）——与上面的取数订阅各收各的事件。
         let _insight_actions_sub =

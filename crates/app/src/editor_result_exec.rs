@@ -202,12 +202,6 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
             let Some(entry) = entry.filter(|item| item.has_grid()) else {
                 return Plan::Refused("这份结果没有可重跑的 SQL".to_string());
             };
-            if entry.analysis {
-                // 分析结果是当时那份已抓行算出来的，它的 SQL 跑不回原表
-                return Plan::Refused(
-                    "分析结果是当时那份已抓行算出来的，没有可重跑的源查询".to_string(),
-                );
-            }
             Plan::Run(SqlRun {
                 sql: entry.sql.clone(),
                 placement: Placement::Replace,
@@ -230,11 +224,6 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
             let Some(entry) = entry.filter(|item| item.has_grid()) else {
                 return Plan::Refused("这份结果没有可计数的查询".to_string());
             };
-            if entry.analysis {
-                return Plan::Refused(
-                    "分析结果是当时那份已抓行算出来的，它的 SQL 数不到源表总行数".to_string(),
-                );
-            }
             match rewrite_as_count(&entry.sql) {
                 Ok(rewritten) => Plan::Run(SqlRun {
                     sql: rewritten.sql,
@@ -588,15 +577,6 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
             }),
             None => Plan::Refused("这条历史已经不在状态里了".to_string()),
         },
-        // ---------- 分析：**不**由执行通道承担（刀 10）----------
-        //
-        // 宿主已在 `dispatch_requests` 里就地拦下 `AnalysisCustom` / `Analysis`
-        // （进程内 DuckDB 的桥接表执行，见 `editor_result_analysis`）。走到这里说明有
-        // 人绕过了宿主——如实拒绝，比拿源库连接去跑一条引用本地结果集表的语句（源库
-        // 上必然「表不存在」）安全。
-        ResultRequest::Analysis { .. } => Plan::Refused(
-            "分析走本地 DuckDB 桥接（见 editor_result_analysis），不经执行通道".to_string(),
-        ),
         // ---------- 引用行：另起一份结果 ----------
         ResultRequest::OpenReferenceRows { sql } => {
             if sql.trim().is_empty() {
@@ -623,11 +603,6 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
             let Some(entry) = entry.filter(|item| item.has_grid()) else {
                 return Plan::Refused("这份结果没有可续取的网格".to_string());
             };
-            if entry.analysis {
-                return Plan::Refused(
-                    "分析结果是当时那份已抓行算出来的，续取拿不回它的源数据".to_string(),
-                );
-            }
             if !entry.can_fetch_more() {
                 return Plan::Refused("已经取完了：这份结果没有更多行".to_string());
             }
@@ -662,11 +637,6 @@ pub fn plan(request: &ResultRequest, entry: Option<&ResultEntry>, facts: &PanelF
             let Some(entry) = entry.filter(|item| item.has_grid()) else {
                 return Plan::Refused("这份结果没有可重抓的网格".to_string());
             };
-            if entry.analysis {
-                return Plan::Refused(
-                    "分析结果是当时那份已抓行算出来的，重抓全部取不回它的源数据".to_string(),
-                );
-            }
             Plan::Run(SqlRun {
                 sql: entry.sql.clone(),
                 placement: Placement::Replace,

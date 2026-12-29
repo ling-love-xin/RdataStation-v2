@@ -1,7 +1,12 @@
-use crate::insight_engine;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::{Mutex, OnceLock};
+
 use crate::model::types::ColumnInsightFull;
 use crate::model::{ColumnProfileView, SampleSource, TableProfileView};
 use crate::store::{InsightMetaStore, InsightStorage};
+use crate::insight_engine;
 use shared::error::{CommonError, CoreError};
 
 /// 源取样的默认行数上限（`ProbeConfig::sample_default` 的 `RowCount` 基数）。
@@ -81,7 +86,19 @@ pub async fn sample_source_to_analysis_table_awaiting(
             // 源库侧只有投影 + 过滤（A7）：采样参数一个都不下推。
             let scan_sql =
                 build_source_scan_sql(source, config.filter.as_deref(), config.column_subset());
-            sample_from_connection(conn_id, &scan_sql, &source.label, config, task).await
+            if source.uses_full_materialize_sink() {
+                sample_from_editor_source(
+                    source,
+                    conn_id,
+                    &scan_sql,
+                    &source.label,
+                    config,
+                    task,
+                )
+                .await
+            } else {
+                sample_from_connection(conn_id, &scan_sql, &source.label, config, task).await
+            }
         }
         None => {
             // 走分析内核的「执行面 + 物化」：今天落 `ProcessDuckDb`（进程内存单例），
@@ -104,8 +121,11 @@ pub async fn sample_source_to_analysis_table_awaiting(
             // Parquet 直接走元数据；换来的是「自动档 / 百分比下限」不必猜大小。
             let rows = count_rows_in_session(&handle, &scan_sql)?;
             let (sql, notice) = engine_sample_select(&scan_sql_wrapped(&scan_sql), config, rows);
-            let table =
-                engine::analysis::materialize::materialize_sample(&handle, "source_sample", &sql)?;
+            let table = engine::analysis::materialize::materialize_sample(
+                &handle,
+                "source_sample",
+                &sql,
+            )?;
             // 文件 / 引擎内的数据本来就在本地，没有「传输截断」这回事（truncated = false）
             let sampling = crate::store::SnapshotSampling {
                 source_rows: Some(rows),
@@ -126,10 +146,7 @@ pub async fn sample_source_to_analysis_table_awaiting(
 
 /// 把扫描 SQL 包成子查询，好让计数与取样都对着同一份「已投影 + 已过滤」的输入。
 fn scan_sql_wrapped(scan_sql: &str) -> String {
-    format!(
-        "({}) AS rds_engine_scan",
-        scan_sql.trim().trim_end_matches(';')
-    )
+    format!("({}) AS rds_engine_scan", scan_sql.trim().trim_end_matches(';'))
 }
 
 /// 数「这条 SELECT 有多少行」（引擎内执行，不是回源库 `COUNT(*)`）。
@@ -176,10 +193,7 @@ pub async fn sample_set_to_analysis_tables(
     // [`sample_federated_sources`]，而不是悄悄退回逐源——用户打开了开关，就不该看到
     // 他不知道的降级。
     let channel = set.channel();
-    if matches!(
-        channel,
-        engine::analysis::channel::AnalysisChannel::Federated { .. }
-    ) {
+    if matches!(channel, engine::analysis::channel::AnalysisChannel::Federated { .. }) {
         return Err(CoreError::common(CommonError::General(format!(
             "联邦档取样要先由宿主提供挂载清单（{} 个来源）：请走 sample_federated_sources；\
              这条逐源入口只适用于源库 / 内存库档",
@@ -277,20 +291,23 @@ pub async fn sample_federated_sources(
     for entry in &entries {
         // 复用单源那套取数口径（限 / 过滤 / 列投影 / 采样都在这里，不另写一份）
         let shape = SampleSource::on_duckdb(entry.sql.clone(), entry.label.clone());
-        let scan_sql =
-            build_source_scan_sql(&shape, config.filter.as_deref(), config.column_subset());
+        let scan_sql = build_source_scan_sql(&shape, config.filter.as_deref(), config.column_subset());
         // 联邦档同样要按真实行数定口径（D6）：这条计数会在**远端**跑一次，
         // 代价是每个源多一次扫描；换来的是「自动档 / 百分比下限」与单源一致。
         let rows = count_rows_in_session(&session, &scan_sql)?;
-        let (sql, _notice) = engine_sample_select(&scan_sql_wrapped(&scan_sql), config, rows);
-        let in_session =
-            engine::analysis::materialize::materialize_sample(&session, &entry.label, &sql)
-                .map_err(|e| {
-                    CoreError::common(CommonError::General(format!(
-                        "联邦会话里取样「{}」失败：{e}",
-                        entry.label
-                    )))
-                })?;
+        let (sql, _notice) =
+            engine_sample_select(&scan_sql_wrapped(&scan_sql), config, rows);
+        let in_session = engine::analysis::materialize::materialize_sample(
+            &session,
+            &entry.label,
+            &sql,
+        )
+        .map_err(|e| {
+            CoreError::common(CommonError::General(format!(
+                "联邦会话里取样「{}」失败：{e}",
+                entry.label
+            )))
+        })?;
         let table = engine::analysis::materialize::move_sample_to_process_db(
             &session,
             &in_session,
@@ -487,16 +504,9 @@ fn count_rows_on(conn: &duckdb::Connection, table: &str) -> Result<u64, CoreErro
 }
 
 /// 构造「从扫描表取样」的 SELECT：`SELECT * FROM <扫描表><采样修饰>`（D6 口径）。
-fn engine_sample_select(
-    qualified_scan: &str,
-    config: &crate::model::ProbeConfig,
-    rows: u64,
-) -> (String, Option<String>) {
+fn engine_sample_select(qualified_scan: &str, config: &crate::model::ProbeConfig, rows: u64) -> (String, Option<String>) {
     let plan = plan_engine_sample(config, rows);
-    (
-        format!("SELECT * FROM {qualified_scan}{}", plan.clause),
-        plan.notice,
-    )
+    (format!("SELECT * FROM {qualified_scan}{}", plan.clause), plan.notice)
 }
 
 /// 列投影片段（C4）：子集列转 `"a", "b"`（双引号内引号翻倍转义）；空 / None = `*`。
@@ -530,14 +540,14 @@ pub async fn probe_source_columns(source: &SampleSource) -> Result<Vec<String>, 
                 use_transaction: false,
                 timeout_ms: Some(15_000),
                 use_cache: false,
-                schema: None,
+                schema: source.schema().map(str::to_string),
                 lineage: None,
                 dml_confirmed: false,
                 fetch_all: false,
                 // 只要列名（`LIMIT 0`），没有「续取」可言
                 after_row: None,
-                // 洞察内部查列名：无编辑器归属，走共享连接
-                session_id: None,
+                // 结果集洞察复用文档会话；导航树等入口没有 session，仍走共享连接。
+                session_id: source.session_id().map(str::to_string),
                 // 列名内省不走分段预算
                 fetch_budget: None,
                 fetch_resume_at: None,
@@ -686,6 +696,287 @@ async fn sample_from_connection(
     })
 }
 
+/// 编辑器洞察阶段 A 基础表的内存缓存条目。
+#[derive(Debug, Clone)]
+struct EditorBaseCacheEntry {
+    /// 同一次结果集洞察打开的代次；字段/WHERE 换代时用于清理旧基础关系。
+    generation: String,
+    /// 已转为 `tmp_i_` 口径的基础表裸名。
+    table: String,
+    /// 过滤投影后的完整行数。
+    rows: u64,
+}
+
+static EDITOR_BASE_CACHE: OnceLock<Mutex<HashMap<u64, EditorBaseCacheEntry>>> = OnceLock::new();
+
+fn editor_base_cache() -> &'static Mutex<HashMap<u64, EditorBaseCacheEntry>> {
+    EDITOR_BASE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 阶段 A 指纹：只包含源身份、会话/schema 和“过滤 + 列投影”后的扫描 SQL。
+///
+/// `ProbeConfig` 中的采样量、采样方式和种子刻意不参与：只改阶段 B 参数时必须复用
+/// 同一份完整过滤基础关系。`materialization_key` 把复用范围限制在同一次洞察打开，
+/// 避免同 SQL 重跑替换数据后仍按 SQL 文本命中旧表。
+fn editor_base_fingerprint(source: &SampleSource, scan_sql: &str) -> Option<u64> {
+    let generation = source.materialization_key()?;
+    if !source.uses_full_materialize_sink() {
+        return None;
+    }
+
+    let mut hasher = DefaultHasher::new();
+    generation.hash(&mut hasher);
+    source.conn_id().hash(&mut hasher);
+    source.session_id().hash(&mut hasher);
+    source.schema().hash(&mut hasher);
+    scan_sql.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+fn take_cached_editor_base(fingerprint: u64) -> Option<EditorBaseCacheEntry> {
+    let cache = editor_base_cache();
+    let guard = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.get(&fingerprint).cloned()
+}
+
+fn invalidate_cached_editor_base(fingerprint: u64) {
+    let cache = editor_base_cache();
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.remove(&fingerprint);
+}
+
+/// 登记新代次，并摘出同一打开代次下字段/WHERE 已变化的旧基础表名。
+///
+/// 只摘缓存和返回表名，真正 DROP 由持有 DuckDB 连接的调用方执行，避免在缓存锁内
+/// 再拿 DuckDB 锁形成固定锁序。
+fn remember_editor_base(
+    fingerprint: u64,
+    generation: &str,
+    table: &str,
+    rows: u64,
+) -> Vec<String> {
+    let cache = editor_base_cache();
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let stale_fingerprints: Vec<u64> = guard
+        .iter()
+        .filter(|(existing_fp, entry)| {
+            **existing_fp != fingerprint && entry.generation == generation
+        })
+        .map(|(fp, _)| *fp)
+        .collect();
+
+    let mut stale_tables = Vec::with_capacity(stale_fingerprints.len());
+    for old_fp in stale_fingerprints {
+        if let Some(old) = guard.remove(&old_fp) {
+            stale_tables.push(old.table);
+        }
+    }
+
+    guard.insert(
+        fingerprint,
+        EditorBaseCacheEntry {
+            generation: generation.to_string(),
+            table: table.to_string(),
+            rows,
+        },
+    );
+    stale_tables
+}
+
+fn insight_base_table_exists(
+    conn: &duckdb::Connection,
+    table: &str,
+) -> Result<bool, CoreError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT count(*) FROM memory.information_schema.tables \
+             WHERE table_schema = ?1 AND table_name = ?2",
+        )
+        .map_err(|error| {
+            CoreError::common(CommonError::General(format!(
+                "检查洞察基础表 {table} 失败: {error}"
+            )))
+        })?;
+    let count: i64 = stmt
+        .query_row(
+            [
+                engine::duckdb::temp_schema::SHARED_TEMP_SCHEMA,
+                table,
+            ],
+            |row| row.get(0),
+        )
+        .map_err(|error| {
+            CoreError::common(CommonError::General(format!(
+                "检查洞察基础表 {table} 失败: {error}"
+            )))
+        })?;
+    Ok(count > 0)
+}
+
+fn create_sample_from_base(
+    conn: &duckdb::Connection,
+    base_table: &str,
+    rows: u64,
+    config: &crate::model::ProbeConfig,
+) -> Result<(String, Option<String>), CoreError> {
+    let qualified = engine::duckdb::temp_schema::qualified(base_table);
+    let (sample_sql, notice) = engine_sample_select(&qualified, config, rows);
+    let table = engine::duckdb::analysis::create_analysis_temp_table_as(
+        conn,
+        &sample_sql,
+        "source_sample",
+    )?;
+    Ok((table, notice))
+}
+
+/// 编辑器结果集专用：复用文档会话，分段写入 DuckDB 后再在引擎内采样。
+///
+/// 与 [`sample_from_connection`] 的区别是不使用传输预算暂停，也不把各段累计成一份
+/// 内存 `QueryResult`。sink 只有在驱动明确报告耗尽时才返回；环境行数闸门、不支持
+/// offset 续取或提前停止都按失败处理，避免把截断数据当成完整洞察输入。
+///
+/// 阶段 A 的过滤投影基础表在同一物化代次内保留；只改采样量 / 采样方式 / 种子时直接
+/// 从该表生成新的阶段 B 样本，不回源续取。字段或 WHERE 变化会形成新指纹并替换旧代次。
+async fn sample_from_editor_source(
+    source: &SampleSource,
+    conn_id: &str,
+    scan_sql: &str,
+    label: &str,
+    config: &crate::model::ProbeConfig,
+    task: Option<&shared::task::TaskHandle>,
+) -> Result<SampleOutcome, CoreError> {
+    let fingerprint = editor_base_fingerprint(source, scan_sql);
+
+    if let Some(fingerprint) = fingerprint {
+        if let Some(base) = take_cached_editor_base(fingerprint) {
+            let duckdb = insight_engine::get_or_create_duckdb()?;
+            let conn = duckdb.lock().map_err(|e| {
+                CoreError::common(CommonError::General(format!("DuckDB lock error: {e}")))
+            })?;
+
+            if insight_base_table_exists(&conn, &base.table)? {
+                if let Some(task) = task {
+                    task.set_running(
+                        shared::task::TaskProgress::new("生成洞察样本").with_note(format!(
+                            "复用过滤基础表 {}（{} 行），按新的取样参数生成样本…",
+                            base.table, base.rows
+                        )),
+                    );
+                }
+
+                let (table, notice) =
+                    create_sample_from_base(&conn, &base.table, base.rows, config)?;
+                return Ok(SampleOutcome {
+                    table,
+                    notice,
+                    sampling: crate::store::SnapshotSampling {
+                        source_rows: Some(base.rows),
+                        sampled_rows: None,
+                        bytes: None,
+                        mode: Some(sampling_mode_label(config)),
+                        seed: config.seed,
+                        truncated: false,
+                    },
+                });
+            }
+
+            // TTL / 手动清理可能已经删掉物理表；摘掉失效缓存后按新阶段重新续取。
+            invalidate_cached_editor_base(fingerprint);
+        }
+    }
+
+    if let Some(task) = task {
+        task.set_running(
+            shared::task::TaskProgress::new("全量取数并落表")
+                .with_note(format!("正在从编辑器会话续取「{label}」…")),
+        );
+    }
+
+    let materialized = engine::analysis::source_materialize::materialize_source_query(
+        engine::analysis::source_materialize::SourceMaterializeRequest {
+            conn_id,
+            sql: scan_sql,
+            label,
+            session_id: source.session_id(),
+            schema: source.schema(),
+            task,
+        },
+    )
+    .await?;
+    let source_rows = materialized.rows;
+
+    let duckdb = insight_engine::get_or_create_duckdb()?;
+    let conn = duckdb
+        .lock()
+        .map_err(|e| CoreError::common(CommonError::General(format!("DuckDB lock error: {e}"))))?;
+
+    let base_table = match engine::duckdb::analysis::rename_query_spill_to_insight_base(
+        &conn,
+        &materialized.table,
+        "insight_base",
+    ) {
+        Ok(table) => table,
+        Err(error) => {
+            // 改名失败时物理表仍是 Query spill；消费句柄按 Query owner 删除半成品。
+            if let Err(cleanup_error) = materialized.spill.drop_table() {
+                tracing::warn!(
+                    "[insight] 改名失败后清理结果集扫描表 {} 失败：{cleanup_error}",
+                    materialized.table
+                );
+            }
+            return Err(error);
+        }
+    };
+
+    if let (Some(fingerprint), Some(generation)) =
+        (fingerprint, source.materialization_key())
+    {
+        let stale_tables =
+            remember_editor_base(fingerprint, generation, &base_table, source_rows);
+        for old_table in stale_tables {
+            if old_table == base_table {
+                continue;
+            }
+            if let Err(error) =
+                engine::duckdb::analysis::drop_analysis_temp_table(&conn, &old_table)
+            {
+                tracing::warn!("[insight] 清理旧过滤基础表 {old_table} 失败：{error}");
+            }
+        }
+    }
+
+    if let Some(task) = task {
+        task.set_running(
+            shared::task::TaskProgress::new("生成洞察样本")
+                .with_note(format!("已落表 {source_rows} 行，正在按探查参数采样…")),
+        );
+    }
+
+    let (table, notice) =
+        create_sample_from_base(&conn, &base_table, source_rows, config)?;
+
+    Ok(SampleOutcome {
+        table,
+        notice,
+        sampling: crate::store::SnapshotSampling {
+            source_rows: Some(source_rows),
+            sampled_rows: None,
+            bytes: None,
+            mode: Some(sampling_mode_label(config)),
+            seed: config.seed,
+            // sink 对非耗尽提前停止直接报错；成功返回即完整取完。
+            truncated: false,
+        },
+    })
+}
+
 /// 源目标的列画像：取样（或全量）→ 画像，返回**（样本表名, 视图）**。
 ///
 /// 返回样本表名是必需的：面板保存快照 / 开多列 / 下钻都要接着用同一份样本
@@ -717,16 +1008,17 @@ pub async fn profile_source_table(
     table_name: &str,
     config: &crate::model::ProbeConfig,
 ) -> Result<(String, TableProfileView), CoreError> {
-    let temp_table = sample_source_to_analysis_table(source, config).await?;
+    let outcome = sample_source_to_analysis_table_awaiting(source, config, None).await?;
     // 一次令牌 + 一次锁内取齐四段（与 profile_table_view 同一口径）
-    let bundle = insight_engine::get_table_eda_bundle(&temp_table)?;
+    let bundle = insight_engine::get_table_eda_bundle(&outcome.table)?;
     let mut view = TableProfileView::from_profile(&bundle.profile, table_name);
     if let Some(stats) = bundle.column_summary {
         view.fill_column_stats(&stats);
     }
+    view.apply_filtered_source_row_count(outcome.sampling.source_rows);
     view.dup_rows = bundle.dup_rows;
     view.sample = bundle.sample;
-    Ok((temp_table, view))
+    Ok((outcome.table, view))
 }
 
 pub async fn cleanup_old_insight_snapshots(
@@ -810,10 +1102,7 @@ mod tests {
 
         // 全列（默认口径）= SELECT *
         let sql = build_source_scan_sql(&source, None, None);
-        assert!(
-            sql.starts_with("SELECT * FROM"),
-            "无子集应保持 SELECT *：{sql}"
-        );
+        assert!(sql.starts_with("SELECT * FROM"), "无子集应保持 SELECT *：{sql}");
     }
 
     /// C4：WHERE 过滤包内层先过滤，再投影（R1 的延伸）。
@@ -885,22 +1174,12 @@ mod tests {
         assert!(big.notice.is_some(), "自动档取了大表样本必须给提示");
 
         assert_eq!(
-            clause(with(
-                ProbeAmount::RowCount(5),
-                ProbeSampleMode::Head,
-                None,
-                1_000
-            )),
+            clause(with(ProbeAmount::RowCount(5), ProbeSampleMode::Head, None, 1_000)),
             " LIMIT 5",
             "顺序档 = 确定的前 N 行"
         );
         assert_eq!(
-            clause(with(
-                ProbeAmount::RowCount(5),
-                ProbeSampleMode::Head,
-                None,
-                3
-            )),
+            clause(with(ProbeAmount::RowCount(5), ProbeSampleMode::Head, None, 3)),
             "",
             "请求行数已覆盖全表：退化成全量，不留无意义的 LIMIT"
         );
@@ -953,10 +1232,7 @@ mod tests {
             &config(ProbeAmount::Percent(5.0), ProbeColumns::All, None, None),
             1_000,
         );
-        assert_eq!(
-            plan.clause,
-            format!(" USING SAMPLE {PERCENT_MIN_ROWS} ROWS")
-        );
+        assert_eq!(plan.clause, format!(" USING SAMPLE {PERCENT_MIN_ROWS} ROWS"));
         assert!(
             plan.notice.as_deref().is_some_and(|n| n.contains("100 行")),
             "下限兜底必须明示，不能静默改样本大小：{plan:?}"
@@ -1025,7 +1301,12 @@ mod tests {
         );
         let landed = sample_set_to_analysis_tables(
             &set,
-            &config(ProbeAmount::RowCount(10), ProbeColumns::All, None, None),
+            &config(
+                ProbeAmount::RowCount(10),
+                ProbeColumns::All,
+                None,
+                None,
+            ),
         )
         .await
         .expect("多源取样");
@@ -1077,10 +1358,7 @@ mod tests {
         )
         .await
         .expect_err("逐源入口不处理联邦档");
-        assert!(
-            err.to_string().contains("sample_federated_sources"),
-            "{err}"
-        );
+        assert!(err.to_string().contains("sample_federated_sources"), "{err}");
 
         // 单源 + 开关：刀11a（2026-11-27）起**也升级**——`from_toggle` 门槛由 ≥2 放到 ≥1，
         // 「点联邦就挂底座」不再看源数量；与 engine 侧
@@ -1094,5 +1372,55 @@ mod tests {
             single.channel(),
             engine::analysis::channel::AnalysisChannel::Federated { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn source_table_profile_row_count_comes_from_stage_a() {
+        let source = SampleSource::on_duckdb("SELECT * FROM range(20)", "二十行源");
+        let config = config(
+            ProbeAmount::RowCount(3),
+            ProbeColumns::All,
+            None,
+            Some(7),
+        );
+
+        let (_table, view) = profile_source_table(&source, "range", &config)
+            .await
+            .expect("源表画像应成功");
+
+        assert_eq!(view.row_count, 20, "表级行数不能退化成阶段 B 样本行数");
+        assert_eq!(view.columns.len(), 1);
+    }
+
+    #[test]
+    fn editor_base_fingerprint_only_changes_on_stage_a_shape() {
+        let source = || {
+            SampleSource::new("conn", "SELECT * FROM orders", "结果集")
+                .with_editor_session("doc-1", None)
+        };
+        let all_scan = build_source_scan_sql(&source(), None, None);
+        let filtered_scan =
+            build_source_scan_sql(&source(), Some("status = 'ok'"), None);
+        let projected_scan = build_source_scan_sql(
+            &source(),
+            None,
+            Some(&["id".to_string(), "total".to_string()]),
+        );
+
+        let first = source();
+        // 比较同一次打开内的阶段 A 形状；重新打开会由 materialization_key 隔离。
+        let first_fp = editor_base_fingerprint(&first, &all_scan);
+        let repeated_fp = editor_base_fingerprint(&first, &all_scan);
+        let filtered_fp = editor_base_fingerprint(&first, &filtered_scan);
+        let projected_fp = editor_base_fingerprint(&first, &projected_scan);
+
+        assert!(first_fp.is_some());
+        assert_eq!(first_fp, repeated_fp, "同一过滤投影 SQL 应命中同一基础表");
+        assert_ne!(first_fp, filtered_fp, "WHERE 变化必须重建阶段 A");
+        assert_ne!(first_fp, projected_fp, "字段投影变化必须重建阶段 A");
+
+        // 采样量 / 模式 / 种子只影响阶段 B，不进入阶段 A 的 scan SQL。
+        let local = SampleSource::on_duckdb("SELECT * FROM orders", "本地结果");
+        assert_eq!(editor_base_fingerprint(&local, &all_scan), None);
     }
 }

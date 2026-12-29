@@ -13,6 +13,7 @@ use gpui_kit::App;
 
 use insight::SampleSource;
 
+use crate::editor_seam::InsightResultSetSeed;
 use crate::panels::Shared;
 
 /// 面板行「洞察」：把这张表当取样来源（与结果集右键「再分析」同一出口）。
@@ -20,6 +21,30 @@ use crate::panels::Shared;
 /// `table` 传**裸表名**（不带引号）；引号与转义由 [`select_sql_for_table`] 统一负责。
 pub fn open_insight_table(shared: &Shared, table: &str, label: &str, cx: &mut App) {
     analyze_table(shared, table, label, cx);
+}
+
+/// 结果集工具栏「洞察」入口：按宿主给出的种子打开既有洞察探查窗。
+pub fn open_insight_result_seed(shared: &Shared, seed: InsightResultSetSeed, cx: &mut App) {
+    match seed {
+        InsightResultSetSeed::ReadyTable { table, label } => {
+            open_insight_table(shared, &table, &label, cx);
+        }
+        InsightResultSetSeed::SourceQuery {
+            conn_id,
+            sql,
+            label,
+            session_id,
+            schema,
+        } => {
+            if conn_id.trim().is_empty() || sql.trim().is_empty() {
+                shared.say_error("洞察：结果集缺少源连接或 SQL", cx);
+                return;
+            }
+            let source = SampleSource::new(conn_id, sql, label.clone())
+                .with_editor_session(session_id, schema);
+            shared.open_insight_source_table(source, label, cx);
+        }
+    }
 }
 
 /// 面板行「作为 Mock 结构来源」：**只出结构**，不碰数据。
