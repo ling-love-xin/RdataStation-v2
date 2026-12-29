@@ -2309,6 +2309,40 @@ mod tests {
         }
     }
 
+    /// 洞察隐藏表即使物理存在于 `memory.rds_tmp`，只要没有 `analysis_table_sources`
+    /// 业务登记，就不能靠目录扫描混进数据对象面板的表段。
+    #[test]
+    fn unregistered_insight_temp_table_is_not_a_table_group_row() {
+        let mut collected = Collected::empty();
+        collected.catalog_objects.insert(
+            engine::analysis::materialize::MATERIALIZE_CATALOG.to_string(),
+            vec![engine::duckdb::catalog::CatalogObject {
+                schema: engine::duckdb::temp_table::temp_schema::SHARED_TEMP_SCHEMA.into(),
+                name: "tmp_i_hidden_sample".into(),
+                kind: engine::duckdb::catalog::CatalogObjectKind::Table,
+                comment: None,
+                estimated_size: None,
+                column_count: 1,
+                sql: None,
+                temporary: true,
+                columns: Vec::new(),
+            }],
+        );
+
+        let rows = objects(&collected);
+
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row.name == "tmp_i_hidden_sample"),
+            "未登记的洞察物理表不能成为数据对象行"
+        );
+        assert!(
+            !rows.iter().any(|row| row.group == Group::Table),
+            "没有表源登记时不应生成表段行"
+        );
+    }
+
     /// 分组顺序是「越靠上越正在用」：源在最前，文件在最后。
     #[test]
     fn groups_follow_the_declared_order() {
