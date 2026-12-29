@@ -218,3 +218,20 @@
 - 工作台级任务注册表的归属（`Shared` 或独立 service）、任务句柄跨编辑器宿主提交后的生命周期，以及状态栏 Popover 复用 gpui-kit `Popover` 的具体 API。
 - `analysis_table_sources` 对 `kind=Result`、`sql_text`、`requires_json` 的重载语义；已确认默认保存产生当前结果 Tab 的实际查询，首次原始 SQL 作为血缘字段或来源信息保留，具体存储位置以现有 schema 最小扩展为准。
 - 项目分析库写连接、对象树刷新和临时表 rename/promote 的跨连接可见性与失败回滚边界；后台提升期间重名、注释失败、对象树刷新失败的终态提示。
+
+---
+
+## 7. 2026-12-29 删除与验证记录
+
+- `5813e55e refactor(analysis): 删除旧源库全量分析询问链路`：删除 app 层源库全量分析询问、传输预算暂停弹窗和对应一次性请求/桥接代码；通用分段取数内核仍保留给旧洞察共享来源与普通浏览。
+- `67d6d55c test(app): 补齐结果宿主测试全局设置`：`editor_exec_pump` 与 `editor_result_view` 的窗口宿主测试在构造前补齐 `Settings` 全局，修复测试夹具缺失导致的 panic；未改生产行为。
+- `aecef242 docs(analytics): 回写旧分析询问链删除状态`：同步本文当前状态、任务复用边界和清理清单。
+- 已通过的定向验证：
+  - `cargo test -p rds-app --lib`：147 passed / 0 failed。
+  - `cargo test -p rds-app --test editor_result --test editor_result_exec`：6 + 34 passed / 0 failed。
+  - `cargo test -p rds-app --test editor_exec_pump --test editor_result_view`：11 + 32 passed / 0 failed。
+  - `cargo test -p rds-insight`：lib 280、`column_profile_e2e` 14、`federated_sample` 2、`ui_contract` 7，均通过。
+  - `rds-workbench` lib：361 passed / 0 failed。
+  - `cargo test -p rds-engine source_materialize`：退出码 0。
+- 已知无关失败：`rds-workbench --test connection_render_matrix` 中 `outline_section_collapses_from_its_whole_title_row` 仍因 gpui-kit Dialog 内元素定位/已完成帧断言失败；失败栈位于连接配置弹窗，不经过结果分析物化代码。该问题应单独修复，不能算作本次删除引入的回归。
+- 尚未决定：更早的“当前已抓行 → 自定义分析 SQL → 本地桥接表结果页”链路是否整体删除；在产品口径确认前，`ResultRequest::Analysis/AnalysisCustom`、`run_analysis()`、网格/页签右键入口和对应测试保留。
