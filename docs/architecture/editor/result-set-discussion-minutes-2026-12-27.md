@@ -2,6 +2,8 @@
 
 > 状态：**Ctrl/Cmd 多选列头复制、左右边缘固定、双向区间隐藏、稳定冻结首行入口已分别落地；排序状态恢复、类型+注释双行表头和前 N 行冻结也已在当前分支实现。编辑器/结果区已明确为「每个编辑器 Tab 持有文档作用域结果 Dock 工作区」方向；右固定/区间隐藏的跨会话持久化、对比窗口、右栏深化、失败回执投影与结果 Dock 第一刀仍待继续**。
 > 本文件是讨论台账，不是已冻结的实现方案；标注「待核查」的代码事实以落地前重新检索为准，标注「待拍板」的条目不得在未确认前直接实现。
+>
+> **2026-12-28 更新**：表头候选值口径、分析/洞察「先交互确认、后任务化物化」流程已摘到独立文档 [`../analytics_resource/result-set-analysis-insight-materialization-2026-12-28.md`](../analytics_resource/result-set-analysis-insight-materialization-2026-12-28.md)；与本文 §2.3、§2.4、§10.2 中「先抓全/先物化再弹窗」的旧实现描述冲突时，以独立文档为准。
 
 ## 0. 元信息
 
@@ -536,3 +538,11 @@ SELECT 'right_only' AS side, * FROM (
 - **测试迁移**：旧 `tests/editor_output_view.rs` 17 例按架构分层承接（store 12 / cells 内联 9 / pump 11 / gateway 装配 / panel 投影新增 6），不机械复制；详见 plan §9.6。
 - **fmt 漂移**：工具链升级到 1.100.0 / rustfmt 1.11.0 后全仓存量代码普遍不符合默认格式且无 `rustfmt.toml`；本特性只格式化新建文件与本刀改动文件，全仓统一 fmt 另开 chore，不夹带在功能提交。
 - **遗留**：#50 Dock 慢需 release 分段计时（无证据不臆断）；#37 关 Tab 生命周期；#39 标题栏 / 标签栏统一与弱边框；#38 真机验收与本地合回 `main`（不 push）。
+
+---
+
+## 14. 2026-12-28 已拆出
+
+本节已整理为独立文档：[`../analytics_resource/result-set-analysis-insight-materialization-2026-12-28.md`](../analytics_resource/result-set-analysis-insight-materialization-2026-12-28.md)。
+
+核心口径：候选值只来自当前内存/spill 数据且不做结果集版本计划；分析先确认表名、注释和临时/持久去向，洞察进入取数流程；用户确认后再通过任务流续取、批量写入、登记或提升，不能把局部结果冒充全量。
